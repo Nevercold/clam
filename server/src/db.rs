@@ -277,6 +277,10 @@ const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE deleted_users (id BLOB PRIMARY KEY) STRICT;
 ",
+    // Whether the device has proven that it is the one in the account state.
+    "
+    ALTER TABLE sessions ADD COLUMN listed INTEGER NOT NULL DEFAULT 1;
+",
 ];
 
 pub struct Database(pub(crate) Connection);

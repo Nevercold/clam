@@ -64,10 +64,10 @@ fn router(app: Arc<App>) -> Router {
         Ok(api::Empty {})
     });
     r = private::<api::SetPush>(r, push::set);
-    r = private::<api::Logout>(r, |_, tx, s, _| accounts::logout(tx, s));
-    r = private::<api::GetAccount>(r, |_, tx, s, _| accounts::get(tx, s));
+    r = joining::<api::Logout>(r, |_, tx, s, _| accounts::logout(tx, s));
+    r = joining::<api::GetAccount>(r, |_, tx, s, _| accounts::get(tx, s));
     r = private::<api::DeleteAccount>(r, |_, tx, s, _| accounts::delete(tx, s));
-    r = private::<api::AppendStates>(r, |app, tx, s, c| {
+    r = joining::<api::AppendStates>(r, |app, tx, s, c| {
         storage::limited(
             tx,
             app.config.storage_limit,
@@ -76,7 +76,7 @@ fn router(app: Arc<App>) -> Router {
         )
     });
     r = private::<api::CredentialsStart>(r, |app, _, s, c| accounts::credentials_start(app, s, c));
-    r = private::<api::ReplaceCredentials>(r, |app, tx, s, c| {
+    r = joining::<api::ReplaceCredentials>(r, |app, tx, s, c| {
         let limit = app.config.storage_limit;
         storage::limited_metadata(tx, limit, &Payer::User(s.user_id), || {
             accounts::replace_credentials(tx, limit, s, c)
@@ -89,11 +89,11 @@ fn router(app: Arc<App>) -> Router {
         })
     });
     r = private::<api::FindUser>(r, |_, tx, _, c| accounts::find(tx, c));
-    r = private::<api::ListVaults>(r, |_, tx, s, _| vaults::list(tx, &s.user_id));
+    r = joining::<api::ListVaults>(r, |_, tx, s, _| vaults::list(tx, &s.user_id));
     r = private::<api::CreateVault>(r, |app, tx, s, c| {
         vaults::create(tx, app.config.storage_limit, &s.user_id, c)
     });
-    r = private::<api::Pull>(r, |_, tx, s, c| vaults::pull(tx, &s.user_id, c));
+    r = joining::<api::Pull>(r, |_, tx, s, c| vaults::pull(tx, s, c));
     r = private::<api::PushVault>(r, |app, tx, s, c| {
         vaults::push(tx, app.config.storage_limit, &s.user_id, c)
     });
@@ -197,7 +197,7 @@ async fn receive<C: Call>(
     let find = async {
         let token = token(headers)?;
         let Json(user_id) = blocking(app.clone(), move |app| {
-            app.transaction(|tx| Ok(Session::find(tx, &token)?.user_id))
+            app.transaction(|tx| Ok(Session::find_any(tx, &token)?.user_id))
         })
         .await?;
         let is_large = C::MAX_REQUEST > api::MAX_MEDIUM_REQUEST;
@@ -222,8 +222,28 @@ async fn receive<C: Call>(
     }
 }
 
-/// Adds a call that needs a session.
+type FindSession = fn(&Transaction, &[u8; 32]) -> Result<Session, Error>;
+
+/// Adds a call that needs a session of a device in the account state.
 fn private<C>(router: Routes, f: Private<C>) -> Routes
+where
+    C: Call + Send + 'static,
+    C::Response: Send + 'static,
+{
+    with_session(router, Session::find, f)
+}
+
+/// Adds a call that new devices need to add themselves to the account state,
+/// and restored servers to learn about devices.
+fn joining<C>(router: Routes, f: Private<C>) -> Routes
+where
+    C: Call + Send + 'static,
+    C::Response: Send + 'static,
+{
+    with_session(router, Session::find_any, f)
+}
+
+fn with_session<C>(router: Routes, find: FindSession, f: Private<C>) -> Routes
 where
     C: Call + Send + 'static,
     C::Response: Send + 'static,
@@ -234,7 +254,7 @@ where
             // Large bodies take a while, so nobody else waits for this one.
             let call = api::parse_request(&received.body)?;
             let token = received.token;
-            app.transaction(|tx| f(app, tx, &Session::find(tx, &token)?, call))
+            app.transaction(|tx| f(app, tx, &find(tx, &token)?, call))
         })
         .await
     };

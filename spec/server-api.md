@@ -64,7 +64,15 @@ The message types are defined in `core/protocol`, which client and server share.
 - `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`.
 - `register/finish` does reveal whether an address is registered. Servers in the invite mode check the invite first.
 
-Sessions last 30 days. If the device is not in the account state, they end after 10 minutes, unless the device adds itself before. Otherwise someone with the credentials could use the account without appearing in the list of devices. The server stores the SHA-256 of the token.
+Sessions last 30 days. In `login/finish` and `reconcile/finish`, a device proves that it is the one in the account state. `device_proof` is an ECDSA signature with its key, P-256 and SHA-256 as 64 bytes, over this CBOR array:
+
+```
+["vault/v1/device-login", user_id, device_id, session]
+```
+
+`session` is the SHA-256 of the token, or the nonce of the challenge after a restore. A session without a valid proof ends after 10 minutes. It can only be used for `account/get`, `account/states`, `account/credentials/finish`, `vault/list`, `vault/pull` and `logout`. `vault/pull` then leaves out `item_list` and `grants`, so a new device can compare histories before it adds itself, but not read anything. The two calls that store states fail with `forbidden` unless they add the device to the account state. After that, it is like any other session. Someone who has the credentials can therefore not use the account without appearing in the list of devices.
+
+The server stores the SHA-256 of the token.
 
 ## 3. Vaults
 
@@ -211,6 +219,8 @@ server_challenge = {
   5: id,                              ; device_id, must be in the account state
 }
 ```
+
+The call also needs the `device_proof` from section 2.
 
 | The device's chain | Result |
 | --- | --- |

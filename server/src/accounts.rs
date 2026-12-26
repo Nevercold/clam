@@ -2,7 +2,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::{Server as Opaque, Slot, session_token};
-use vault_crypto::{KeyBundle, Level};
+use vault_crypto::{DeviceLogin, KeyBundle, Level};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::Value;
@@ -21,6 +21,8 @@ pub(crate) struct Session {
     pub user_id: Id,
     token_hash: Hash,
     fresh: bool,
+    /// Whether this is a device from the account state.
+    pub listed: bool,
 }
 
 impl Session {
@@ -33,9 +35,16 @@ impl Session {
     }
 
     pub fn find(tx: &Transaction, token: &[u8; 32]) -> Result<Session, Error> {
+        let session = Self::find_any(tx, token)?;
+        ensure(session.listed, ErrorCode::Unauthorized)?;
+        Ok(session)
+    }
+
+    /// Also finds sessions of devices that are not in the account state yet.
+    pub fn find_any(tx: &Transaction, token: &[u8; 32]) -> Result<Session, Error> {
         let token_hash = sha256(token);
         tx.query_row(
-            "SELECT user_id, fresh_until > ?2 FROM sessions JOIN users ON id = user_id
+            "SELECT user_id, fresh_until > ?2, listed FROM sessions JOIN users ON id = user_id
              WHERE token_hash = ?1 AND expires_at > ?2 AND status != 'blocked'",
             params![token_hash, now()],
             |row| {
@@ -43,6 +52,7 @@ impl Session {
                     user_id: row.get(0)?,
                     token_hash,
                     fresh: row.get(1)?,
+                    listed: row.get(2)?,
                 })
             },
         )
@@ -50,19 +60,33 @@ impl Session {
         .ok_or(ErrorCode::Unauthorized.into())
     }
 
-    fn create(tx: &Transaction, token: &[u8; 32], user: &Id, device: &Id) -> Result<(), Error> {
+    fn create(
+        tx: &Transaction,
+        token: &[u8; 32],
+        login: &DeviceLogin,
+        proof: Option<api::Bytes>,
+    ) -> Result<(), Error> {
         let now = now();
         // Otherwise someone could use the account without being in the list of
         // devices.
-        let is_listed = current_state(tx, user)?
-            .devices
-            .iter()
-            .any(|d| d.id == *device);
+        let state = current_state(tx, &login.user_id)?;
+        let device = state.devices.iter().find(|d| d.id == login.device_id);
+        let is_listed = device
+            .zip(proof)
+            .is_some_and(|(device, proof)| login.is_proven(&device.public_key, &proof.0));
         let lifetime = if is_listed { SESSION_LIFETIME } else { FRESH };
         tx.execute(
-            "INSERT INTO sessions (token_hash, user_id, device_id, fresh_until, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![sha256(token), user, device, now + FRESH, now + lifetime],
+            "INSERT INTO sessions
+                (token_hash, user_id, device_id, fresh_until, expires_at, listed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                sha256(token),
+                login.user_id,
+                login.device_id,
+                now + FRESH,
+                now + lifetime,
+                is_listed
+            ],
         )?;
         Ok(())
     }
@@ -70,7 +94,7 @@ impl Session {
     /// Lets the session go on after its device was added to the account state.
     fn extend(&self, tx: &Transaction) -> Result<(), Error> {
         tx.execute(
-            "UPDATE sessions SET expires_at = ?2 WHERE token_hash = ?1",
+            "UPDATE sessions SET expires_at = ?2, listed = 1 WHERE token_hash = ?1",
             params![self.token_hash, now() + SESSION_LIFETIME],
         )?;
         Ok(())
@@ -197,7 +221,9 @@ fn append_states(
 
     let own = session.device_id(tx)?;
     let is_listed = |state: &AccountState| state.devices.iter().any(|d| d.id == own);
-    if is_listed(&state) && !is_listed(&old) {
+    if !session.listed {
+        // It can only add itself, and not pretend to be one that is there.
+        ensure(is_listed(&state) && !is_listed(&old), ErrorCode::Forbidden)?;
         session.extend(tx)?;
     }
     let mut removed = old.devices;
@@ -417,7 +443,12 @@ impl App {
             _ => return Err(ErrorCode::AccountBlocked.into()),
         }
         let token = session_token(&session_key)?;
-        Session::create(tx, &token, &user_id, &request.device_id.0)?;
+        let login = DeviceLogin {
+            user_id,
+            device_id: request.device_id.0,
+            session: sha256(token),
+        };
+        Session::create(tx, &token, &login, request.device_proof)?;
         Ok(api::Empty {})
     }
 
@@ -476,10 +507,17 @@ impl App {
             return Ok(Err(ErrorCode::AccountBlocked));
         }
         let state = replace_states(tx, &user_id, &fingerprint, &request.states)?;
-        ensure(
-            state.devices.iter().any(|d| d.id == device_id),
-            ErrorCode::Unauthorized,
-        )?;
+        let login = DeviceLogin {
+            user_id,
+            device_id,
+            session: nonce,
+        };
+        let device = state.devices.iter().find(|d| d.id == device_id);
+        let proof = request.device_proof;
+        let is_proven = device
+            .zip(proof.as_ref())
+            .is_some_and(|(device, proof)| login.is_proven(&device.public_key, &proof.0));
+        ensure(is_proven, ErrorCode::Unauthorized)?;
         let (opaque_record, recovery_record) = records(tx, &user_id)?;
         let current = records_match(&state, &opaque_record, &recovery_record);
         if current {
@@ -489,7 +527,7 @@ impl App {
             )?;
         }
         let token: Hash = random()?;
-        Session::create(tx, &token, &user_id, &device_id)?;
+        Session::create(tx, &token, &login, proof)?;
         Ok(Ok(api::Reconciled {
             token: token.into(),
             credentials_outdated: !current,

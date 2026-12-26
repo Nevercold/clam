@@ -9,7 +9,7 @@ use vault_state::{
     Vault, hash,
 };
 
-use crate::accounts::{decode_all, read_user};
+use crate::accounts::{Session, decode_all, read_user};
 use crate::app::{ensure, now};
 use crate::storage::{self, Payer};
 use crate::{Error, emergency, organizations};
@@ -452,12 +452,15 @@ fn ancestors(start: Hash, headers: &HashMap<Hash, Manifest>) -> HashSet<Hash> {
     found
 }
 
+/// Devices that are not in the account state yet only get what they need to
+/// notice an old state, and nothing they could decrypt.
 pub(crate) fn pull(
     tx: &Transaction,
-    user_id: &Id,
+    session: &Session,
     request: api::Pull,
 ) -> Result<api::VaultState, Error> {
     let vault_id = request.vault_id.0;
+    let user_id = &session.user_id;
     require_read(tx, &vault_id, user_id)?;
     let (genesis, head, manifest, item_list): (Vec<u8>, Hash, Vec<u8>, Vec<u8>) = tx.query_row(
         "SELECT genesis, head, manifest, item_list FROM vaults WHERE id = ?1",
@@ -504,14 +507,19 @@ pub(crate) fn pull(
             })
         })?
         .collect::<Result<_, _>>()?;
-    Ok(api::VaultState {
+    let mut state = api::VaultState {
         genesis: genesis.into(),
         lists,
         manifest: manifest.into(),
         headers: missing,
         item_list: item_list.into(),
         grants,
-    })
+    };
+    if !session.listed {
+        state.item_list = api::Bytes::default();
+        state.grants.clear();
+    }
+    Ok(state)
 }
 
 pub(crate) fn blobs(

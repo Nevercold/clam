@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use vault_crypto::opaque::{Credential, Login, Registration, session_token};
 use vault_crypto::{
-    AccountKey, DeviceKey, Identity, Kek, KeyBundle, Level, PasswordInput, QuickKey, RecoveryKey,
-    SecretKey, WrapKind, blob_hash,
+    AccountKey, DeviceKey, DeviceLogin, Identity, Kek, KeyBundle, Level, PasswordInput, QuickKey,
+    RecoveryKey, SecretKey, WrapKind, blob_hash,
 };
 use vault_model::ClockSource;
 use vault_protocol as api;
@@ -75,7 +75,7 @@ fn log_in(
     transport: &dyn Transport,
     email: &str,
     credential: Credential,
-    device_id: Id,
+    (device_id, device_key): (Id, Option<&DeviceKey>),
     min_level: Level,
 ) -> Result<LoggedIn, Error> {
     let slot = match credential {
@@ -97,6 +97,12 @@ fn log_in(
         return Err(vault_crypto::Error::UnknownLevel.into());
     }
     let result = login.finish(&started.response.0, level)?;
+    let token = session_token(&result.session_key)?;
+    let device_login = DeviceLogin {
+        user_id: started.user_id.0,
+        device_id,
+        session: blob_hash(&token),
+    };
     call(
         transport,
         None,
@@ -104,11 +110,12 @@ fn log_in(
             login_id: started.login_id,
             finalization: result.finalization.into(),
             device_id: device_id.into(),
+            device_proof: device_key.map(|key| key.prove(&device_login).into()),
         },
     )?;
     Ok(LoggedIn {
         user_id: started.user_id.0,
-        token: session_token(&result.session_key)?.into(),
+        token: token.into(),
         kek: result.kek,
     })
 }
@@ -430,7 +437,13 @@ impl Client {
         let store = empty_store(directory)?;
         let device_id: Id = vault_crypto::random()?;
         let kind = credential.wrap_kind();
-        let login = log_in(&*transport, email, credential, device_id, Level::One)?;
+        let login = log_in(
+            &*transport,
+            email,
+            credential,
+            (device_id, None),
+            Level::One,
+        )?;
         let account = call(&*transport, Some(&login.token), &api::GetAccount {})?;
         if account.user_id.0 != login.user_id {
             return Err(Error::Response);
@@ -564,13 +577,17 @@ impl Client {
         }
     }
 
+    fn device_key(&self) -> Result<DeviceKey, Error> {
+        DeviceKey::from_bytes(&self.state.device_key.0).map_err(|_| Error::DamagedStorage)
+    }
+
     fn log_in(&mut self, password: &str) -> Result<Kek, Error> {
         let input = PasswordInput::new(&self.secret_key(), password)?;
         let login = log_in(
             &*self.transport,
             &self.profile.email,
             Credential::Password(input),
-            self.profile.device_id.0,
+            (self.profile.device_id.0, Some(&self.device_key()?)),
             self.known_level()?,
         )?;
         if login.user_id != self.user_id() {
@@ -789,6 +806,11 @@ impl Client {
             Value::Bytes(user_id.0.to_vec()),
             Value::Bytes(self.profile.device_id.0.to_vec()),
         ]);
+        let device_login = DeviceLogin {
+            user_id: user_id.0,
+            device_id: self.profile.device_id.0,
+            session: started.nonce.0,
+        };
         let challenge = self
             .identity
             .sign(Kind::ServerChallenge, challenge.encode());
@@ -798,6 +820,7 @@ impl Client {
             &api::ReconcileFinish {
                 user_id,
                 challenge: challenge.encode().into(),
+                device_proof: Some(self.device_key()?.prove(&device_login).into()),
                 states: self.state.account.states.clone(),
             },
         )?;

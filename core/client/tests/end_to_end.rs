@@ -2957,27 +2957,64 @@ fn passwords_can_only_be_tested_by_logging_in() {
 fn devices_cannot_stay_hidden() {
     let server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
-    let (_ada, kit) = register(&server, "ada@example.org");
-    let input = PasswordInput::new(&kit.secret_key, PASSWORD).unwrap();
-    let (login, request) = Login::start(Credential::Password(input)).unwrap();
-    let started = hostile
-        .call(&api::LoginStart {
-            email: "ada@example.org".into(),
-            slot: api::Slot::Password,
-            request: request.into(),
-        })
-        .unwrap();
-    let result = login.finish(&started.response.0, Level::CURRENT).unwrap();
-    hostile
-        .call(&api::LoginFinish {
-            login_id: started.login_id,
-            finalization: result.finalization.into(),
-            device_id: [7; 16].into(),
-        })
-        .unwrap();
+    let (ada, kit) = register(&server, "ada@example.org");
+    let log_in = |device_id: Id, device_proof: Option<api::Bytes>| {
+        let input = PasswordInput::new(&kit.secret_key, PASSWORD).unwrap();
+        let (login, request) = Login::start(Credential::Password(input)).unwrap();
+        let started = hostile
+            .call(&api::LoginStart {
+                email: "ada@example.org".into(),
+                slot: api::Slot::Password,
+                request: request.into(),
+            })
+            .unwrap();
+        let result = login.finish(&started.response.0, Level::CURRENT).unwrap();
+        hostile
+            .call(&api::LoginFinish {
+                login_id: started.login_id,
+                finalization: result.finalization.into(),
+                device_id: device_id.into(),
+                device_proof,
+            })
+            .unwrap();
+        let token = vault_crypto::opaque::session_token(&result.session_key).unwrap();
+        api::Hash::from(token)
+    };
+    let http = Http::new(&server.url).unwrap();
+    let is_refused = |token: &api::Hash, path: &str, body: &[u8]| {
+        let (status, _) = http
+            .send(path, Some(&token.to_string()), Some(body))
+            .unwrap();
+        status == 401
+    };
+    let own = ada.devices()[0].0;
+    let unproven = [
+        log_in([7; 16], None),
+        // It does not help to use the id of a device that is in the list.
+        log_in(own, None),
+        log_in(own, Some(vec![7; 64].into())),
+    ];
+    for token in &unproven {
+        assert!(!is_refused(token, "/api/v1/account/get", b"{}"));
+        assert!(is_refused(token, "/api/v1/account/delete", b"{}"));
+        assert!(is_refused(token, "/api/v1/emergency/list", b"{}"));
+        assert!(is_refused(token, "/api/v1/push/set", b"{\"handle\":null}"));
+        // They can compare histories, but not read anything.
+        let request = api::Pull {
+            vault_id: ada.home().unwrap().into(),
+            known: None,
+            list_number: 0,
+        };
+        let request = serde_json::to_vec(&request).unwrap();
+        let path = "/api/v1/vault/pull";
+        let answer = http.send(path, Some(&token.to_string()), Some(&request));
+        let vault: api::VaultState = serde_json::from_slice(&answer.unwrap().1).unwrap();
+        assert!(!vault.manifest.0.is_empty());
+        assert!(vault.item_list.0.is_empty() && vault.grants.is_empty());
+    }
     // Only the one that the user can see stays logged in.
     let lasting = "SELECT count(*) FROM sessions WHERE expires_at > unixepoch() + 86400";
-    assert_eq!(server.count("SELECT count(*) FROM sessions"), 2);
+    assert_eq!(server.count("SELECT count(*) FROM sessions"), 4);
     assert_eq!(server.count(lasting), 1);
     let _second = sign_in(&server, "ada@example.org", &kit.secret_key);
     assert_eq!(server.count(lasting), 2);

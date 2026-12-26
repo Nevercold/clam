@@ -225,6 +225,10 @@ pub struct LoginFinish {
     pub login_id: Id,
     pub finalization: Bytes,
     pub device_id: Id,
+    /// Signature with the key of the device. Sessions without one can only be
+    /// used to add the device to the account.
+    #[serde(default)]
+    pub device_proof: Option<Bytes>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +310,8 @@ pub struct ReconcileStarted {
 pub struct ReconcileFinish {
     pub user_id: Id,
     pub challenge: Bytes,
+    #[serde(default)]
+    pub device_proof: Option<Bytes>,
     /// The complete chain of account states.
     pub states: Vec<Bytes>,
 }

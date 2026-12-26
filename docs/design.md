@@ -56,6 +56,7 @@ A push relay operated by the project forwards notifications to APNs, because the
 | Wrapping for devices | Not used yet. The key in secure hardware has to be combined with ML-KEM, P-256 alone is not enough |
 | Signatures | Ed25519 with domain separation and strict verification |
 | Passkeys | ECDSA P-256 |
+| Device keys | ECDSA P-256. A device signs each login, so a session always belongs to a device in the list |
 
 HPKE base mode does not authenticate the sender. Every wrap that travels through the server is therefore signed by the sender's identity key, and clients reject unsigned ones.
 
