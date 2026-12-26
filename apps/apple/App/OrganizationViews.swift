@@ -287,7 +287,7 @@ struct OrganizationView: View {
                 if let invitation = replaced?.invitationId { accept(invitation) }
             }
         } message: {
-            Text("Whoever has used the invitation takes the place of this member, with the same role. Ask them first whether they have new keys.")
+            Text("Whoever has used the invitation takes the place of this member, with the same role. Compare the new fingerprint with them first:\n\(replaced?.fingerprint ?? "")")
         }
         .alert("Leave “\(organization?.name ?? "")”?", isPresented: $isLeaving) {
             Button("Cancel", role: .cancel) {}

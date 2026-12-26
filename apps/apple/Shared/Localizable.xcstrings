@@ -6048,16 +6048,6 @@
         }
       }
     },
-    "Whoever has used the invitation takes the place of this member, with the same role. Ask them first whether they have new keys." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wer die Einladung benutzt hat, nimmt den Platz dieses Mitglieds mit derselben Rolle ein. Frag die Person vorher, ob sie neue Schlüssel hat."
-          }
-        }
-      }
-    },
     "Accept…" : {
       "localizations" : {
         "de" : {
@@ -6324,6 +6314,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Du bist Eigentümer einer Organisation. Lösche sie zuerst oder lass einen anderen Eigentümer deine Rolle ändern."
+          }
+        }
+      }
+    },
+    "Has deleted the account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hat den Account gelöscht"
+          }
+        }
+      }
+    },
+    "Whoever has used the invitation takes the place of this member, with the same role. Compare the new fingerprint with them first:\n%@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wer die Einladung verwendet hat, tritt mit derselben Rolle an die Stelle dieses Mitglieds. Vergleiche vorher den neuen Fingerabdruck mit der Person:\n%@"
           }
         }
       }
