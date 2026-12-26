@@ -11,7 +11,7 @@ use vault_protocol::{ErrorCode, RegistrationMode};
 use vault_sso::Verifier;
 use vault_state::{Hash, Id};
 
-use crate::limits::{Memory, Pending, Waiting};
+use crate::limits::{Known, Memory, Pending, Waiting};
 use crate::pairings::Pairings;
 use crate::{Database, Error, backup, db, organizations};
 
@@ -31,12 +31,16 @@ pub struct Config {
 /// For requests that are not complete yet, without and with a session.
 const PUBLIC_MEMORY: usize = 512 << 20;
 const MEMORY: usize = 1 << 30;
+/// What each client and each user can always use of it.
+const GUARANTEED_MEMORY: usize = 512 << 10;
 
 /// A login between its two steps.
 pub(crate) struct LoginAttempt {
     /// `None` for accounts that do not exist.
     pub user_id: Option<Id>,
     pub state: PendingLogin,
+    /// Email address and client address.
+    pub client: (String, IpAddr),
 }
 
 pub struct App {
@@ -51,6 +55,8 @@ pub struct App {
     /// Per address and client, so that nobody can lock someone else out alone.
     pub(crate) attempts_by_login: RateLimit<(String, IpAddr)>,
     pub(crate) attempts_by_email: RateLimit<String>,
+    /// Who has logged in before. Others cannot lock them out.
+    pub(crate) known_logins: Known<(String, IpAddr)>,
     pub(crate) attempts_by_address: RateLimit<IpAddr>,
     pub(crate) waiting: Arc<Waiting<Id>>,
     /// Unknown tokens, so that nobody can keep the database busy with them.
@@ -78,11 +84,12 @@ impl App {
             verifier: Verifier::default(),
             attempts_by_login: RateLimit::new(10, minute),
             attempts_by_email: RateLimit::new(100, minute),
+            known_logins: Known::new(Duration::from_secs(30 * 24 * 60 * 60), 100_000),
             attempts_by_address: RateLimit::new(60, minute),
             waiting: Arc::default(),
             unknown_tokens: RateLimit::new(300, minute),
-            memory: Memory::new(MEMORY),
-            public_memory: Memory::new(PUBLIC_MEMORY),
+            memory: Memory::new(MEMORY, GUARANTEED_MEMORY),
+            public_memory: Memory::new(PUBLIC_MEMORY, GUARANTEED_MEMORY),
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))

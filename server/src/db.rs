@@ -1,6 +1,7 @@
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::Server as Opaque;
@@ -304,6 +305,9 @@ const MIGRATIONS: &[&str] = &[
     "
     DELETE FROM sessions;
 ",
+    "
+    CREATE INDEX org_users_by_user ON org_users (user_id);
+",
 ];
 
 pub struct Database(pub(crate) Connection);
@@ -312,7 +316,7 @@ impl Database {
     /// Opens or creates a database and brings its schema up to date.
     pub fn open(path: &Path) -> Result<Self, Error> {
         create_private(path)?;
-        let mut connection = Connection::open(path)?;
+        let mut connection = open_untrusted(path)?;
         connection.busy_timeout(std::time::Duration::from_secs(10))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
@@ -341,6 +345,14 @@ impl Database {
         )?;
         Ok(changed == 1)
     }
+}
+
+/// Opens a database without letting its schema do more than ordinary queries.
+pub(crate) fn open_untrusted(path: &Path) -> Result<Connection, Error> {
+    let connection = Connection::open(path)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    Ok(connection)
 }
 
 /// Creates an empty file that only this user can read, if there is none.
@@ -384,6 +396,13 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether all migrations were applied. An old backup only gets them when it is
+/// restored.
+pub(crate) fn is_current(connection: &Connection) -> Result<bool, Error> {
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version == MIGRATIONS.len() as i64)
+}
+
 /// Checks that a database has exactly the schema that the migrations create.
 /// Triggers and views run with every request, so a backup must not bring its
 /// own ones.
@@ -406,9 +425,13 @@ pub(crate) fn check_schema(connection: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Leaves out the statistics that `ANALYZE` creates.
 fn schema(connection: &Connection) -> Result<Vec<[Option<String>; 4]>, Error> {
-    let mut query = connection
-        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")?;
+    let mut query = connection.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE NOT (type = 'table' AND name IN ('sqlite_stat1', 'sqlite_stat4'))
+         ORDER BY type, name",
+    )?;
     let rows = query.query_map([], |row| {
         Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
     })?;
@@ -464,6 +487,8 @@ mod tests {
         ] {
             let directory = tempfile::TempDir::new().unwrap();
             let database = Database::open(&directory.path().join("vault.db")).unwrap();
+            check_schema(&database.0).unwrap();
+            database.0.execute_batch("ANALYZE").unwrap();
             check_schema(&database.0).unwrap();
             database.0.execute_batch(change).unwrap();
             assert!(check_schema(&database.0).is_err(), "{change}");

@@ -1594,7 +1594,7 @@ impl Client {
         };
         let mut bundles = self.org_bundles(&id, std::slice::from_ref(&member))?;
         let bundle = bundles.remove(user_id).ok_or(Error::NotPermitted)?;
-        self.change_members(vault_id, user_id, Some((member, bundle)))
+        self.change_members(vault_id, user_id, None, Some((member, bundle)))
     }
 
     /// Opens a vault with the recovery key.

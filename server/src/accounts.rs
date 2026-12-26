@@ -14,7 +14,7 @@ use vault_state::{
 
 use crate::app::{App, LoginAttempt, ensure, now, random};
 use crate::organizations;
-use crate::{Error, push, vaults};
+use crate::{Error, backup, push, vaults};
 
 const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
 /// How long a login counts as fresh, in seconds. Devices that are not in the
@@ -212,6 +212,32 @@ fn replace_states(
     Ok(chain.current().clone())
 }
 
+/// Checks that each account belongs to its fingerprint, for a backup.
+pub(crate) fn verify_all(tx: &Transaction) -> Result<Vec<String>, Error> {
+    let verify = |user_id: &Id, fingerprint: &Hash, bundle: &[u8]| {
+        KeyBundle::verify(&Signed::decode(bundle)?, user_id, fingerprint, 1)?;
+        let states = decode_all(&stored_states(tx, user_id)?)?;
+        AccountChain::open(user_id, fingerprint, &states)?;
+        Ok(())
+    };
+    let mut problems = Vec::new();
+    let mut query = tx.prepare("SELECT id, fingerprint, key_bundle FROM users")?;
+    let users: Vec<(Id, Hash, Vec<u8>)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (user_id, fingerprint, bundle) in users {
+        let result = verify(&user_id, &fingerprint, &bundle);
+        if let Some(problem) = backup::problem(result, "account", &user_id)? {
+            tx.execute(
+                "UPDATE users SET status = 'blocked' WHERE id = ?1",
+                [user_id],
+            )?;
+            problems.push(problem);
+        }
+    }
+    Ok(problems)
+}
+
 /// Appends states and ends the sessions of removed devices.
 fn append_states(
     tx: &Transaction,
@@ -387,9 +413,11 @@ impl App {
         request: api::LoginStart,
     ) -> Result<api::LoginStarted, Error> {
         let email = normalize_email(&request.email)?;
+        let client = (email.clone(), address);
         ensure(
-            self.attempts_by_login.allow((email.clone(), address))
-                && self.attempts_by_email.allow(email.clone()),
+            self.attempts_by_login.allow(client.clone())
+                && (self.known_logins.contains(&client)
+                    || self.attempts_by_email.allow(email.clone())),
             ErrorCode::TooManyRequests,
         )?;
         let (query, slot) = match request.slot {
@@ -422,6 +450,7 @@ impl App {
         let attempt = LoginAttempt {
             user_id: user.map(|(id, ..)| id),
             state,
+            client,
         };
         self.logins.insert(login_id, attempt);
         Ok(api::LoginStarted {
@@ -470,6 +499,7 @@ impl App {
             session: DeviceSession::Token(sha256(token)),
         };
         Session::create(tx, &token, &login, request.device_proof)?;
+        self.known_logins.insert(attempt.client);
         Ok(api::Empty {})
     }
 

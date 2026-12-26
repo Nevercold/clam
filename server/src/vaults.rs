@@ -12,7 +12,7 @@ use vault_state::{
 use crate::accounts::{Session, decode_all, deletions, read_user};
 use crate::app::{ensure, now};
 use crate::storage::{self, Payer};
-use crate::{Error, db, emergency, organizations};
+use crate::{Error, backup, db, emergency, organizations};
 
 /// The largest ones are shares, with an encrypted key and a signature.
 const MAX_GRANT: usize = 8 << 10;
@@ -87,6 +87,72 @@ fn load(tx: &Transaction, vault_id: &Hash) -> Result<Vault, Error> {
         head,
         &headers(tx, vault_id)?,
     )?)
+}
+
+/// Verifies all vaults of a backup, and takes the members from their newest
+/// lists. The organizations have to be verified before.
+pub(crate) fn rebuild_members(tx: &Transaction) -> Result<Vec<String>, Error> {
+    let mut problems = Vec::new();
+    let mut query = tx.prepare("SELECT id FROM vaults")?;
+    let vaults: Vec<Hash> = query
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for vault_id in vaults {
+        let result = rebuild_vault(tx, &vault_id);
+        if let Some(problem) = backup::problem(result, "vault", &vault_id)? {
+            tx.execute("DELETE FROM vaults WHERE id = ?1", [vault_id])?;
+            problems.push(problem);
+        }
+    }
+    Ok(problems)
+}
+
+fn rebuild_vault(tx: &Transaction, vault_id: &Hash) -> Result<(), Error> {
+    let (genesis, manifest, items): (Vec<u8>, Vec<u8>, Vec<u8>) = tx.query_row(
+        "SELECT genesis, manifest, item_list FROM vaults WHERE id = ?1",
+        [vault_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let genesis = Signed::decode(&genesis)?;
+    let mut lists =
+        tx.prepare("SELECT data FROM member_lists WHERE vault_id = ?1 ORDER BY number")?;
+    let lists: Vec<api::Bytes> = lists
+        .query_map([vault_id], |row| row.get(0).map(api::Bytes))?
+        .collect::<Result<_, _>>()?;
+    let organization = organization(tx, &Genesis::verify(&genesis, vault_id)?)?;
+    let vault = Vault::open(
+        vault_id,
+        &genesis,
+        &decode_all(&lists)?,
+        &Signed::decode(&manifest)?,
+        &headers(tx, vault_id)?,
+        organization.as_ref(),
+    )?;
+    let is_complete = vault
+        .manifest()
+        .is_some_and(|m| m.items_root == blob_hash(&items));
+    ensure(is_complete, ErrorCode::Invalid)?;
+    tx.execute(
+        "UPDATE vaults SET head = ?2, org_id = ?3 WHERE id = ?1",
+        params![vault_id, vault.head(), vault.genesis().organization],
+    )?;
+    store_members(tx, vault_id, vault.members())
+}
+
+fn store_members(tx: &Transaction, vault_id: &Hash, list: &MemberList) -> Result<(), Error> {
+    tx.execute("DELETE FROM members WHERE vault_id = ?1", [vault_id])?;
+    for member in &list.members {
+        tx.execute(
+            "INSERT INTO members (vault_id, user_id, role) VALUES (?1, ?2, ?3)",
+            params![vault_id, member.user_id, member.role as i64],
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM grants WHERE vault_id = ?1
+         AND user_id NOT IN (SELECT user_id FROM members WHERE vault_id = ?1)",
+        [vault_id],
+    )?;
+    Ok(())
 }
 
 /// The organization that a new vault belongs to.
@@ -295,18 +361,7 @@ fn store(
         }
     }
     if vault.members().number > known_list {
-        tx.execute("DELETE FROM members WHERE vault_id = ?1", [vault_id])?;
-        for member in &vault.members().members {
-            tx.execute(
-                "INSERT INTO members (vault_id, user_id, role) VALUES (?1, ?2, ?3)",
-                params![vault_id, member.user_id, member.role as i64],
-            )?;
-        }
-        tx.execute(
-            "DELETE FROM grants WHERE vault_id = ?1
-             AND user_id NOT IN (SELECT user_id FROM members WHERE vault_id = ?1)",
-            [vault_id],
-        )?;
+        store_members(tx, vault_id, vault.members())?;
     }
 
     // Released first, so that a blob in both lists is kept.

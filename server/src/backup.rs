@@ -8,11 +8,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use rusqlite::Connection;
+use rusqlite::Transaction;
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::Server as Opaque;
 
-use crate::{Database, Error, db};
+use crate::app::now;
+use crate::{Database, Error, accounts, db, organizations, vaults};
 
 const PREFIX: &str = "vault-";
 const SUFFIX: &str = ".db.age";
@@ -32,7 +33,7 @@ pub(crate) fn snapshot(database: &Database, path: &Path) -> Result<(), Error> {
 
 /// Checks that a snapshot is complete and can be used.
 fn check(path: &Path) -> Result<(), Error> {
-    let connection = Connection::open(path)?;
+    let mut connection = db::open_untrusted(path)?;
     let integrity: String =
         connection.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
     if integrity != "ok" {
@@ -46,8 +47,45 @@ fn check(path: &Path) -> Result<(), Error> {
         return Err(other("backup contains dangling references"));
     }
     Opaque::from_bytes(&db::meta(&connection, "opaque")?)?;
-    connection.query_row("SELECT count(*) FROM users", [], |_| Ok(()))?;
+    db::check_schema(&connection)?;
+    // Only a try, nothing is changed.
+    let tx = connection.transaction()?;
+    if db::is_current(&tx)? {
+        for problem in rebuild(&tx)? {
+            tracing::error!("this would not be restored: {problem}");
+        }
+    }
     Ok(())
+}
+
+/// Verifies everything that is signed, and derives from it who has access to
+/// what. Whoever made the backup could have written anything into these tables.
+///
+/// Returns what cannot be verified. Accounts are blocked then, and the rest is
+/// left out, so that nobody can prevent that everything else is restored.
+/// Clients upload what is missing again.
+fn rebuild(tx: &Transaction) -> Result<Vec<String>, Error> {
+    let mut problems = accounts::verify_all(tx)?;
+    problems.extend(organizations::rebuild_members(tx)?);
+    problems.extend(vaults::rebuild_members(tx)?);
+    Ok(problems)
+}
+
+/// Turns the error of a single entry into a problem. Errors of the database
+/// concern everything.
+pub(crate) fn problem(
+    result: Result<(), Error>,
+    kind: &str,
+    id: &[u8],
+) -> Result<Option<String>, Error> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(Error::Database(error)) => Err(error.into()),
+        Err(error) => {
+            let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            Ok(Some(format!("{kind} {id}: {error}")))
+        }
+    }
 }
 
 /// Tests a snapshot and encrypts it into `directory`.
@@ -65,11 +103,8 @@ pub(crate) fn create(
     let _ = fs::remove_file(&plain);
     let result = (|| {
         snapshot(&plain)?;
-        check(&plain)?;
         // Better a backup that needs a closer look than none.
-        if let Err(error) = db::check_schema(&Connection::open(&plain)?) {
-            tracing::error!("this backup cannot be restored: {error}");
-        }
+        let checked = check(&plain);
         let recipients = std::iter::once(&recipient as &dyn age::Recipient);
         let mut writer = age::Encryptor::with_recipients(recipients)
             .map_err(other)?
@@ -78,6 +113,8 @@ pub(crate) fn create(
         writer.finish()?.sync_all()?;
         fs::write(checksum_path(&target), checksum(&encrypted)?)?;
         fs::rename(&encrypted, &target)?;
+        let describe = |e| other(format!("{} cannot be restored: {e}", target.display()));
+        checked.map_err(describe)?;
         Ok(target)
     })();
     let _ = fs::remove_file(&plain);
@@ -135,10 +172,23 @@ pub fn list(directory: &Path) -> Result<Vec<(i64, PathBuf)>, Error> {
     Ok(backups)
 }
 
-/// Keeps the newest backup of each of the last 7 days, 4 weeks and 12 months
-/// that have one, and removes the rest. A month has 30 days here.
+/// Reads all backups back. Keeps the newest one of each of the last 7 days, 4
+/// weeks and 12 months that have one, and removes the rest. A month has 30 days
+/// here.
+///
+/// Files that are damaged, or that claim to be from the future, neither count
+/// nor get removed. Otherwise they could take the place of good ones.
 pub fn prune(directory: &Path) -> Result<(), Error> {
-    let backups = list(directory)?;
+    let mut problems = Vec::new();
+    let mut backups = list(directory)?;
+    backups.retain(|(time, path)| {
+        let checked = if *time > now() + DAY {
+            Err(other(format!("{} is from the future", path.display())))
+        } else {
+            check_stored(path)
+        };
+        checked.map_err(|e| problems.push(e.to_string())).is_ok()
+    });
     let mut keep = HashSet::new();
     for (period, count) in [(DAY, 7), (7 * DAY, 4), (30 * DAY, 12)] {
         let mut periods = Vec::new();
@@ -156,7 +206,11 @@ pub fn prune(directory: &Path) -> Result<(), Error> {
             let _ = fs::remove_file(checksum_path(path));
         }
     }
-    Ok(())
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(other(problems.join(", ")))
+    }
 }
 
 /// Decrypts a backup and checks its contents.
@@ -180,7 +234,7 @@ pub fn decrypt(backup: &Path, identity_file: &Path, target: &Path) -> Result<(),
     io::copy(&mut reader, &mut file)?;
     file.sync_all()?;
     // Before anything in it runs. Anyone can encrypt a file for this key.
-    db::check_schema(&Connection::open(target)?)?;
+    db::check_schema(&db::open_untrusted(target)?)?;
     check(target)
 }
 
@@ -198,7 +252,12 @@ pub fn restore(backup: &Path, identity_file: &Path, database: &Path) -> Result<(
     let temporary = database.with_extension("restore");
     let result = (|| {
         decrypt(backup, identity_file, &temporary)?;
-        let restored = Database::open(&temporary)?;
+        let mut restored = Database::open(&temporary)?;
+        let tx = restored.0.transaction()?;
+        for problem in rebuild(&tx)? {
+            tracing::error!("not restored: {problem}");
+        }
+        tx.commit()?;
         restored.0.execute_batch(
             "UPDATE users SET status = 'pending' WHERE status = 'active';
              DELETE FROM sessions;
@@ -231,13 +290,39 @@ pub fn restore(backup: &Path, identity_file: &Path, database: &Path) -> Result<(
 mod tests {
     use super::*;
 
+    fn store(directory: &Path, time: i64) -> PathBuf {
+        let path = directory.join(format!("{PREFIX}{time}{SUFFIX}"));
+        fs::write(&path, "").unwrap();
+        fs::write(checksum_path(&path), checksum(&path).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn bad_files_do_not_take_the_place_of_good_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let start = 20_000 * DAY;
+        let good: Vec<_> = (0..5)
+            .map(|day| store(directory, start + day * DAY))
+            .collect();
+        for day in 0..100 {
+            store(directory, now() + (2 + day) * DAY);
+        }
+        // Later on the same day.
+        let damaged = store(directory, start + 4 * DAY + 60);
+        fs::write(&damaged, "x").unwrap();
+        let error = prune(directory).unwrap_err().to_string();
+        assert!(error.contains("future") && error.contains("damaged"));
+        assert!(good.iter().all(|path| path.exists()));
+        assert!(damaged.exists());
+    }
+
     #[test]
     fn pruning_keeps_daily_weekly_and_monthly_backups() {
         let directory = tempfile::tempdir().unwrap();
         let start = 20_000 * DAY;
         for day in 0..400 {
-            let name = format!("{PREFIX}{}{SUFFIX}", start + day * DAY);
-            fs::write(directory.path().join(name), "").unwrap();
+            store(directory.path(), start + day * DAY);
         }
         prune(directory.path()).unwrap();
         let days: Vec<i64> = list(directory.path())

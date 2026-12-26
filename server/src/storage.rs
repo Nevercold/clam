@@ -9,6 +9,7 @@ use vault_state::{Hash, Id, Role};
 
 use crate::Error;
 use crate::app::ensure;
+use crate::organizations::MAX_ORGANIZATIONS;
 
 /// A request that adds less may exceed the limit by a tenth. Otherwise nobody
 /// could save a password after filling the storage with attachments.
@@ -39,15 +40,18 @@ pub(crate) enum Payer {
 
 impl Payer {
     /// How many accounts share the limit. The states of an organization can
-    /// name anyone, so only those who have joined it themselves count.
+    /// name anyone, so only those who have joined it themselves count, and each
+    /// only for the first organizations. Otherwise a few people could get any
+    /// amount of storage with more and more of them.
     fn accounts(&self, tx: &Transaction) -> Result<u64, Error> {
         let Payer::Organization(id) = self else {
             return Ok(1);
         };
         let members: i64 = tx.query_row(
-            "SELECT count(*) FROM org_members JOIN org_users USING (org_id, user_id)
-             WHERE org_id = ?1",
-            [id],
+            "SELECT count(*) FROM org_members m JOIN org_users u USING (org_id, user_id)
+             WHERE org_id = ?1 AND ?2 > (SELECT count(*) FROM org_users earlier
+                WHERE earlier.user_id = u.user_id AND earlier.rowid < u.rowid)",
+            params![id, MAX_ORGANIZATIONS],
             |row| row.get(0),
         )?;
         Ok(members as u64)
@@ -216,6 +220,37 @@ mod tests {
         assert_eq!(usage(&tx, &Payer::User(contact)).unwrap().metadata, 0);
         let full = put(MAX_METADATA as usize + 1);
         assert!(matches!(full, Err(Error::Rejected(ErrorCode::StorageFull))));
+    }
+
+    #[test]
+    fn people_count_for_some_organizations_only() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let mut connection = crate::Database::open(&directory.path().join("vault.db"))
+            .unwrap()
+            .0;
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        let organizations = 1..=MAX_ORGANIZATIONS as u8 + 5;
+        for n in organizations.clone() {
+            for table in [
+                "org_members (role, org_id, user_id) VALUES (1,",
+                "org_users VALUES (",
+            ] {
+                let insert = format!("INSERT INTO {table} ?1, ?2)");
+                tx.execute(&insert, params![[n; 32], [7u8; 16]]).unwrap();
+            }
+        }
+        let count = |tx: &Transaction| -> u64 {
+            let accounts = |n| Payer::Organization([n; 32]).accounts(tx).unwrap();
+            organizations.clone().map(accounts).sum()
+        };
+        assert_eq!(count(&tx), MAX_ORGANIZATIONS as u64);
+        // Whoever leaves one counts for the next one.
+        tx.execute("DELETE FROM org_users WHERE org_id = ?1", [[1u8; 32]])
+            .unwrap();
+        assert_eq!(count(&tx), MAX_ORGANIZATIONS as u64);
     }
 
     #[test]

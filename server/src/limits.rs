@@ -49,9 +49,11 @@ impl<K: Eq + Hash> Drop for WaitingGuard<K> {
 }
 
 /// Memory for requests that are not complete yet. Everyone can use a quarter of
-/// what is free, so a few clients cannot use up all of it.
+/// what is free, so a few clients cannot use up all of it. What everyone needs
+/// for ordinary requests is always there, even if many clients work together.
 pub(crate) struct Memory<K> {
     size: usize,
+    guaranteed: usize,
     used: Mutex<HashMap<K, usize>>,
 }
 
@@ -63,9 +65,10 @@ pub(crate) struct Share<K: Copy + Eq + Hash> {
 }
 
 impl<K: Copy + Eq + Hash> Memory<K> {
-    pub fn new(size: usize) -> Arc<Self> {
+    pub fn new(size: usize, guaranteed: usize) -> Arc<Self> {
         Arc::new(Memory {
             size,
+            guaranteed,
             used: Mutex::default(),
         })
     }
@@ -86,7 +89,7 @@ impl<K: Copy + Eq + Hash> Share<K> {
         let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
         let free = self.memory.size.saturating_sub(used.values().sum());
         let own = used.get(&self.key).copied().unwrap_or(0) + more;
-        if own > free / 4 {
+        if own > self.memory.guaranteed.max(free / 4) {
             return false;
         }
         used.insert(self.key, own);
@@ -105,6 +108,39 @@ impl<K: Copy + Eq + Hash> Drop for Share<K> {
                 used.remove(&self.key);
             }
         }
+    }
+}
+
+/// Remembers things for a while, until the server is restarted.
+pub(crate) struct Known<K> {
+    lifetime: Duration,
+    capacity: usize,
+    entries: Mutex<HashMap<K, Instant>>,
+}
+
+impl<K: Eq + Hash> Known<K> {
+    pub fn new(lifetime: Duration, capacity: usize) -> Self {
+        Known {
+            lifetime,
+            capacity,
+            entries: Mutex::default(),
+        }
+    }
+
+    pub fn insert(&self, key: K) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() >= self.capacity {
+            entries.retain(|_, time| time.elapsed() < self.lifetime);
+        }
+        if entries.len() < self.capacity || entries.contains_key(&key) {
+            entries.insert(key, Instant::now());
+        }
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let time = entries.get(key);
+        time.is_some_and(|time| time.elapsed() < self.lifetime)
     }
 }
 
@@ -177,15 +213,27 @@ mod tests {
     }
 
     #[test]
+    fn known_entries_expire() {
+        let known = Known::new(Duration::from_millis(50), 1);
+        known.insert(1);
+        known.insert(2);
+        assert!(known.contains(&1) && !known.contains(&2));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!known.contains(&1));
+        known.insert(2);
+        assert!(known.contains(&2));
+    }
+
+    #[test]
     fn nobody_uses_all_the_memory() {
-        let memory = Memory::new(1000);
-        let mut shares: Vec<_> = (0..20).map(|client| memory.enter(client)).collect();
+        let memory = Memory::new(1000, 5);
+        let mut shares: Vec<_> = (0..200).map(|client| memory.enter(client)).collect();
         // Everyone takes as much as they get.
         for share in &mut shares {
             while share.grow(share.length + 1) {}
         }
         assert!(shares.iter().all(|share| share.length > 0));
-        assert!(memory.enter(100).grow(5));
+        assert!(memory.enter(1000).grow(5) && !memory.enter(1000).grow(6));
         // More requests of one client do not help.
         let mut more = memory.enter(0);
         assert!(!more.grow(200));

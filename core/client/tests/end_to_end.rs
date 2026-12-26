@@ -1181,6 +1181,68 @@ fn restored_servers_catch_up() {
 }
 
 #[test]
+fn backups_cannot_give_anyone_access() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    register(&server, "eve@example.org");
+    ada.create_organization("Example").unwrap();
+    // Whoever makes a backup can write anything into it.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let find = "SELECT id FROM users WHERE email = 'eve@example.org'";
+    let eve_id: Id = database.query_row(find, [], |row| row.get(0)).unwrap();
+    let ada_id = own_id(&ada);
+    for query in [
+        "INSERT INTO members SELECT vault_id, ?2, role FROM members WHERE user_id = ?1",
+        "INSERT INTO org_members SELECT org_id, ?2, role FROM org_members WHERE user_id = ?1",
+    ] {
+        assert!(database.execute(query, [&ada_id[..], &eve_id[..]]).unwrap() > 0);
+    }
+    database
+        .execute_batch("UPDATE vaults SET org_id = NULL")
+        .unwrap();
+    drop(database);
+    let backup = server.back_up();
+    server.restore(&backup);
+    assert_eq!(server.count("SELECT count(*) FROM org_members"), 1);
+    // The home vaults of both, and the one of the owners.
+    assert_eq!(server.count("SELECT count(*) FROM members"), 3);
+    let with_organization = "SELECT count(*) FROM vaults WHERE org_id IS NOT NULL";
+    assert_eq!(server.count(with_organization), 1);
+}
+
+#[test]
+fn damaged_entries_do_not_prevent_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    register(&server, "eve@example.org");
+    let work = ada.create_vault("Work").unwrap();
+    add_login(&mut ada, &work, "Wiki", "x");
+    sync(&mut ada);
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let change = "UPDATE member_lists SET data = x'00' WHERE vault_id = ?1";
+    assert_eq!(database.execute(change, [&work[..]]).unwrap(), 1);
+    let change = "UPDATE users SET fingerprint = x'00' WHERE email = 'eve@example.org'";
+    database
+        .execute_batch(&change.replace("x'00'", "zeroblob(32)"))
+        .unwrap();
+    drop(database);
+
+    let backup = server.back_up();
+    server.restore(&backup);
+    let blocked = "SELECT count(*) FROM users WHERE status = 'blocked'";
+    assert_eq!(server.count(blocked), 1);
+    for client in [&mut ada, &mut ben] {
+        client.reconnect(PASSWORD, None).unwrap();
+        sync(client);
+    }
+    // The device has uploaded it again.
+    let query = "SELECT count(*) FROM vaults";
+    assert_eq!(server.count(query), 4);
+    assert_eq!(titles(&ada, &work), ["Wiki"]);
+}
+
+#[test]
 fn restored_servers_accept_newer_credentials() {
     let mut server = Server::new(RegistrationMode::Open);
     let (mut a, kit) = register(&server, "ada@example.org");
@@ -1965,6 +2027,59 @@ fn unconfirmed_deletions_are_no_success() {
 }
 
 #[test]
+fn old_statements_do_not_remove_new_identities() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let work = ada.create_vault("Work").unwrap();
+    ada.share_vault(&work, "ben@example.org", Role::Write)
+        .unwrap();
+    sync(&mut ada);
+
+    // The server keeps the statement, and Ben gets a new identity.
+    let statement = Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let seen = statement.clone();
+    hostile.handle(move |name, request, forward| {
+        if name == "account/delete" {
+            *seen.lock().unwrap() = request["statement"].clone();
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    assert!(ben.delete_account(PASSWORD).is_err());
+    hostile.behave();
+    ben.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    let new = ben.fingerprint();
+
+    // Another device of Ada confirms it while this one is about to decide.
+    server.url = direct;
+    let other = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let other = std::sync::Mutex::new(Some(other));
+    hostile.handle(move |name, request, forward| {
+        if name != "vault/members" {
+            return forward(request);
+        }
+        if let Some(mut other) = other.lock().unwrap().take() {
+            let person = other.find_person("ben@example.org").unwrap();
+            other.add_contact(&person).unwrap();
+            other.sync().unwrap();
+        }
+        let mut answer = forward(request);
+        answer["deleted"] = vec![statement.lock().unwrap().clone()].into();
+        answer
+    });
+    ada.sync().unwrap();
+    let vaults = ada.vaults();
+    let work = vaults.iter().find(|v| v.id == work).unwrap();
+    let members = &work.members.members;
+    assert!(members.iter().any(|m| m.fingerprint == new));
+}
+
+#[test]
 fn people_who_delete_their_account_are_removed_by_others() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
@@ -2041,6 +2156,15 @@ fn the_storage_of_organizations_is_limited() {
     owner.accept_request(&id, &request.invitation_id).unwrap();
     // The owner alone cannot say that someone belongs to it.
     assert_eq!(server.count("SELECT count(*) FROM org_members"), 2);
+    assert_eq!(joined(), 1);
+    // Looking at the invitation is not enough.
+    guest.find_person("ada@example.org").unwrap();
+    let call = api::GetOrganization {
+        org_id: id.into(),
+        known: 0,
+        invitation: Some(request.invitation_id.into()),
+    };
+    hostile.call(&call).unwrap();
     assert_eq!(joined(), 1);
     sync(&mut guest);
     assert_eq!(joined(), 2);

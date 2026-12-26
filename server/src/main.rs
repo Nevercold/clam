@@ -244,9 +244,6 @@ async fn maintain(app: Arc<App>, arguments: BackupArguments) {
             if arguments.backup_recipient.is_some() {
                 let path = back_up(&app, &arguments)?;
                 tracing::info!("created backup {}", path.display());
-                for (_, path) in backup::list(&arguments.backup_dir)? {
-                    backup::check_stored(&path)?;
-                }
             }
             Ok::<(), Error>(())
         });

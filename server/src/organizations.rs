@@ -11,14 +11,14 @@ use vault_state::{Hash, Id, Kind, OrgGenesis, OrgRole, OrgState, Organization, S
 
 use crate::accounts::{Session, decode_all, deletions, fingerprint, read_user};
 use crate::app::{ensure, now};
-use crate::{Config, Error, db, logins, provisioning, push, vaults};
+use crate::{Config, Error, backup, db, logins, provisioning, push, vaults};
 
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Open invitations of one admin.
 const MAX_INVITATIONS: i64 = 200;
 const MAX_TOKEN: usize = 32 << 10;
 /// Organizations that one user can create. Each has a storage limit of its own.
-const MAX_ORGANIZATIONS: i64 = 10;
+pub(crate) const MAX_ORGANIZATIONS: i64 = 10;
 /// Open invitations are valid until they are deleted.
 const FOREVER: i64 = 253_402_300_799;
 /// Requests that are waiting for a confirmation service.
@@ -82,6 +82,65 @@ pub(crate) fn require(
     )
 }
 
+/// Verifies all organizations of a backup, and takes the members from their
+/// newest states.
+pub(crate) fn rebuild_members(tx: &Transaction) -> Result<Vec<String>, Error> {
+    let rebuild = |org_id: &Hash, genesis: Vec<u8>| {
+        let states = states(tx, org_id, 0)?;
+        let approvals = approvals(tx, org_id)?;
+        let organization = open(org_id, &api::Bytes(genesis), &states, &approvals)?;
+        store_members(tx, organization.current())
+    };
+    let mut problems = Vec::new();
+    let mut query = tx.prepare("SELECT id, genesis FROM orgs")?;
+    let organizations: Vec<(Hash, Vec<u8>)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (org_id, genesis) in organizations {
+        let result = rebuild(&org_id, genesis);
+        if let Some(problem) = backup::problem(result, "organization", &org_id)? {
+            tx.execute("DELETE FROM orgs WHERE id = ?1", [org_id])?;
+            problems.push(problem);
+        }
+    }
+    Ok(problems)
+}
+
+/// Verifies an organization from its beginning. Whether the root keys in it
+/// were approved is up to the clients.
+fn open(
+    org_id: &Hash,
+    genesis: &api::Bytes,
+    states: &[api::Bytes],
+    approvals: &[api::Bytes],
+) -> Result<Organization, Error> {
+    let states = decode_all(states)?;
+    let newest = states.last().ok_or(ErrorCode::Invalid)?;
+    let newest = OrgState::decode(newest.verify(Kind::OrgState)?.0)?.hash();
+    Ok(Organization::open(
+        org_id,
+        &Signed::decode(&genesis.0)?,
+        &states,
+        &decode_all(approvals)?,
+        Some(&newest),
+    )?)
+}
+
+fn store_members(tx: &Transaction, state: &OrgState) -> Result<(), Error> {
+    tx.execute("DELETE FROM org_members WHERE org_id = ?1", [state.org_id])?;
+    for member in &state.members {
+        tx.execute(
+            "INSERT INTO org_members (org_id, user_id, role) VALUES (?1, ?2, ?3)",
+            params![state.org_id, member.user_id, member.role as i64],
+        )?;
+    }
+    tx.execute(
+        "UPDATE orgs SET sso_issuer = ?2 WHERE id = ?1",
+        params![state.org_id, state.sso.as_ref().map(|sso| &sso.issuer)],
+    )?;
+    Ok(())
+}
+
 /// Stores the states after `known` and the members of the newest one.
 fn store(
     tx: &Transaction,
@@ -102,20 +161,7 @@ fn store(
         }
     }
     if current.number > known {
-        tx.execute(
-            "DELETE FROM org_members WHERE org_id = ?1",
-            [current.org_id],
-        )?;
-        for member in &current.members {
-            tx.execute(
-                "INSERT INTO org_members (org_id, user_id, role) VALUES (?1, ?2, ?3)",
-                params![current.org_id, member.user_id, member.role as i64],
-            )?;
-        }
-        tx.execute(
-            "UPDATE orgs SET sso_issuer = ?2 WHERE id = ?1",
-            params![current.org_id, current.sso.as_ref().map(|sso| &sso.issuer)],
-        )?;
+        store_members(tx, current)?;
         for query in [
             "DELETE FROM org_logins WHERE org_id = ?1 AND user_id NOT IN
                 (SELECT user_id FROM org_members WHERE org_id = ?1)",
@@ -212,17 +258,12 @@ pub(crate) fn create(
         |row| row.get(0),
     )?;
     ensure(!exists, ErrorCode::Taken)?;
-    // After a restore, an owner sends all states again. Whether the root keys
-    // in them were approved is up to the clients.
-    let states = decode_all(&request.states)?;
-    let newest = states.last().ok_or(ErrorCode::Invalid)?;
-    let newest = OrgState::decode(newest.verify(Kind::OrgState)?.0)?.hash();
-    let organization = Organization::open(
+    // After a restore, an owner sends all states again.
+    let organization = open(
         &org_id,
-        &Signed::decode(&request.genesis.0)?,
-        &states,
-        &decode_all(&request.approvals)?,
-        Some(&newest),
+        &request.genesis,
+        &request.states,
+        &request.approvals,
     )?;
     logins::check_issuer(&config.sso_issuers, organization.current().sso.as_ref())?;
     let member = organization.current().member(user_id);
@@ -342,9 +383,12 @@ pub(crate) fn get(
             )?;
             OrgRole::Member
         }
-        (role, _) => {
+        (role, invitation) => {
             let role = role?;
-            set_joined(tx, &org_id, user_id)?;
+            // Looking at an invitation is not joining yet.
+            if invitation.is_none() {
+                set_joined(tx, &org_id, user_id)?;
+            }
             role
         }
     };

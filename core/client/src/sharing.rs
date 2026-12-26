@@ -192,6 +192,17 @@ impl Client {
 
     /// Shares a vault with a contact, or changes their role.
     pub fn share_vault(&mut self, vault_id: &Hash, email: &str, role: Role) -> Result<(), Error> {
+        self.share_with(vault_id, email, role, None)
+    }
+
+    /// With `replaced`, only as long as the entry is still the same.
+    fn share_with(
+        &mut self,
+        vault_id: &Hash,
+        email: &str,
+        role: Role,
+        replaced: Option<&Member>,
+    ) -> Result<(), Error> {
         if self.vault(vault_id)?.owner().is_none() {
             return Err(Error::NotPermitted);
         }
@@ -214,7 +225,8 @@ impl Client {
             fingerprint: contact.fingerprint,
             role,
         };
-        self.change_members(vault_id, &contact.user_id, Some((member, bundle)))
+        let user_id = contact.user_id;
+        self.change_members(vault_id, &user_id, replaced, Some((member, bundle)))
     }
 
     /// Whether the user has verified a newer identity of this person.
@@ -246,12 +258,13 @@ impl Client {
                 if let Some(contact) = contact
                     && may_change(role, member.role)
                 {
-                    outdated.push((*id, contact.person.email.clone(), member.role));
+                    outdated.push((*id, contact.person.email.clone(), member.clone()));
                 }
             }
         }
-        for (id, email, role) in outdated {
-            if let Err(Error::Network(e)) = self.share_vault(&id, &email, role) {
+        for (id, email, member) in outdated {
+            let result = self.share_with(&id, &email, member.role, Some(&member));
+            if let Err(Error::Network(e)) = result {
                 return Err(Error::Network(e));
             }
         }
@@ -301,12 +314,13 @@ impl Client {
                 if deleted.contains(&(member.user_id, member.fingerprint))
                     && may_change(role, member.role)
                 {
-                    gone.push((*id, member.user_id));
+                    gone.push((*id, member.clone()));
                 }
             }
         }
-        for (id, user_id) in gone {
-            if let Err(Error::Network(e)) = self.remove_member(&id, &user_id) {
+        for (id, member) in gone {
+            let result = self.change_members(&id, &member.user_id, Some(&member), None);
+            if let Err(Error::Network(e)) = result {
                 return Err(Error::Network(e));
             }
         }
@@ -349,14 +363,17 @@ impl Client {
         if *user_id == self.user_id() {
             return Err(Error::NotPermitted);
         }
-        self.change_members(vault_id, user_id, None)
+        self.change_members(vault_id, user_id, None, None)
     }
 
-    /// Replaces the entry of a user in the member list, or removes it.
+    /// Replaces the entry of a user in the member list, or removes it. Whoever
+    /// decided that because of the entry they saw passes it as `expected`. If
+    /// someone else has changed it since then, nothing happens.
     pub(crate) fn change_members(
         &mut self,
         vault_id: &Hash,
         user_id: &Id,
+        expected: Option<&Member>,
         added: Option<(Member, KeyBundle)>,
     ) -> Result<(), Error> {
         self.require_role(vault_id, Role::Manage)?;
@@ -374,6 +391,9 @@ impl Client {
             let mut members = self.vault(vault_id)?.state.members().members.clone();
             let old = members.iter().position(|m| m.user_id == *user_id);
             let old = old.map(|index| members.remove(index));
+            if expected.is_some() && old.as_ref() != expected {
+                return Ok(());
+            }
             // Someone else may have the old identity.
             let new_key = match (&old, &added) {
                 (Some(old), Some((new, _))) => old.fingerprint != new.fingerprint,
