@@ -284,6 +284,10 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sessions ADD COLUMN listed INTEGER NOT NULL DEFAULT 1;
 ",
+    // What the user has signed about it, for others who have them in a list.
+    "
+    ALTER TABLE deleted_users ADD COLUMN statement BLOB;
+",
 ];
 
 pub struct Database(pub(crate) Connection);

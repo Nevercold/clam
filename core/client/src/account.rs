@@ -11,7 +11,9 @@ use vault_model::ClockSource;
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::{Value, record};
-use vault_state::{AccountChain, AccountState, Device, Hash, Id, Kind, OrgRole, Role, Signed};
+use vault_state::{
+    AccountChain, AccountState, Device, Hash, Id, Kind, OrgRole, Role, Signed, account_deletion,
+};
 use zeroize::Zeroizing;
 
 use crate::client::now;
@@ -1013,7 +1015,8 @@ impl Client {
     }
 
     /// Deletes the account with all vaults the user owns from the server and
-    /// from this device. The client must not be used afterwards. Fails with
+    /// from this device. A signed statement tells others to remove the user from
+    /// their vaults and organizations. The client must not be used afterwards. Fails with
     /// [`Error::OwnsOrganization`] for owners.
     pub fn delete_account(&mut self, password: &str) -> Result<(), Error> {
         self.require_key_login()?;
@@ -1031,13 +1034,17 @@ impl Client {
         }
         for organization in organizations {
             // Lets the others replace the keys right away. If it does not work,
-            // an admin still can remove the account.
+            // an admin does it because of the statement.
             if let Err(Error::Network(e)) = self.leave_organization(&organization.id) {
                 return Err(Error::Network(e));
             }
         }
         self.check_key_ticket()?;
-        match self.call(&api::DeleteAccount {}) {
+        let statement = account_deletion(&self.user_id());
+        let statement = self.identity.sign(Kind::AccountDeletion, statement);
+        match self.call(&api::DeleteAccount {
+            statement: statement.encode().into(),
+        }) {
             Err(Error::Refused(ErrorCode::Forbidden)) => return Err(Error::OwnsOrganization),
             result => result?,
         };

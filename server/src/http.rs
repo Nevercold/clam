@@ -71,7 +71,7 @@ fn router(app: Arc<App>) -> Router {
     r = private::<api::SetPush>(r, push::set);
     r = joining::<api::Logout>(r, |_, tx, s, _| accounts::logout(tx, s));
     r = joining::<api::GetAccount>(r, |_, tx, s, _| accounts::get(tx, s));
-    r = private::<api::DeleteAccount>(r, |_, tx, s, _| accounts::delete(tx, s));
+    r = private::<api::DeleteAccount>(r, |_, tx, s, c| accounts::delete(tx, s, c));
     r = joining::<api::AppendStates>(r, |app, tx, s, c| {
         storage::limited(
             tx,

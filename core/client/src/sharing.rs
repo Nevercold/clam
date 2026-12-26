@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use vault_crypto::KeyBundle;
 use vault_protocol as api;
 use vault_state::cbor::Value;
-use vault_state::{Hash, Id, Kind, Member, Role, Signed};
+use vault_state::{Hash, Id, Kind, Member, Role, Signed, verify_account_deletion};
 
 use crate::vault::{Change, bytes};
 use crate::{Client, EmergencySettings, Error, emergency};
@@ -30,6 +30,25 @@ pub struct Contact {
 pub(crate) fn verify_bundle(user: &api::User, fingerprint: &Hash) -> Result<KeyBundle, Error> {
     let bundle = Signed::decode(&user.key_bundle.0)?;
     Ok(KeyBundle::verify(&bundle, &user.user_id.0, fingerprint, 1)?)
+}
+
+/// Users who have signed that they have deleted their account, with their
+/// fingerprints.
+pub(crate) fn verify_deletions(statements: &[api::Bytes]) -> Vec<(Id, Hash)> {
+    let verify = |statement: &api::Bytes| {
+        let signed = Signed::decode(&statement.0).ok()?;
+        verify_account_deletion(&signed).ok()
+    };
+    statements.iter().filter_map(verify).collect()
+}
+
+/// Whether someone can change the entry of a member in a private vault.
+fn may_change(own: Option<Role>, member: Role) -> bool {
+    match own {
+        Some(Role::Owner) => member != Role::Owner,
+        Some(Role::Manage) => member < Role::Manage,
+        _ => false,
+    }
 }
 
 impl Client {
@@ -195,9 +214,7 @@ impl Client {
                         && c.previous.contains(&member.fingerprint)
                 });
                 if let Some(contact) = contact
-                    && member.role != Role::Owner
-                    && (role == Some(Role::Owner)
-                        || role == Some(Role::Manage) && member.role < Role::Manage)
+                    && may_change(role, member.role)
                 {
                     outdated.push((*id, contact.person.email.clone(), member.role));
                 }
@@ -211,24 +228,66 @@ impl Client {
         Ok(())
     }
 
-    /// Contacts whose identity on the server is not the verified one. The user
-    /// has to compare fingerprints again.
-    pub(crate) fn changed_contacts(&self, invitations: &[Hash]) -> Result<Vec<Person>, Error> {
+    /// What the server knows about the members of all shared vaults.
+    pub(crate) fn shared_members(
+        &self,
+        invitations: &[Hash],
+    ) -> Result<Vec<(Hash, api::Members)>, Error> {
         let shared = self
             .vaults
             .iter()
             .filter(|(_, vault)| vault.available && vault.state.members().members.len() > 1);
-        let mut users: Vec<api::User> = Vec::new();
+        let mut found = Vec::new();
         for id in shared.map(|(id, _)| id).chain(invitations) {
             let request = api::ListMembers {
                 vault_id: (*id).into(),
             };
             match self.call(&request) {
-                Ok(members) => users.extend(members.users),
+                Ok(members) => found.push((*id, members)),
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(_) => {}
             }
         }
+        Ok(found)
+    }
+
+    /// Removes people who have deleted their account, which also replaces the
+    /// keys they had. Vaults with problems are tried again with the next sync.
+    pub(crate) fn remove_deleted_members(
+        &mut self,
+        shared: &[(Hash, api::Members)],
+    ) -> Result<(), Error> {
+        let own = self.fingerprint();
+        let mut gone = Vec::new();
+        for (id, members) in shared {
+            let deleted = verify_deletions(&members.deleted);
+            let vault = self.vaults.get(id);
+            // Admins remove them from organizations.
+            let Some(vault) = vault.filter(|vault| vault.owner().is_some()) else {
+                continue;
+            };
+            let role = vault.role(&own);
+            for member in &vault.state.members().members {
+                if deleted.contains(&(member.user_id, member.fingerprint))
+                    && may_change(role, member.role)
+                {
+                    gone.push((*id, member.user_id));
+                }
+            }
+        }
+        for (id, user_id) in gone {
+            if let Err(Error::Network(e)) = self.remove_member(&id, &user_id) {
+                return Err(Error::Network(e));
+            }
+        }
+        Ok(())
+    }
+
+    /// Contacts whose identity on the server is not the verified one. The user
+    /// has to compare fingerprints again.
+    pub(crate) fn changed_contacts(&self, shared: Vec<(Hash, api::Members)>) -> Vec<Person> {
+        let members = shared.into_iter().flat_map(|(_, members)| members.users);
+        let mut users: Vec<api::User> = members.collect();
         let emergency = &self.state.emergency;
         let entries = emergency.given.iter().chain(&emergency.received);
         users.extend(entries.map(|entry| entry.user.clone()));
@@ -251,7 +310,7 @@ impl Client {
                 })
             })
             .collect();
-        Ok(changed.into_values().collect())
+        changed.into_values().collect()
     }
 
     /// Removes a member and replaces the key of the vault. They may have kept

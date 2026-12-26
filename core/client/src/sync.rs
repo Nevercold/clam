@@ -89,10 +89,12 @@ impl Client {
         // The contacts may be outdated if their vault has a problem.
         let home = self.home();
         if home.is_some() && report.problems.iter().all(|(id, _)| Some(*id) != home) {
+            let invitations: Vec<Hash> = report.invitations.iter().map(|i| i.vault_id).collect();
+            let shared = self.shared_members(&invitations)?;
+            self.remove_deleted_members(&shared)?;
             self.renew_members()?;
             self.sync_emergency()?;
-            let invitations: Vec<Hash> = report.invitations.iter().map(|i| i.vault_id).collect();
-            report.changed_contacts = self.changed_contacts(&invitations)?;
+            report.changed_contacts = self.changed_contacts(shared);
         }
         self.collect_garbage()?;
         Ok(report)

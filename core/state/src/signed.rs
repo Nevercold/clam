@@ -22,6 +22,7 @@ pub enum Kind {
     OrgState,
     OrgRootApproval,
     OrgRecovery,
+    AccountDeletion,
 }
 
 impl Kind {
@@ -39,6 +40,7 @@ impl Kind {
             Kind::OrgState => "org-state",
             Kind::OrgRootApproval => "org-root-approval",
             Kind::OrgRecovery => "org-recovery",
+            Kind::AccountDeletion => "account-deletion",
         }
     }
 }
@@ -126,6 +128,23 @@ impl Signed {
     }
 }
 
+/// Signed by a user who deletes the account, so that others can remove them
+/// from their lists without trusting the server.
+pub fn account_deletion(user_id: &Id) -> Vec<u8> {
+    record([Value::Uint(1), Value::Bytes(user_id.to_vec())]).encode()
+}
+
+/// Returns the user and the signer. It only counts for lists that have both in
+/// the same entry.
+pub fn verify_account_deletion(signed: &Signed) -> Result<(Id, Hash), Error> {
+    let (payload, signer) = signed.verify(Kind::AccountDeletion)?;
+    let [version, user_id] = Value::decode(payload)?.fields()?;
+    if version.uint()? != 1 {
+        return Err(Error::Version);
+    }
+    Ok((user_id.fixed()?, signer))
+}
+
 /// Whether the encoded y coordinate is below the field prime 2^255 - 19.
 fn is_canonical(public_key: &[u8; 32]) -> bool {
     let [first, middle @ .., last] = public_key;
@@ -135,6 +154,20 @@ fn is_canonical(public_key: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletions_name_the_user_and_the_signer() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let signer = fingerprint(&key.verifying_key().to_bytes());
+        let signed = Signed::sign(Kind::AccountDeletion, account_deletion(&[1; 16]), &key);
+        assert_eq!(verify_account_deletion(&signed), Ok(([1; 16], signer)));
+
+        let payload = record([Value::Uint(2), Value::Bytes(vec![1; 16])]).encode();
+        let newer = Signed::sign(Kind::AccountDeletion, payload, &key);
+        assert_eq!(verify_account_deletion(&newer), Err(Error::Version));
+        let other = Signed::sign(Kind::OrgRootApproval, account_deletion(&[1; 16]), &key);
+        assert_eq!(verify_account_deletion(&other), Err(Error::WrongType));
+    }
 
     #[test]
     fn non_canonical_keys_are_detected() {

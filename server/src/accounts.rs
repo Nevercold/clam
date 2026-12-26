@@ -8,7 +8,9 @@ use vault_crypto::{DeviceLogin, KeyBundle, Level};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::Value;
-use vault_state::{AccountChain, AccountState, Hash, Id, Kind, OrgRole, Role, Signed};
+use vault_state::{
+    AccountChain, AccountState, Hash, Id, Kind, OrgRole, Role, Signed, verify_account_deletion,
+};
 
 use crate::app::{App, LoginAttempt, ensure, now, random};
 use crate::organizations;
@@ -587,9 +589,18 @@ pub(crate) fn get(tx: &Transaction, session: &Session) -> Result<api::Account, E
 
 /// Deletes everything about a user except for what others have signed. Vaults
 /// the user owns disappear for all members.
-pub(crate) fn delete(tx: &Transaction, session: &Session) -> Result<api::Empty, Error> {
+pub(crate) fn delete(
+    tx: &Transaction,
+    session: &Session,
+    request: api::DeleteAccount,
+) -> Result<api::Empty, Error> {
     session.require_fresh()?;
     let user_id = session.user_id;
+    let statement = verify_account_deletion(&Signed::decode(&request.statement.0)?)?;
+    ensure(
+        statement == (user_id, fingerprint(tx, &user_id)?),
+        ErrorCode::Invalid,
+    )?;
     // The other owners have to replace the root key first. Without any, nobody
     // could manage the organization anymore.
     let is_owner: bool = tx.query_row(
@@ -608,12 +619,30 @@ pub(crate) fn delete(tx: &Transaction, session: &Session) -> Result<api::Empty, 
         "DELETE FROM grants WHERE user_id = ?1",
         "DELETE FROM org_members WHERE user_id = ?1",
         "DELETE FROM org_logins WHERE user_id = ?1",
-        "INSERT INTO deleted_users (id) VALUES (?1)",
         "DELETE FROM users WHERE id = ?1",
     ] {
         tx.execute(query, [user_id])?;
     }
+    tx.execute(
+        "INSERT INTO deleted_users (id, statement) VALUES (?1, ?2)",
+        params![user_id, request.statement.0],
+    )?;
     Ok(api::Empty {})
+}
+
+/// Statements of those users who have deleted their account.
+pub(crate) fn deletions(
+    tx: &Transaction,
+    users: impl Iterator<Item = Id>,
+) -> Result<Vec<api::Bytes>, Error> {
+    let mut query =
+        tx.prepare("SELECT statement FROM deleted_users WHERE id = ?1 AND statement IS NOT NULL")?;
+    let mut statements = Vec::new();
+    for user in users {
+        let statement = query.query_row([user], |row| row.get(0)).optional()?;
+        statements.extend(statement.map(api::Bytes));
+    }
+    Ok(statements)
 }
 
 pub(crate) fn append(

@@ -124,6 +124,8 @@ pub struct OrganizationMember {
     pub is_self: bool,
     /// Whether the identity provider has ended the access of this person.
     pub is_deactivated: bool,
+    /// Whether this person has deleted the account.
+    pub is_deleted: bool,
     /// Whether this person has replaced their keys and needs a new invitation.
     pub has_new_keys: bool,
 }
@@ -189,6 +191,7 @@ pub(crate) fn organizations(client: &Client) -> Vec<Organization> {
                 role: member.role.into(),
                 is_self,
                 is_deactivated: member.deactivated,
+                is_deleted: member.deleted,
                 has_new_keys: member.has_new_identity,
             }
         });

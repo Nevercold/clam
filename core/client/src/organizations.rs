@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::client::now;
 use crate::key_server::{RECORD_TYPE, check_address};
-use crate::sharing::verify_bundle;
+use crate::sharing::{verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
 use crate::vault::{ABOUT, Change, LocalVault, bytes, decode_all};
@@ -120,6 +120,9 @@ pub struct OrgPerson {
     pub role: OrgRole,
     /// Whether the identity provider has ended the access of this person.
     pub deactivated: bool,
+    /// Whether this person has deleted the account. Someone who may do that
+    /// removes them with the next sync.
+    pub deleted: bool,
     /// Whether the server has another key of this person than the
     /// organization. See [`Client::invite_again`].
     pub has_new_identity: bool,
@@ -380,6 +383,7 @@ impl Client {
         organizations
             .map(|(id, org)| {
                 let state = org.state.current();
+                let deleted = verify_deletions(&org.data.deleted);
                 let members = state.members.iter().map(|m| {
                     let mut users = org.data.users.iter();
                     let user = users.find(|u| u.user_id.0 == m.user_id);
@@ -397,6 +401,7 @@ impl Client {
                         fingerprint: m.fingerprint,
                         role: m.role,
                         deactivated: org.data.deactivated.contains(&m.user_id.into()),
+                        deleted: deleted.contains(&(m.user_id, m.fingerprint)),
                         has_new_identity: user
                             .is_some_and(|user| verify_bundle(user, &m.fingerprint).is_err()),
                     }
@@ -567,6 +572,7 @@ impl Client {
                 available: true,
                 login_required: remote.login_required,
                 deactivated: remote.deactivated,
+                deleted: remote.deleted,
                 expected: remote.expected,
                 provisioning: remote.provisioning,
                 logins,
@@ -601,14 +607,17 @@ impl Client {
         Ok(())
     }
 
-    /// Brings the vaults the user manages in line with the newest states, and
-    /// finishes the replacement of root keys. Problems are tried again with the
+    /// Removes people who have deleted their account, brings the vaults the user
+    /// manages in line with the newest states, and finishes the replacement of
+    /// root keys. Problems are tried again with the
     /// next sync.
     pub(crate) fn maintain_organizations(&mut self) -> Result<(), Error> {
         let ids: Vec<Hash> = self.organizations.keys().copied().collect();
         for id in ids {
-            if let Err(Error::Network(e)) = self.continue_replacement(&id) {
-                return Err(Error::Network(e));
+            for result in [self.remove_deleted(&id), self.continue_replacement(&id)] {
+                if let Err(Error::Network(e)) = result {
+                    return Err(Error::Network(e));
+                }
             }
         }
         let vaults: Vec<Hash> = self.vaults.keys().copied().collect();
@@ -618,6 +627,35 @@ impl Client {
             }
         }
         Ok(())
+    }
+
+    /// Owners cannot delete their account, so a statement by one says that the
+    /// server does not work as it should. That is left to the user.
+    fn remove_deleted(&mut self, id: &Hash) -> Result<(), Error> {
+        let org = self.organization(id)?;
+        let deleted = verify_deletions(&org.data.deleted);
+        if deleted.is_empty() || !org.data.available {
+            return Ok(());
+        }
+        let state = org.state.current();
+        let own = self.own_role(state);
+        let mut gone = state.members.clone();
+        gone.retain(|m| {
+            deleted.contains(&(m.user_id, m.fingerprint))
+                && match own {
+                    Some(OrgRole::Owner) => m.role != OrgRole::Owner,
+                    Some(OrgRole::Admin) => m.role == OrgRole::Member,
+                    _ => false,
+                }
+        });
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let with_root = gone.iter().any(|m| m.role != OrgRole::Member);
+        self.change_organization(id, with_root, None, |state| {
+            state.members.retain(|m| !gone.contains(m));
+            Ok(())
+        })
     }
 
     /// Replaces the key of a vault if someone has left, and after the keys of
@@ -761,6 +799,7 @@ impl Client {
             available: true,
             login_required: false,
             deactivated: Vec::new(),
+            deleted: Vec::new(),
             expected: Vec::new(),
             provisioning: false,
             logins: None,

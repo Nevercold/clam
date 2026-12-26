@@ -403,6 +403,7 @@ struct OrganizationView: View {
             Text(member.name)
             if member.isContact { Text("Fingerprint compared") }
             if member.isDeactivated { Text("Deactivated by the identity provider") }
+            if member.isDeleted { Text("Has deleted the account") }
             if member.hasNewKeys, !member.isSelf {
                 Text(member.role == .owner ? "Has new keys. Remove and invite this person." : "Has new keys")
             }

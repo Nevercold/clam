@@ -26,7 +26,7 @@ use vault_crypto::{Identity, KeyBundle, Level, PasswordInput, Share, VaultKey};
 use vault_model::ItemList;
 use vault_protocol as api;
 use vault_server::{App, Config, Database, backup};
-use vault_state::{Kind, Manifest, Member, MemberList, Signed};
+use vault_state::{Kind, Manifest, Member, MemberList, Signed, account_deletion};
 
 const PASSWORD: &str = "correct horse battery staple";
 const NEW_PASSWORD: &str = "seven purple lamps in winter";
@@ -1877,11 +1877,9 @@ fn accounts_can_be_deleted() {
     assert!(!find(&admin, family).available);
     assert_eq!(titles(&admin, &family), ["Router"]);
     assert_eq!(find(&admin, servers).members.members.len(), 1);
-    assert_eq!(find(&admin, work).members.members.len(), 2);
+    assert_eq!(find(&admin, work).members.members.len(), 1);
     add_login(&mut admin, &work, "Mail", "x");
     admin.sync().unwrap();
-    admin.remove_member(&work, &user).unwrap();
-    assert_eq!(find(&admin, work).members.members.len(), 1);
 
     // Someone else may get the address, but not the trust in it.
     register(&server, "cleo@example.org");
@@ -1889,6 +1887,67 @@ fn accounts_can_be_deleted() {
         admin.share_vault(&work, "cleo@example.org", Role::Read),
         Err(Error::ChangedIdentity)
     ));
+}
+
+#[test]
+fn people_who_delete_their_account_are_removed_by_others() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let [mut owner, mut admin, mut member] = team(&server);
+    introduce(&mut admin, &mut member);
+    let id = organization(&owner).id;
+    let user = own_id(&member);
+    let work = admin.create_vault("Work").unwrap();
+    admin
+        .share_vault(&work, "cleo@example.org", Role::Write)
+        .unwrap();
+    let count = |client: &Client| {
+        let vault = client.vaults().into_iter().find(|v| v.id == work);
+        vault.unwrap().members.members.len()
+    };
+
+    // The server cannot say that on its own.
+    let stranger = Identity::generate().unwrap();
+    let forged = stranger.sign(Kind::AccountDeletion, account_deletion(&user));
+    let forged = serde_json::to_value(api::Bytes::from(forged.encode())).unwrap();
+    hostile.change_answers(move |name, answer| {
+        if name == "organization/get" || name == "vault/members" {
+            let statements = [forged.clone(), "AAAA".into()];
+            answer["deleted"] = statements.to_vec().into();
+        }
+    });
+    admin.sync().unwrap();
+    owner.rename_organization(&id, "Changed").unwrap();
+    admin.sync().unwrap();
+    let members = organization(&admin).members;
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().all(|m| !m.deleted));
+    assert_eq!(count(&admin), 2);
+
+    // Both are gone without having left the organization.
+    let refuse_changes = || {
+        hostile.handle(|name, request, forward| match name {
+            "organization/update" => serde_json::Value::Null,
+            _ => forward(request),
+        });
+    };
+    refuse_changes();
+    member.delete_account(PASSWORD).unwrap();
+    assert!(admin.sync().is_ok());
+    let members = organization(&admin).members;
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().any(|m| m.deleted && m.user_id == user));
+    hostile.behave();
+    sync(&mut admin);
+    assert_eq!(organization(&admin).members.len(), 2);
+    assert_eq!(count(&admin), 1);
+
+    refuse_changes();
+    admin.delete_account(PASSWORD).unwrap();
+    hostile.behave();
+    sync(&mut owner);
+    assert_eq!(organization(&owner).members.len(), 1);
 }
 
 #[test]
@@ -3079,7 +3138,8 @@ fn devices_cannot_stay_hidden() {
     ];
     for token in &unproven {
         assert!(!is_refused(token, "/api/v1/account/get", b"{}"));
-        assert!(is_refused(token, "/api/v1/account/delete", b"{}"));
+        let path = "/api/v1/account/delete";
+        assert!(is_refused(token, path, b"{\"statement\":\"\"}"));
         assert!(is_refused(token, "/api/v1/emergency/list", b"{}"));
         assert!(is_refused(token, "/api/v1/push/set", b"{\"handle\":null}"));
         // They can compare histories, but not read anything.

@@ -105,6 +105,8 @@ pub(crate) struct OrgData {
     #[serde(default)]
     pub deactivated: Vec<Id>,
     #[serde(default)]
+    pub deleted: Vec<Bytes>,
+    #[serde(default)]
     pub expected: Vec<String>,
     #[serde(default)]
     pub provisioning: bool,

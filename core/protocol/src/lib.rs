@@ -252,7 +252,11 @@ pub struct Account {
 /// Deletes the account and all vaults the user owns. Not possible for owners of
 /// an organization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeleteAccount {}
+pub struct DeleteAccount {
+    /// Signed by the user. Others get it, so that they can remove the user from
+    /// their lists of members.
+    pub statement: Bytes,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppendStates {
@@ -467,6 +471,9 @@ pub struct ListMembers {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Members {
     pub users: Vec<User>,
+    /// Statements of members who have deleted their account.
+    #[serde(default)]
+    pub deleted: Vec<Bytes>,
 }
 
 /// Returns as soon as the server's state differs from the given one, or after
@@ -600,6 +607,9 @@ pub struct Organization {
     /// For admins, members that the identity provider has deactivated.
     #[serde(default)]
     pub deactivated: Vec<Id>,
+    /// For admins, statements of members who have deleted their account.
+    #[serde(default)]
+    pub deleted: Vec<Bytes>,
     /// For admins, names of people from the identity provider who are not
     /// members yet.
     #[serde(default)]

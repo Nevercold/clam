@@ -58,7 +58,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `account/credentials/finish` needs a fresh login. It contains all vault pushes that belong to the rotation, so either everything changes or nothing. If the password wrap differs from the stored one, all other sessions end and all wraps under the old `account_key` are deleted.
 - With the registration mode `organizations`, `register/finish` accepts the id of an open invitation instead of a code, if the organization has an identity provider.
 - `account/identity` needs a fresh login, and new registrations from `account/credentials/start`. It contains a new chain of account states and a replacement for every vault the user owns, together with the manifest that was copied. If the user owns other vaults or one of them has changed, the call fails with `conflict`. The new vaults take over the blobs they refer to, which were uploaded to the old ones. All other sessions end.
-- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. The capability `account-deletion` in `/api/info` says that the server knows this call.
+- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, and `organization/get` does the same for admins. The capability `account-deletion` in `/api/info` says that the server knows this call.
 - For unknown email addresses `login/start` returns a stable fake `user_id` and the current level. The login then fails in the second step like one with a wrong password.
 - `register/start` does not reveal whether a `user_id` is taken. The call then works with another id, so nobody can test the password of an account with it.
 - `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`.
@@ -83,7 +83,7 @@ The server stores the SHA-256 of the token.
 | `vault/pull` | S | Everything that is new since `known` and `list_number` |
 | `vault/push` | S | A new manifest with what belongs to it |
 | `vault/delete` | S | Only for the owner, or in organizations for those with the role `manage` |
-| `vault/members` | S | Key bundles of all members |
+| `vault/members` | S | Key bundles of all members, and statements of those who have deleted their account |
 | `vault/blobs/put`, `vault/blobs/get`, `vault/blobs/missing` | S | Upload, download, check |
 | `changes` | S | Waits until something differs from the client's state |
 

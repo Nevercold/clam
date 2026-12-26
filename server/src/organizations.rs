@@ -9,7 +9,7 @@ use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::{Hash, Id, Kind, OrgGenesis, OrgRole, OrgState, Organization, Signed};
 
-use crate::accounts::{Session, decode_all, fingerprint, read_user};
+use crate::accounts::{Session, decode_all, deletions, fingerprint, read_user};
 use crate::app::{ensure, now};
 use crate::{Config, Error, db, logins, provisioning, push, vaults};
 
@@ -350,6 +350,13 @@ pub(crate) fn get(
     } else {
         Vec::new()
     };
+    let deleted = if is_admin {
+        let organization = load(tx, &org_id)?;
+        let members = organization.current().members.iter();
+        deletions(tx, members.map(|m| m.user_id))?
+    } else {
+        Vec::new()
+    };
     Ok(api::Organization {
         genesis: genesis.into(),
         states: states(tx, &org_id, request.known)?,
@@ -368,6 +375,7 @@ pub(crate) fn get(
         } else {
             Vec::new()
         },
+        deleted,
         expected: if is_admin {
             provisioning::expected(tx, &org_id)?
         } else {

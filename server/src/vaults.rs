@@ -9,7 +9,7 @@ use vault_state::{
     Vault, hash,
 };
 
-use crate::accounts::{Session, decode_all, read_user};
+use crate::accounts::{Session, decode_all, deletions, read_user};
 use crate::app::{ensure, now};
 use crate::storage::{self, Payer};
 use crate::{Error, db, emergency, organizations};
@@ -65,6 +65,15 @@ fn decode_list(signed: &[u8]) -> Result<MemberList, Error> {
     Ok(MemberList::decode(signed.verify(Kind::MemberList)?.0)?)
 }
 
+fn newest_list(tx: &Transaction, vault_id: &Hash) -> Result<MemberList, Error> {
+    let list: Vec<u8> = tx.query_row(
+        "SELECT data FROM member_lists WHERE vault_id = ?1 ORDER BY number DESC LIMIT 1",
+        [vault_id],
+        |row| row.get(0),
+    )?;
+    decode_list(&list)
+}
+
 /// Loads what was verified when it was stored.
 fn load(tx: &Transaction, vault_id: &Hash) -> Result<Vault, Error> {
     let (genesis, head): (Vec<u8>, Hash) = tx.query_row(
@@ -72,14 +81,9 @@ fn load(tx: &Transaction, vault_id: &Hash) -> Result<Vault, Error> {
         [vault_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let list: Vec<u8> = tx.query_row(
-        "SELECT data FROM member_lists WHERE vault_id = ?1 ORDER BY number DESC LIMIT 1",
-        [vault_id],
-        |row| row.get(0),
-    )?;
     Ok(Vault::from_trusted(
         Genesis::verify(&Signed::decode(&genesis)?, vault_id)?,
-        decode_list(&list)?,
+        newest_list(tx, vault_id)?,
         head,
         &headers(tx, vault_id)?,
     )?)
@@ -596,7 +600,10 @@ pub(crate) fn members(
     let users = query
         .query_map([vault_id], read_user)?
         .collect::<Result<_, _>>()?;
-    Ok(api::Members { users })
+    // The signed list still names them.
+    let list = newest_list(tx, &vault_id)?;
+    let deleted = deletions(tx, list.members.iter().map(|m| m.user_id))?;
+    Ok(api::Members { users, deleted })
 }
 
 pub(crate) fn delete(

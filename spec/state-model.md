@@ -211,6 +211,17 @@ A user replaces the identity key when someone else may have it, for example beca
 - The user's role in the vaults of others stays with the old fingerprint. Once the owner, or a manager for roles below `manage`, has verified the new one, their client updates the entry and replaces the `vault_key`.
 - A client that has verified a newer fingerprint of an owner accepts no more changes to vaults of the old one.
 
+### Deleting the account
+
+```cddl
+account_deletion = {                  ; type "account-deletion"
+  1: 1,
+  2: id,                              ; user_id
+}
+```
+
+Lists of members that others have signed still name a user who has deleted the account. The user therefore signs this statement with the identity key when they delete it, and the server passes it on to everyone who has them in a list. A client only accepts it if the list has the `user_id` and the fingerprint of the signer in the same entry. It then shows that the account was deleted. If it may change the entry, it removes the person without asking and replaces the `vault_key`. The server can withhold a statement, but not forge one.
+
 ## 10. Restore mode
 
 | Account status | Allowed |

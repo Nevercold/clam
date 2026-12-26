@@ -122,6 +122,8 @@ A manager may have to accept a change that someone made shortly before leaving. 
 
 A client that receives a list referring to an organization state it does not know fetches the missing states first. The server cannot hide a removal from someone who sees newer changes to a vault.
 
+People who delete their account sign a [statement](state-model.md#deleting-the-account). Clients of admins and owners then remove them without asking, as far as the rules in section 3 allow it. Owners cannot delete their account.
+
 ## 6. Recovery
 
 ```cddl
@@ -233,3 +235,4 @@ The cases for sections 2 to 5 are in `core/state/tests/organizations.rs`.
 11. States out of order, from the server and from storage.
 12. A request with the `user_id` of an owner, for an ordinary invitation.
 13. A member who is removed and added again before a manager of their vaults has synced.
+14. A statement about a deleted account that someone else has signed.
