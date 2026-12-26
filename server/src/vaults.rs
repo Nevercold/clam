@@ -12,7 +12,7 @@ use vault_state::{
 use crate::accounts::{Session, decode_all, read_user};
 use crate::app::{ensure, now};
 use crate::storage::{self, Payer};
-use crate::{Error, emergency, organizations};
+use crate::{Error, db, emergency, organizations};
 
 /// The largest ones are shares, with an encrypted key and a signature.
 const MAX_GRANT: usize = 8 << 10;
@@ -609,7 +609,9 @@ pub(crate) fn delete(
     let allowed = match organization(tx, load(tx, &vault_id)?.genesis())? {
         None => role == Role::Owner,
         Some(organization) => {
-            role == Role::Manage && organization.current().owners_vault != vault_id
+            role == Role::Manage
+                && organization.current().owners_vault != vault_id
+                && !db::is_catching_up(tx)?
         }
     };
     ensure(allowed, ErrorCode::Forbidden)?;

@@ -66,6 +66,10 @@ pub(crate) fn create(
     let result = (|| {
         snapshot(&plain)?;
         check(&plain)?;
+        // Better a backup that needs a closer look than none.
+        if let Err(error) = db::check_schema(&Connection::open(&plain)?) {
+            tracing::error!("this backup cannot be restored: {error}");
+        }
         let recipients = std::iter::once(&recipient as &dyn age::Recipient);
         let mut writer = age::Encryptor::with_recipients(recipients)
             .map_err(other)?
@@ -175,6 +179,8 @@ pub fn decrypt(backup: &Path, identity_file: &Path, target: &Path) -> Result<(),
         .open(target)?;
     io::copy(&mut reader, &mut file)?;
     file.sync_all()?;
+    // Before anything in it runs. Anyone can encrypt a file for this key.
+    db::check_schema(&Connection::open(target)?)?;
     check(target)
 }
 
@@ -202,9 +208,12 @@ pub fn restore(backup: &Path, identity_file: &Path, database: &Path) -> Result<(
              UPDATE emergency SET requested_at = NULL;
              UPDATE orgs SET provisioning_token = NULL;
              DELETE FROM org_logins;
+             DELETE FROM org_requests;
+             DELETE FROM org_invites;
              DELETE FROM invites;
              DELETE FROM push_queue;",
         )?;
+        db::set_restored(&restored.0)?;
         // Leaves a single file that can be moved.
         restored.0.pragma_update(None, "journal_mode", "DELETE")?;
         drop(restored);

@@ -10,7 +10,7 @@
       "ID": "clean-up",
       "Status": "Enabled",
       "Filter": { "Prefix": "" },
-      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 30 },
       "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }
     }
   ]

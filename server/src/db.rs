@@ -44,6 +44,9 @@ macro_rules! versioned_users {
     };
 }
 
+/// How long clients have to bring a restored server up to date, in seconds.
+const CATCHING_UP: i64 = 7 * 24 * 60 * 60;
+
 /// Each entry upgrades the schema by one version.
 const MIGRATIONS: &[&str] = &[
     "
@@ -361,6 +364,59 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks that a database has exactly the schema that the migrations create.
+/// Triggers and views run with every request, so a backup must not bring its
+/// own ones.
+pub(crate) fn check_schema(connection: &Connection) -> Result<(), Error> {
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let applied = usize::try_from(version)
+        .ok()
+        .filter(|version| *version > 0)
+        .and_then(|version| MIGRATIONS.get(..version))
+        .ok_or_else(|| Error::Internal("the version of the database is unknown".into()))?;
+    let expected = Connection::open_in_memory()?;
+    for migration in applied {
+        expected.execute_batch(migration)?;
+    }
+    if schema(connection)? != schema(&expected)? {
+        return Err(Error::Internal(
+            "the database has another schema than this server creates".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn schema(connection: &Connection) -> Result<Vec<[Option<String>; 4]>, Error> {
+    let mut query = connection
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")?;
+    let rows = query.query_map([], |row| {
+        Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Remembers that the database comes from a backup.
+pub(crate) fn set_restored(connection: &Connection) -> Result<(), Error> {
+    connection.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('restored_at', ?1)",
+        [now().to_be_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Whether clients may still have newer data than the server, because it was
+/// restored a short time ago.
+pub(crate) fn is_catching_up(connection: &Connection) -> Result<bool, Error> {
+    let restored_at: Option<[u8; 8]> = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'restored_at'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(restored_at.is_some_and(|time| now() < i64::from_be_bytes(time) + CATCHING_UP))
+}
+
 pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Vec<u8>, Error> {
     connection
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -374,6 +430,25 @@ pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Vec<u8>, Error>
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_with_another_schema_are_refused() {
+        for change in [
+            "CREATE TRIGGER t AFTER INSERT ON sessions BEGIN DELETE FROM users; END",
+            "CREATE VIEW v AS SELECT * FROM users",
+            "DROP TRIGGER org_logins_added",
+            "ALTER TABLE users ADD COLUMN extra TEXT",
+            "PRAGMA user_version = 0",
+            "PRAGMA user_version = 1",
+            "PRAGMA user_version = 1000",
+        ] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let database = Database::open(&directory.path().join("vault.db")).unwrap();
+            check_schema(&database.0).unwrap();
+            database.0.execute_batch(change).unwrap();
+            assert!(check_schema(&database.0).is_err(), "{change}");
+        }
+    }
 
     #[test]
     fn organizations_get_a_new_version_with_every_change() {

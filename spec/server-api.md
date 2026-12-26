@@ -206,7 +206,9 @@ Restoring a backup sets all accounts to `pending` and deletes all sessions. Logi
 
 An account that was deleted after the backup comes back as `pending`. Nobody can use it unless one of its devices still has the account and shows its state.
 
-A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, tokens for SCIM, logins at identity providers, invite codes and queued notifications.
+A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
+
+The server refuses to restore a database whose schema differs from its own, because triggers and views in it would run with every request.
 
 The device signs this object with the type `server-challenge`:
 

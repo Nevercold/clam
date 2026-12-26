@@ -49,7 +49,7 @@ Check from time to time that you can decrypt a backup. This needs the private ke
 vault-server verify --identity backup-key.txt vault-1767225600.db.age
 ```
 
-This does not prove who created the file, because the key for encryption is public. Only restore backups from a place that nobody else can write to.
+This does not prove who created the file, because the key for encryption is public. Only restore backups from a place that nobody else can write to, and check that the time in the name is the one you expect. The server refuses files whose database has other tables, triggers or views than its own, but it cannot recognize false or old data.
 
 To restore, stop the server, move the old database away and run:
 
@@ -59,13 +59,15 @@ vault-server restore --identity backup-key.txt vault-1767225600.db.age
 
 After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`.
 
-The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again, organizations need a new token for SCIM, their members log in at the identity provider once more, and unused invite codes are gone.
+The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them.
+
+People who were removed from an organization after the backup are members again until a device of another member has connected. Organizations and their vaults therefore cannot be deleted for 7 days after a restore.
 
 ### To a bucket
 
 `compose.s3.yaml` copies new backups to any storage with an S3 interface once an hour. They are already encrypted with your age key. Choose another location than the one of the server, and a bucket that nothing else uses.
 
-Create the bucket with object lock, so that nobody can delete the backups of the last 14 days, not even with the access key. The lifecycle rules remove them after 90 days. Wait a few minutes before the first upload, because the settings may not apply right away. `aws s3api get-object-retention` shows whether a backup is protected.
+Create the bucket with object lock, so that nobody can delete the backups of the last 14 days, not even with the access key. The lifecycle rules remove them after 90 days. If someone deletes or overwrites a backup, the old version stays for 30 more days. `aws s3api list-object-versions` shows it, and `aws s3api get-object --version-id` downloads it. Wait a few minutes before the first upload, because the settings may not apply right away. `aws s3api get-object-retention` shows whether a backup is protected.
 
 ```
 export AWS_ENDPOINT_URL=https://<location>.your-objectstorage.com

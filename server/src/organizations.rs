@@ -11,7 +11,7 @@ use vault_state::{Hash, Id, Kind, OrgGenesis, OrgRole, OrgState, Organization, S
 
 use crate::accounts::{Session, decode_all, fingerprint, read_user};
 use crate::app::{ensure, now};
-use crate::{Config, Error, logins, provisioning, push, vaults};
+use crate::{Config, Error, db, logins, provisioning, push, vaults};
 
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Open invitations of one admin.
@@ -513,6 +513,8 @@ pub(crate) fn delete(
     request: api::DeleteOrganization,
 ) -> Result<api::Empty, Error> {
     session.require_fresh()?;
+    // Someone who is not an owner anymore could be one again after a restore.
+    ensure(!db::is_catching_up(tx)?, ErrorCode::Forbidden)?;
     require(tx, &request.org_id.0, &session.user_id, OrgRole::Owner)?;
     tx.execute("DELETE FROM orgs WHERE id = ?1", [request.org_id.0])?;
     Ok(api::Empty {})
