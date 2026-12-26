@@ -11,7 +11,7 @@ export CARGO_TARGET_DIR="$target"
 export RUSTC_WORKSPACE_WRAPPER="$PWD/tools/coverage-rustc.sh"
 export LLVM_PROFILE_FILE="$target/profiles/%p-%m.profraw"
 
-cargo test --workspace --locked --no-run --message-format=json > "$target.json"
+cargo test --workspace --locked --no-run --message-format=json-render-diagnostics > "$target.json"
 rm -rf "$target/profiles"
 cargo test --workspace --locked
 
