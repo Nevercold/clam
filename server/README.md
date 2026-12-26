@@ -27,6 +27,7 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 | `VAULT_DATA` | `data` | Directory of the database |
 | `VAULT_REGISTRATION` | `invite` | `open`, `invite`, `organizations` or `closed`. With `organizations`, an invitation of an organization that has an identity provider also works. Such an invitation admits any number of accounts, and every account can create an organization, so everyone with an account can let others in. |
 | `VAULT_BEHIND_PROXY` | `false` | Read client addresses from `X-Forwarded-For` |
+| `VAULT_TRUSTED_PROXIES` | none | Addresses or networks of the proxies, such as `10.0.0.0/8`, separated by commas. Needed if there are several in a row, or if they are not in a private network. |
 | `VAULT_STORAGE_LIMIT` | `2048` | MiB each account can store, `0` for no limit. Signed states and keys have a limit of their own, which is always 128 MiB. |
 | `VAULT_SSO_ISSUERS` | none | Addresses of identity providers that organizations may use, separated by commas |
 | `VAULT_PUSH_RELAY` | none | Address of the relay for notifications on iPhones and iPads. There are none without it. |
@@ -35,13 +36,31 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 
 The Docker image sets its own paths and listens on all interfaces of the container.
 
-Set `VAULT_BEHIND_PROXY` only if the server cannot be reached without the proxy. Otherwise clients can choose their own address and avoid the rate limits. The proxy has to be on the same machine or in a private network, and has to add the address of the client to the header. Without that, everyone counts as one client, and the server logs a warning. The proxy has to allow requests of 32 MiB that take 30 seconds. It should limit the connections of each client, because the server only sees their requests. Without Docker, let the process open at least 20,000 files.
+With `VAULT_BEHIND_PROXY`, the server believes one proxy on the same machine or in a private network, and takes the last address in the header. With `VAULT_TRUSTED_PROXIES`, it believes only those, and takes the last address that is not one of them. Anyone else who can reach the server from a trusted network can choose their own address and avoid the rate limits, so do not let them. The proxy has to add the address of the client to the header:
+
+```
+# Caddy does it without a setting.
+vault.example.org {
+    reverse_proxy 127.0.0.1:8080
+}
+
+# nginx, inside of the server block
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    client_max_body_size 32m;
+    proxy_read_timeout 60s;
+}
+```
+
+Without the header, everyone counts as one client, and the server logs a warning once an hour. The proxy should limit the connections of each client, because the server only sees their requests. Without Docker, let the process open at least 20,000 files.
 
 Clients offer the hybrid key exchange `X25519MLKEM768` first. Use a proxy that supports it, such as Caddy 2.10 or nginx with OpenSSL 3.5. Vaults are end-to-end encrypted either way, but email addresses and other metadata are only protected by TLS.
 
 ## Backups
 
-The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
+The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
 
 Check from time to time that you can decrypt a backup. This needs the private key, so do it on your own machine:
 
@@ -49,7 +68,7 @@ Check from time to time that you can decrypt a backup. This needs the private ke
 vault-server verify --identity backup-key.txt vault-1767225600.db.age
 ```
 
-This does not prove who created the file, because the key for encryption is public. Only restore backups from a place that nobody else can write to, and check that the time in the name is the one you expect. The server refuses files whose database has other tables, triggers or views than its own, but it cannot recognize false or old data.
+This does not prove who created the file, because the key for encryption is public. Only restore backups from a place that nobody else can write to, and check that the time in the name is the one you expect. The server refuses files whose database has other tables, triggers or views than its own. It takes the members of vaults and organizations only from what they have signed. It blocks accounts and leaves out vaults and organizations that it cannot verify, and logs which ones. It cannot recognize old data.
 
 To restore, stop the server, move the old database away and run:
 

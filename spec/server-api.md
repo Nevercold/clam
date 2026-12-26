@@ -191,22 +191,25 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 | Limit | Value |
 | --- | --- |
 | Logins per email address and client address | 10 per minute |
-| Logins per email address | 100 per minute |
+| Logins per email address | 100 per minute. Clients that have logged in to the account within 30 days do not count, as long as the server was not restarted |
 | Calls without a session per client address | 60 per minute |
 | Open `changes` calls per user | 50 |
-| Calls with more than 4 MiB at the same time per user | 8 |
-| `register/finish` and `reconcile/finish` at the same time | 64, and 4 per client address |
+| Unknown tokens per client address | 300 per minute |
+| Memory for calls with a session that are not complete | 1 GiB. A user can use a quarter of what is free, and always 512 KiB |
+| Memory for calls without a session that are not complete | 512 MiB. A client address can use a quarter of what is free, and always 512 KiB |
 | Hashes in one list of blobs | 200,000 |
-| Open connections | 10,000, and 500 per client address. Behind a proxy, 500 open requests per client address |
+| Open connections, or open requests behind a proxy | 10,000, and 500 per client address |
 | Time for the headers of a request | 60 seconds |
 | Time for a body | 30 seconds, and one more for each 16 KiB that have arrived, but at most one for each 64 KiB that the call allows |
 | States, member lists, manifests, grants, approvals and emergency access per account | 128 MiB |
 
 IPv6 addresses count as the same client if their first 64 bits are the same.
 
-The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization share the sum of their limits for its vaults, as soon as they have called `organization/get` for it themselves. A user can create 10 organizations, and another one fails with `storage_full`. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
+If all connections are in use, a new one takes the place of another one. The server ends the oldest one without a session from the network that has the most, where IPv6 addresses belong together if their first 48 bits are the same. Connections with a session only end if there are no others.
 
-The server takes the client address from `X-Forwarded-For` only if it is configured to run behind a proxy, and only from loopback and private addresses. It then uses the last entry, which is the one the proxy added.
+The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization share the sum of their limits for its vaults, as soon as they have called `organization/get` for it themselves. Each user only counts for the first 10 organizations. A user can also create 10 organizations, and another one fails with `storage_full`. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
+
+The server takes the client address from `X-Forwarded-For` only if it is configured to run behind a proxy, and only from loopback and private addresses. It then uses the last entry, which is the one the proxy added. If the admin has listed the proxies, it only believes those, and uses the last entry that is none of them.
 
 ## 9. Restore
 
@@ -216,7 +219,7 @@ An account that was deleted after the backup comes back as `pending`. Nobody can
 
 A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
 
-The server refuses to restore a database whose schema differs from its own, because triggers and views in it would run with every request.
+The server refuses to restore a database whose schema differs from its own, because triggers and views in it would run with every request. It verifies all signed states, lists and manifests, and takes the members of vaults and organizations from them. Accounts that cannot be verified are blocked. Vaults and organizations that cannot be verified are left out, and clients create them again.
 
 The device signs this object with the type `server-challenge`:
 
