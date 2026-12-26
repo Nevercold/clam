@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -364,11 +366,13 @@ impl App {
     pub(crate) fn login_start(
         &self,
         tx: &Transaction,
+        address: IpAddr,
         request: api::LoginStart,
     ) -> Result<api::LoginStarted, Error> {
         let email = normalize_email(&request.email)?;
         ensure(
-            self.attempts_by_email.allow(email.clone()),
+            self.attempts_by_login.allow((email.clone(), address))
+                && self.attempts_by_email.allow(email.clone()),
             ErrorCode::TooManyRequests,
         )?;
         let (query, slot) = match request.slot {

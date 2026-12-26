@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Transaction;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use vault_crypto::opaque::{PendingLogin, Server as Opaque};
 use vault_http::RateLimit;
 use vault_protocol::{ErrorCode, RegistrationMode};
@@ -29,6 +29,9 @@ pub struct Config {
     pub push_relay: Option<String>,
 }
 
+/// Large requests without a session at the same time.
+const MAX_PUBLIC_UPLOADS: usize = 64;
+
 /// A login between its two steps.
 pub(crate) struct LoginAttempt {
     /// `None` for accounts that do not exist.
@@ -45,11 +48,15 @@ pub struct App {
     pub(crate) challenges: Pending<Hash, Id>,
     pub(crate) pairings: Pairings,
     pub(crate) verifier: Verifier,
+    /// Per address and client, so that nobody can lock someone else out alone.
+    pub(crate) attempts_by_login: RateLimit<(String, IpAddr)>,
     pub(crate) attempts_by_email: RateLimit<String>,
     pub(crate) attempts_by_address: RateLimit<IpAddr>,
-    pub(crate) waiting: Arc<Waiting>,
+    pub(crate) waiting: Arc<Waiting<Id>>,
     /// Large requests, which are kept in memory.
-    pub(crate) uploads: Arc<Waiting>,
+    pub(crate) uploads: Arc<Waiting<Id>>,
+    pub(crate) public_uploads: Arc<Waiting<IpAddr>>,
+    pub(crate) public_slots: Arc<Semaphore>,
     database: Mutex<Database>,
     /// Notified after every transaction that wrote something.
     changes: watch::Sender<()>,
@@ -69,10 +76,13 @@ impl App {
             challenges: Pending::new(minute, 10_000),
             pairings: Pairings::new(),
             verifier: Verifier::default(),
-            attempts_by_email: RateLimit::new(10, minute),
+            attempts_by_login: RateLimit::new(10, minute),
+            attempts_by_email: RateLimit::new(100, minute),
             attempts_by_address: RateLimit::new(60, minute),
             waiting: Arc::default(),
             uploads: Arc::default(),
+            public_uploads: Arc::default(),
+            public_slots: Arc::new(Semaphore::new(MAX_PUBLIC_UPLOADS)),
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))

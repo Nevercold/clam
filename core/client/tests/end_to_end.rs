@@ -3014,6 +3014,29 @@ fn passwords_can_only_be_tested_by_logging_in() {
 }
 
 #[test]
+fn logins_are_limited() {
+    let server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let attempt = |email: &str| {
+        let kit = Kit::generate().unwrap();
+        let input = PasswordInput::new(&kit.secret_key, PASSWORD).unwrap();
+        let (_, request) = Login::start(Credential::Password(input)).unwrap();
+        let result = hostile.call(&api::LoginStart {
+            email: email.into(),
+            slot: api::Slot::Password,
+            request: request.into(),
+        });
+        result.err()
+    };
+    for _ in 0..10 {
+        assert_eq!(attempt("ada@example.org"), None);
+    }
+    let refused = attempt("Ada@example.org ");
+    assert_eq!(refused, Some(ErrorCode::TooManyRequests));
+    assert_eq!(attempt("ben@example.org"), None);
+}
+
+#[test]
 fn devices_cannot_stay_hidden() {
     let server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);

@@ -3,43 +3,46 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use vault_state::Id;
+/// How many requests of each user or address are open at the moment.
+pub(crate) struct Waiting<K>(Mutex<HashMap<K, usize>>);
 
-/// How many requests of each user are open at the moment.
-#[derive(Default)]
-pub(crate) struct Waiting(Mutex<HashMap<Id, usize>>);
-
-pub(crate) struct WaitingGuard {
-    waiting: Arc<Waiting>,
-    user_id: Id,
+pub(crate) struct WaitingGuard<K: Eq + Hash> {
+    waiting: Arc<Waiting<K>>,
+    key: K,
 }
 
-impl Waiting {
-    pub fn enter(self: &Arc<Self>, user_id: Id, limit: usize) -> Option<WaitingGuard> {
+impl<K> Default for Waiting<K> {
+    fn default() -> Self {
+        Waiting(Mutex::default())
+    }
+}
+
+impl<K: Copy + Eq + Hash> Waiting<K> {
+    pub fn enter(self: &Arc<Self>, key: K, limit: usize) -> Option<WaitingGuard<K>> {
         let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = counts.entry(user_id).or_insert(0);
+        let count = counts.entry(key).or_insert(0);
         if *count >= limit {
             return None;
         }
         *count += 1;
         Some(WaitingGuard {
             waiting: self.clone(),
-            user_id,
+            key,
         })
     }
 }
 
-impl Drop for WaitingGuard {
+impl<K: Eq + Hash> Drop for WaitingGuard<K> {
     fn drop(&mut self) {
         let mut counts = self
             .waiting
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = counts.get_mut(&self.user_id) {
+        if let Some(count) = counts.get_mut(&self.key) {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&self.user_id);
+                counts.remove(&self.key);
             }
         }
     }

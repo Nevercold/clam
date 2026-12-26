@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::net::{IpAddr, Ipv6Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -53,13 +54,43 @@ impl<K: Eq + Hash> RateLimit<K> {
 }
 
 /// Who sent a request, for limits. Behind a proxy, this is the last entry of
-/// `X-Forwarded-For`, which is the one the proxy has added.
+/// `X-Forwarded-For`, which is the one the proxy has added. The proxy has to be
+/// on this machine or in a private network.
 pub fn client_address(peer: IpAddr, headers: &HeaderMap, behind_proxy: bool) -> IpAddr {
     let forwarded = || {
         let value = headers.get_all("x-forwarded-for").iter().next_back()?;
         value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
     };
-    network(behind_proxy.then(forwarded).flatten().unwrap_or(peer))
+    if !behind_proxy {
+        return network(peer);
+    }
+    let address = is_local(peer).then(forwarded).flatten();
+    // Health checks have no header.
+    if address.is_none() && !peer.is_loopback() && !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "a request from {peer} did not come through a proxy in a private network that sets \
+             X-Forwarded-For, so everyone behind this address counts as one client"
+        );
+    }
+    network(address.unwrap_or(peer))
+}
+
+static WARNED: AtomicBool = AtomicBool::new(false);
+
+fn is_local(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(address) => {
+            let [first, second, ..] = address.octets();
+            // The last one is for carriers, and used by overlay networks.
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                || first == 100 && second & 0xc0 == 64
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback() || address.is_unique_local() || address.is_unicast_link_local()
+        }
+    }
 }
 
 /// Everyone with IPv6 has at least a /64, so its addresses count as one client.
@@ -111,9 +142,15 @@ mod tests {
     fn only_the_entry_of_the_proxy_counts() {
         let mut headers = HeaderMap::new();
         headers.append("x-forwarded-for", "192.0.2.1, 192.0.2.2".parse().unwrap());
-        let peer = "192.0.2.3".parse().unwrap();
-        let address = |behind_proxy| client_address(peer, &headers, behind_proxy).to_string();
-        assert_eq!(address(true), "192.0.2.2");
-        assert_eq!(address(false), "192.0.2.3");
+        let address = |peer: &str, behind_proxy| {
+            client_address(peer.parse().unwrap(), &headers, behind_proxy).to_string()
+        };
+        for proxy in ["127.0.0.1", "172.18.0.1", "100.64.0.1", "::1", "fd00::1"] {
+            assert_eq!(address(proxy, true), "192.0.2.2");
+        }
+        assert_eq!(address("172.18.0.1", false), "172.18.0.1");
+        // Someone who gets around the proxy cannot choose an address.
+        assert_eq!(address("192.0.2.3", true), "192.0.2.3");
+        assert_eq!(address("100.128.0.1", true), "100.128.0.1");
     }
 }

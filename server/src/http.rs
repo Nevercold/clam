@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use rusqlite::Transaction;
 use tokio::net::TcpListener;
+use tokio::sync::OwnedSemaphorePermit;
 use vault_http::{client_address, discard_body, read_body};
 use vault_protocol as api;
 use vault_protocol::{Call, ErrorCode};
@@ -29,6 +30,8 @@ const SETTLE: Duration = Duration::from_millis(250);
 const MAX_WAITING: usize = 50;
 /// Large requests that one user can send at the same time.
 const MAX_UPLOADS: usize = 8;
+/// The same for one client without a session.
+const MAX_PUBLIC_UPLOADS: usize = 4;
 
 pub(crate) type Reply<T> = Result<Json<T>, Error>;
 pub(crate) type Routes = Router<Arc<App>>;
@@ -47,14 +50,16 @@ fn router(app: Arc<App>) -> Router {
         .route(api::ReceivePairing::PATH, post(receive_pairing))
         .route(api::LogInToOrganization::PATH, post(log_in));
 
-    r = public::<api::RegisterStart>(r, |app, tx, c| app.register_start(tx, c).map(Ok));
-    r = public::<api::RegisterFinish>(r, |app, tx, c| app.register_finish(tx, c).map(Ok));
-    r = public::<api::LoginStart>(r, |app, tx, c| app.login_start(tx, c).map(Ok));
-    r = public::<api::LoginFinish>(r, |app, tx, c| app.login_finish(tx, c).map(Ok));
-    r = public::<api::ReconcileStart>(r, |app, tx, c| app.reconcile_start(tx, c).map(Ok));
-    r = public::<api::ReconcileFinish>(r, |app, tx, c| app.reconcile_finish(tx, c));
+    r = public::<api::RegisterStart>(r, |app, tx, _, c| app.register_start(tx, c).map(Ok));
+    r = public::<api::RegisterFinish>(r, |app, tx, _, c| app.register_finish(tx, c).map(Ok));
+    r = public::<api::LoginStart>(r, |app, tx, address, c| {
+        app.login_start(tx, address, c).map(Ok)
+    });
+    r = public::<api::LoginFinish>(r, |app, tx, _, c| app.login_finish(tx, c).map(Ok));
+    r = public::<api::ReconcileStart>(r, |app, tx, _, c| app.reconcile_start(tx, c).map(Ok));
+    r = public::<api::ReconcileFinish>(r, |app, tx, _, c| app.reconcile_finish(tx, c));
 
-    r = public::<api::SendPairing>(r, |app, _, c| {
+    r = public::<api::SendPairing>(r, |app, _, _, c| {
         app.pairings.send(&c.pairing_id.0, c.step, c.message)?;
         Ok(Ok(api::Empty {}))
     });
@@ -114,7 +119,7 @@ fn router(app: Arc<App>) -> Router {
 
     r = private::<api::ListOrganizations>(r, |_, tx, s, _| organizations::list(tx, &s.user_id));
     r = private::<api::GetOrganization>(r, |_, tx, s, c| organizations::get(tx, &s.user_id, c));
-    r = public::<api::PreviewOrganization>(r, |_, tx, c| Ok(Ok(organizations::preview(tx, c)?)));
+    r = public::<api::PreviewOrganization>(r, |_, tx, _, c| Ok(Ok(organizations::preview(tx, c)?)));
     r = private::<api::CreateOrganization>(r, |app, tx, s, c| {
         let payer = Payer::Organization(c.org_id.0);
         storage::limited(tx, app.config.storage_limit, &payer, || {
@@ -142,7 +147,7 @@ fn router(app: Arc<App>) -> Router {
 }
 
 type Public<C> =
-    fn(&App, &Transaction, C) -> Result<Result<<C as Call>::Response, ErrorCode>, Error>;
+    fn(&App, &Transaction, IpAddr, C) -> Result<Result<<C as Call>::Response, ErrorCode>, Error>;
 type Private<C> = fn(&App, &Transaction, &Session, C) -> Result<<C as Call>::Response, Error>;
 
 /// Adds a call that needs no session. An inner error is returned to the
@@ -156,29 +161,37 @@ where
                         ConnectInfo(peer): ConnectInfo<SocketAddr>,
                         headers: HeaderMap,
                         body: Body| async move {
-        let body = receive_public::<C>(&app, peer, &headers, body).await?;
+        let address = client_address(peer.ip(), &headers, app.config.behind_proxy);
+        let (body, _upload) = receive_public::<C>(&app, address, body).await?;
         blocking(app, move |app| {
             let call = api::parse_request(&body)?;
-            Ok(app.transaction(|tx| f(app, tx, call))??)
+            Ok(app.transaction(|tx| f(app, tx, address, call))??)
         })
         .await
     };
     router.route(C::PATH, post(handler))
 }
 
+type PublicUpload = (WaitingGuard<IpAddr>, OwnedSemaphorePermit);
+
+/// The second value has to be kept as long as the body.
 async fn receive_public<C: Call>(
     app: &App,
-    peer: SocketAddr,
-    headers: &HeaderMap,
+    address: IpAddr,
     body: Body,
-) -> Result<Bytes, Error> {
-    let address = client_address(peer.ip(), headers, app.config.behind_proxy);
-    if !app.attempts_by_address.allow(address) {
+) -> Result<(Bytes, Option<PublicUpload>), Error> {
+    let enter = || {
+        let client = app.public_uploads.enter(address, MAX_PUBLIC_UPLOADS)?;
+        Some((client, app.public_slots.clone().try_acquire_owned().ok()?))
+    };
+    let is_large = C::MAX_REQUEST > api::MAX_PAIRING_REQUEST;
+    let upload = is_large.then(enter);
+    if matches!(upload, Some(None)) || !app.attempts_by_address.allow(address) {
         discard_body(body, C::MAX_REQUEST).await;
         return Err(ErrorCode::TooManyRequests.into());
     }
     let body = read_body(body, C::MAX_REQUEST).await;
-    Ok(body.ok_or(ErrorCode::Malformed)?)
+    Ok((body.ok_or(ErrorCode::Malformed)?, upload.flatten()))
 }
 
 /// A request of someone who has a session.
@@ -186,7 +199,7 @@ struct Received {
     token: [u8; 32],
     user_id: Id,
     body: Bytes,
-    _upload: Option<WaitingGuard>,
+    _upload: Option<WaitingGuard<Id>>,
 }
 
 async fn receive<C: Call>(
@@ -322,7 +335,8 @@ async fn receive_pairing(
     headers: HeaderMap,
     body: Body,
 ) -> Reply<api::PairingMessage> {
-    let body = receive_public::<api::ReceivePairing>(&app, peer, &headers, body).await?;
+    let address = client_address(peer.ip(), &headers, app.config.behind_proxy);
+    let (body, _) = receive_public::<api::ReceivePairing>(&app, address, body).await?;
     let call = api::parse_request::<api::ReceivePairing>(&body)?;
     let mut changes = app.pairings.subscribe();
     let deadline = tokio::time::Instant::now() + POLL;
@@ -351,6 +365,7 @@ async fn wait_for_changes(
         .enter(user_id, MAX_WAITING)
         .ok_or(ErrorCode::TooManyRequests)?;
     let mut known = api::parse_request::<api::WaitForChanges>(&body)?;
+    drop(body);
     known.vaults.sort_by_key(|head| head.vault_id);
     if let Some(organizations) = &mut known.organizations {
         organizations.sort_by_key(|head| head.org_id);

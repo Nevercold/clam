@@ -17,6 +17,8 @@ pub const MAX_BLOB: usize = 2 << 20;
 pub const MAX_FETCH: usize = 16;
 pub const MAX_PAIRING_MESSAGE: usize = 256 << 10;
 pub const MAX_PAIRING_REQUEST: usize = 2 * MAX_PAIRING_MESSAGE;
+/// Enough for thousands of vaults. Many of these are open at the same time.
+pub const MAX_CHANGES_REQUEST: usize = 512 << 10;
 /// Most hashes of blobs in one list.
 pub const MAX_HASHES: usize = 200_000;
 /// Most handles in one request to a relay.
@@ -68,7 +70,7 @@ calls! {
     FetchBlobs => Blobs, "vault/blobs/get", MAX_SMALL_REQUEST;
     FindMissingBlobs => MissingBlobs, "vault/blobs/missing";
     UploadBlobs => Empty, "vault/blobs/put";
-    WaitForChanges => Changed, "changes", MAX_MEDIUM_REQUEST;
+    WaitForChanges => Changed, "changes", MAX_CHANGES_REQUEST;
     ListEmergency => Emergency, "emergency/list", MAX_SMALL_REQUEST;
     PutEmergency => Empty, "emergency/put", MAX_MEDIUM_REQUEST;
     DeleteEmergency => Empty, "emergency/delete", MAX_SMALL_REQUEST;

@@ -8,38 +8,41 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use http_body_util::BodyExt;
+use tokio::time::Instant;
 
 pub use connections::serve;
 pub use limits::{RateLimit, client_address};
 
-/// Slower clients are cut off, in bytes per second.
+/// Slower clients are cut off, in bytes per second. The first is for the largest
+/// body of a call, the second for what has arrived.
 const MIN_SPEED: usize = 64 << 10;
+const MIN_PROGRESS: usize = 16 << 10;
+/// For the rest of a body that nobody needs.
+const DISCARD_TIME: Duration = Duration::from_secs(10);
 
-/// How long a client may take to send a body.
-fn body_time(limit: usize) -> Duration {
-    Duration::from_secs(30 + (limit / MIN_SPEED) as u64)
+/// How long a client may take to send a body. Someone who sends nothing does
+/// not get the time of a large body.
+fn body_time(limit: usize, received: usize) -> Duration {
+    let seconds = (limit / MIN_SPEED).min(received / MIN_PROGRESS);
+    Duration::from_secs(30 + seconds as u64)
 }
 
 /// Reads a body. Returns nothing if it is too large or takes too long.
 pub async fn read_body(mut body: Body, limit: usize) -> Option<Bytes> {
-    let read = async {
-        let mut contents = Vec::new();
-        while let Some(frame) = body.frame().await {
-            if let Ok(data) = frame.ok()?.into_data() {
-                if contents.len() + data.len() > limit {
-                    return None;
-                }
-                contents.extend_from_slice(&data);
+    let start = Instant::now();
+    let mut contents = Vec::new();
+    loop {
+        let deadline = start + body_time(limit, contents.len());
+        let frame = tokio::time::timeout_at(deadline, body.frame()).await.ok()?;
+        let Some(frame) = frame else {
+            return Some(contents.into());
+        };
+        if let Ok(data) = frame.ok()?.into_data() {
+            if contents.len() + data.len() > limit {
+                discard_body(body, limit).await;
+                return None;
             }
-        }
-        Some(contents.into())
-    };
-    let contents = tokio::time::timeout(body_time(limit), read).await;
-    match contents.ok()? {
-        Some(contents) => Some(contents),
-        None => {
-            discard_body(body, limit).await;
-            None
+            contents.extend_from_slice(&data);
         }
     }
 }
@@ -56,13 +59,22 @@ pub async fn discard_body(mut body: Body, limit: usize) {
             }
         }
     };
-    let _ = tokio::time::timeout(body_time(limit), read).await;
+    let _ = tokio::time::timeout(DISCARD_TIME, read).await;
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_grows_with_what_has_arrived() {
+        let seconds = |limit, received| body_time(limit, received).as_secs();
+        assert_eq!(seconds(32 << 20, 0), 30);
+        assert_eq!(seconds(32 << 20, 1 << 20), 94);
+        assert_eq!(seconds(32 << 20, 32 << 20), 542);
+        assert_eq!(seconds(1000, 1000), 30);
+    }
 
     #[tokio::test]
     async fn bodies_have_a_limit() {

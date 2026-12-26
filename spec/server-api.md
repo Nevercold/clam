@@ -9,7 +9,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `GET /api/info` returns version, supported API versions, capabilities, the registration mode and the address of the relay for notifications. `GET /healthz` checks the database.
 - Every other call is a `POST` to `/api/v1/<path>` with a JSON body. Field names are the ones in `core/protocol`. Byte strings are unpadded base64url.
 - Calls marked with S need `Authorization: Bearer <token>`. The token is derived from the login on both sides as described in [keys](keys.md) and never transmitted in a response. Only the reconcile call returns a random one.
-- Bodies are limited to 32 MiB, blobs to 2 MiB. Calls without a session and `changes` are limited to 4 MiB, those with messages for pairing to 512 KiB, and those that only consist of a few ids, tokens or keys to 64 KiB.
+- Bodies are limited to 32 MiB, blobs to 2 MiB. Calls without a session are limited to 4 MiB, `changes` and those with messages for pairing to 512 KiB, and those that only consist of a few ids, tokens or keys to 64 KiB.
 - The server checks the session before it reads the body.
 - Errors have a status other than 200 and the body `{"error": "<code>"}`.
 - Each call runs in one database transaction.
@@ -184,21 +184,23 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 
 | Limit | Value |
 | --- | --- |
-| Logins per email address | 10 per minute |
+| Logins per email address and client address | 10 per minute |
+| Logins per email address | 100 per minute |
 | Calls without a session per client address | 60 per minute |
 | Open `changes` calls per user | 50 |
 | Calls with more than 4 MiB at the same time per user | 8 |
+| `register/finish` and `reconcile/finish` at the same time | 64, and 4 per client address |
 | Hashes in one list of blobs | 200,000 |
-| Open connections | 10,000, and 500 per client address without a proxy |
+| Open connections | 10,000, and 500 per client address. Behind a proxy, 500 open requests per client address |
 | Time for the headers of a request | 60 seconds |
-| Time for a body | 30 seconds, and one more for each 64 KiB that the call allows |
+| Time for a body | 30 seconds, and one more for each 16 KiB that have arrived, but at most one for each 64 KiB that the call allows |
 | States, member lists, manifests, grants and approvals per account | 128 MiB |
 
 IPv6 addresses count as the same client if their first 64 bits are the same.
 
 The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization who have joined with an account share the sum of their limits for its vaults. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
 
-The server takes the client address from `X-Forwarded-For` only if it is configured to run behind a proxy. It then uses the last entry, which is the one the proxy added.
+The server takes the client address from `X-Forwarded-For` only if it is configured to run behind a proxy, and only from loopback and private addresses. It then uses the last entry, which is the one the proxy added.
 
 ## 9. Restore
 
