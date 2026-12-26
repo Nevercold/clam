@@ -1244,6 +1244,65 @@ fn damaged_entries_do_not_prevent_a_restore() {
 }
 
 #[test]
+fn former_managers_learn_nothing_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    let id = add_login(&mut ada, &family, "Router", "old");
+    ada.share_vault(&family, "ben@example.org", Role::Manage)
+        .unwrap();
+    sync(&mut ada);
+    sync(&mut ben);
+    let backup = server.back_up();
+    let ben_id = ada.find_person("ben@example.org").unwrap().user_id;
+    ada.remove_member(&family, &ben_id).unwrap();
+    set(&mut ada, &family, &id, "password", "new");
+    sync(&mut ada);
+
+    // Ben is a manager again and comes first.
+    server.restore(&backup);
+    ben.reconnect(PASSWORD, None).unwrap();
+    set(&mut ben, &family, &id, "username", "ben");
+    ben.sync().unwrap();
+    ada.reconnect(PASSWORD, None).unwrap();
+    set(&mut ada, &family, &id, "password", "newer");
+    let problems = ada.sync().unwrap().problems;
+    assert!(matches!(&problems[..], [(vault, Error::VaultFork(_))] if *vault == family));
+    ben.sync().unwrap();
+    assert_eq!(text(&ada, &family, &id, "password"), "newer");
+    assert_eq!(text(&ben, &family, &id, "password"), "old");
+    assert_eq!(text(&ada, &family, &id, "username"), "");
+}
+
+#[test]
+fn deleted_accounts_stay_closed_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    sync(&mut ada);
+    let backup = server.back_up();
+    ada.delete_account(PASSWORD).unwrap();
+    server.restore(&backup);
+    let directory = TempDir::new().unwrap();
+    let result = Client::sign_in(
+        directory.path(),
+        &server.url,
+        "ada@example.org",
+        PASSWORD,
+        &kit.secret_key,
+    );
+    assert!(matches!(
+        result.err(),
+        Some(Error::Refused(ErrorCode::ReconcileRequired))
+    ));
+    assert_eq!(
+        server.count("SELECT count(*) FROM users WHERE status = 'pending'"),
+        1
+    );
+}
+
+#[test]
 fn restored_servers_accept_newer_credentials() {
     let mut server = Server::new(RegistrationMode::Open);
     let (mut a, kit) = register(&server, "ada@example.org");

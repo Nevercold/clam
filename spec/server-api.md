@@ -219,6 +219,8 @@ An account that was deleted after the backup comes back as `pending`. Nobody can
 
 A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
 
+If such a person changes a vault first, there are two histories. Clients that know about the removal do not accept the change and send nothing they would have to share with that person. They report the fork, and the vault no longer syncs. The owner then has to move the items to a new vault.
+
 The server refuses to restore a database whose schema differs from its own, because triggers and views in it would run with every request. It verifies all signed states, lists and manifests, and takes the members of vaults and organizations from them. Accounts that cannot be verified are blocked. Vaults and organizations that cannot be verified are left out, and clients create them again.
 
 The device signs this object with the type `server-challenge`:
