@@ -23,6 +23,7 @@ pub enum Kind {
     OrgRootApproval,
     OrgRecovery,
     AccountDeletion,
+    Backup,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             Kind::OrgRootApproval => "org-root-approval",
             Kind::OrgRecovery => "org-recovery",
             Kind::AccountDeletion => "account-deletion",
+            Kind::Backup => "backup",
         }
     }
 }

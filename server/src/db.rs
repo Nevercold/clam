@@ -8,6 +8,7 @@ use vault_crypto::opaque::Server as Opaque;
 
 use crate::Error;
 use crate::app::{now, random};
+use crate::backup::Signer;
 
 /// Changes the version of an organization with every row that belongs to it. The
 /// versions are random, so that they stay different after a restore.
@@ -308,6 +309,10 @@ const MIGRATIONS: &[&str] = &[
     "
     CREATE INDEX org_users_by_user ON org_users (user_id);
 ",
+    // Whether someone has created an account with the invitation.
+    "
+    ALTER TABLE org_invites ADD COLUMN registered INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 pub struct Database(pub(crate) Connection);
@@ -324,6 +329,11 @@ impl Database {
         connection.pragma_update(None, "secure_delete", true)?;
         migrate(&mut connection)?;
         Ok(Database(connection))
+    }
+
+    /// Who signs the backups of this server.
+    pub fn backup_signer(&self) -> Result<vault_protocol::Hash, Error> {
+        Ok(Signer::load(&self.0)?.fingerprint())
     }
 
     /// Creates a code for one registration.
@@ -391,6 +401,11 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
             )?;
         }
     }
+    // Older databases do not have it.
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('backup_key', ?1)",
+        [random::<32>()?],
+    )?;
     tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
     tx.commit()?;
     Ok(())

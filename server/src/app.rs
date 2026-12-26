@@ -11,6 +11,7 @@ use vault_protocol::{ErrorCode, RegistrationMode};
 use vault_sso::Verifier;
 use vault_state::{Hash, Id};
 
+use crate::backup::Signer;
 use crate::limits::{Known, Memory, Pending, Waiting};
 use crate::pairings::Pairings;
 use crate::{Database, Error, backup, db, organizations};
@@ -63,6 +64,7 @@ pub struct App {
     pub(crate) unknown_tokens: RateLimit<IpAddr>,
     pub(crate) memory: Arc<Memory<Id>>,
     pub(crate) public_memory: Arc<Memory<IpAddr>>,
+    backup_signer: Signer,
     database: Mutex<Database>,
     /// Notified after every transaction that wrote something.
     changes: watch::Sender<()>,
@@ -90,6 +92,7 @@ impl App {
             unknown_tokens: RateLimit::new(300, minute),
             memory: Memory::new(MEMORY, GUARANTEED_MEMORY),
             public_memory: Memory::new(PUBLIC_MEMORY, GUARANTEED_MEMORY),
+            backup_signer: Signer::load(&database.0)?,
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))
@@ -143,13 +146,18 @@ impl App {
         })
     }
 
+    /// Who signs the backups of this server.
+    pub fn backup_signer(&self) -> vault_protocol::Hash {
+        self.backup_signer.fingerprint()
+    }
+
     /// Creates a tested and encrypted backup.
     pub fn back_up(&self, directory: &Path, recipient: &str) -> Result<std::path::PathBuf, Error> {
         let snapshot = |path: &Path| {
             let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
             backup::snapshot(&database, path)
         };
-        backup::create(snapshot, directory, recipient, now())
+        backup::create(snapshot, directory, recipient, &self.backup_signer, now())
     }
 }
 

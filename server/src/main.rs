@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use vault_http::{Network, Proxies};
-use vault_protocol::RegistrationMode;
+use vault_protocol::{Hash, RegistrationMode};
+use vault_server::backup::Trust;
 use vault_server::{App, Config, Database, Error, backup, serve};
 
 #[derive(Parser)]
@@ -35,6 +36,8 @@ enum Command {
     Invite,
     /// Create a backup now.
     Backup(BackupArguments),
+    /// Print who signs the backups. Keep it together with the private age key.
+    Signer,
     /// Decrypt a backup and check that it can be restored.
     Verify(StoredBackup),
     /// Restore a backup into an empty data directory.
@@ -88,6 +91,19 @@ struct StoredBackup {
     /// File with the private age key.
     #[arg(long)]
     identity: PathBuf,
+    /// Who has to have signed it, from `signer`.
+    #[arg(long, required_unless_present = "unsigned")]
+    signer: Option<Hash>,
+    /// Accept a backup from anyone. Whoever knows the public key could have
+    /// made it.
+    #[arg(long, conflicts_with = "signer")]
+    unsigned: bool,
+}
+
+impl StoredBackup {
+    fn trust(&self) -> Trust {
+        self.signer.map_or(Trust::Anyone, Trust::Signer)
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -152,6 +168,10 @@ fn run(arguments: Arguments) -> Result<(), Error> {
             println!("{}", back_up(&app, &arguments)?.display());
             Ok(())
         }
+        Command::Signer => {
+            println!("{}", open()?.backup_signer()?);
+            Ok(())
+        }
         Command::Verify(stored) => {
             verify(&stored)?;
             println!("The backup can be restored.");
@@ -159,7 +179,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
         }
         Command::Restore(stored) => {
             create_directory()?;
-            backup::restore(&stored.backup, &stored.identity, &path)?;
+            backup::restore(&stored.backup, &stored.identity, &stored.trust(), &path)?;
             println!("Restored. Accounts are locked until one of their devices has connected.");
             Ok(())
         }
@@ -212,7 +232,7 @@ fn verify(stored: &StoredBackup) -> Result<(), Error> {
     let target = stored
         .backup
         .with_extension(format!("verify-{}", std::process::id()));
-    let result = backup::decrypt(&stored.backup, &stored.identity, &target);
+    let result = backup::decrypt(&stored.backup, &stored.identity, &stored.trust(), &target);
     let _ = std::fs::remove_file(&target);
     result
 }
@@ -234,6 +254,8 @@ async fn maintain(app: Arc<App>, arguments: BackupArguments) {
     let arguments = Arc::new(arguments);
     if arguments.backup_recipient.is_none() {
         tracing::warn!("backups are disabled, set VAULT_BACKUP_RECIPIENT to enable them");
+    } else {
+        tracing::info!("backups are signed by {}", app.backup_signer());
     }
     let mut interval = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
     loop {

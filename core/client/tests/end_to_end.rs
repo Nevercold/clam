@@ -119,7 +119,8 @@ impl Server {
     fn restore(&mut self, (backup, identity): &(PathBuf, PathBuf)) {
         self.runtime.take().unwrap().shutdown_background();
         self.database = self.directory.path().join("restored.db");
-        backup::restore(backup, identity, &self.database).unwrap();
+        let trust = backup::Trust::Signer(self.app.backup_signer());
+        backup::restore(backup, identity, &trust, &self.database).unwrap();
         let address = self.url.strip_prefix("http://").unwrap().to_owned();
         // The old listener may need a moment to go away.
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -2572,6 +2573,15 @@ fn a_login_is_enough_with_a_key_server() {
         .open(directory.path(), &email, PASSWORD, None)
         .unwrap();
     assert!(first.is_managed());
+    // The invitation is for one person.
+    provider.set_user("eve", "eve@example.org");
+    let other = TempDir::new().unwrap();
+    let result = set_up().open(other.path(), "eve@example.org", PASSWORD, None);
+    assert!(matches!(
+        result.err(),
+        Some(Error::Refused(ErrorCode::RegistrationClosed))
+    ));
+    provider.set_user("bob", "bob@example.org");
     let login = first.start_invitation_login(&link).unwrap();
     let token = login.finish(&provider.browse(login.url())).unwrap();
     first.join_organization(&link, Some(token.clone())).unwrap();

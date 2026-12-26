@@ -9,7 +9,8 @@ while :; do
     if [ -z "$recent" ]; then
         echo "there is no backup from the last 26 hours" >&2
     elif rclone copy /backups "s3:$S3_BUCKET/backups" --max-age 30d --immutable \
-        --include 'vault-*.db.age' --include 'vault-*.db.age.sha256'; then
+        --include 'vault-*.db.age' --include 'vault-*.db.age.sha256' \
+        --include 'vault-*.db.age.sig'; then
         delay=3600
         touch /tmp/uploaded
         if [ -n "${PING_URL:-}" ]; then

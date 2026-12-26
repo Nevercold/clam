@@ -547,7 +547,8 @@ pub(crate) fn preview(
     })
 }
 
-/// Whether an invitation is enough to create an account.
+/// Whether an invitation is enough to create an account. One for a single
+/// person only works once.
 pub(crate) fn allows_registration(
     tx: &Transaction,
     invitation: Option<&api::OrgInvitationId>,
@@ -556,8 +557,12 @@ pub(crate) fn allows_registration(
         return Ok(false);
     };
     let org_id = invitation.org_id.0;
-    Ok(is_invited(tx, &org_id, &invitation.invitation_id.0)?
-        && load(tx, &org_id)?.current().sso.is_some())
+    let used = tx.execute(
+        "UPDATE org_invites SET registered = 1
+         WHERE org_id = ?1 AND id = ?2 AND expires_at > ?3 AND (is_open OR NOT registered)",
+        params![org_id, invitation.invitation_id.0, now()],
+    )?;
+    Ok(used == 1 && load(tx, &org_id)?.current().sso.is_some())
 }
 
 /// Whether someone is in the newest state, even if they are deactivated.

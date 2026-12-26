@@ -47,25 +47,40 @@ fn backups_can_be_verified_and_restored() {
     assert!(success, "{output}");
     let backup = PathBuf::from(output.trim());
 
-    let stored = |command: &str, data: &Path, identity: &Path| {
+    let (success, signer) = run(server(&data).arg("signer"));
+    assert!(success, "{signer}");
+    let signed_by = |command: &str, data: &Path, identity: &Path, signer: &str| {
         run(server(data)
             .arg(command)
             .arg(&backup)
             .arg("--identity")
-            .arg(identity))
+            .arg(identity)
+            .args(["--signer", signer.trim()]))
     };
+    let stored =
+        |command: &str, data: &Path, identity: &Path| signed_by(command, data, identity, &signer);
+    // Anyone could have made it for this key.
+    let other_data = directory.path().join("other");
+    let (_, other_signer) = run(server(&other_data).arg("signer"));
+    let (success, output) = signed_by("verify", &data, &identity, &other_signer);
+    assert!(!success && output.contains("another server"), "{output}");
+    let mut without = server(&data);
+    without.arg("verify").arg(&backup).arg("--identity");
+    assert!(!run(without.arg(&identity)).0);
+    assert!(run(without.arg("--unsigned")).0);
     let (success, output) = stored("verify", &data, &identity);
     assert!(success && output.contains("can be restored"), "{output}");
     let (_, other_identity) = backup_key(&TempDir::new().unwrap());
     assert!(!stored("verify", &data, &other_identity).0);
     // Nothing decrypted is left behind.
-    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 3);
 
     let (success, output) = stored("restore", &data, &identity);
     assert!(!success && output.contains("exists"), "{output}");
     let new = directory.path().join("new");
     let (success, output) = stored("restore", &new, &identity);
     assert!(success && output.contains("Restored"), "{output}");
+    assert_eq!(run(server(&new).arg("signer")).1, signer);
     let (success, output) = run(server(&new).args(["release", "ada@example.org"]));
     assert!(!success && output.contains("no locked account"), "{output}");
 }

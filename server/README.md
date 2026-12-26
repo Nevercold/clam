@@ -8,10 +8,11 @@ Stores encrypted vaults in a SQLite database. It needs a reverse proxy that hand
 age-keygen -pq -o backup-key.txt        # on your own machine, age 1.3 or newer
 export VAULT_BACKUP_RECIPIENT=age1pq1…  # the public key it prints
 docker compose -f server/compose.yaml up -d
+docker compose -f server/compose.yaml exec vault vault-server signer
 docker compose -f server/compose.yaml exec vault vault-server invite
 ```
 
-The last command prints a code for one registration.
+`signer` prints who signs the backups of this server. Keep it together with `backup-key.txt`. The last command prints a code for one registration.
 
 The compose file builds the image from this repository. Releases are also published as `ghcr.io/nevercold/vault-server` for amd64 and arm64. To check that such an image was built from this repository by its own workflow:
 
@@ -25,7 +26,7 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 | --- | --- | --- |
 | `VAULT_LISTEN` | `127.0.0.1:8080` | Address and port |
 | `VAULT_DATA` | `data` | Directory of the database |
-| `VAULT_REGISTRATION` | `invite` | `open`, `invite`, `organizations` or `closed`. With `organizations`, an invitation of an organization that has an identity provider also works. Such an invitation admits any number of accounts, and every account can create an organization, so everyone with an account can let others in. |
+| `VAULT_REGISTRATION` | `invite` | `open`, `invite`, `organizations` or `closed`. With `organizations`, an invitation of an organization that has an identity provider also works. Such an invitation works for one account, or for any number if a confirmation service has created it. Every account can create an organization, so everyone with an account can let others in. |
 | `VAULT_BEHIND_PROXY` | `false` | Read client addresses from `X-Forwarded-For` |
 | `VAULT_TRUSTED_PROXIES` | none | Addresses or networks of the proxies, such as `10.0.0.0/8`, separated by commas. Needed if there are several in a row, or if they are not in a private network. |
 | `VAULT_STORAGE_LIMIT` | `2048` | MiB each account can store, `0` for no limit. Signed states and keys have a limit of their own, which is always 128 MiB. |
@@ -65,15 +66,15 @@ The server creates a backup when it starts and then every 24 hours. It keeps 7 d
 Check from time to time that you can decrypt a backup. This needs the private key, so do it on your own machine:
 
 ```
-vault-server verify --identity backup-key.txt vault-1767225600.db.age
+vault-server verify --identity backup-key.txt --signer <signer> vault-1767225600.db.age
 ```
 
-This does not prove who created the file, because the key for encryption is public. Only restore backups from a place that nobody else can write to, and check that the time in the name is the one you expect. The server refuses files whose database has other tables, triggers or views than its own. It takes the members of vaults and organizations only from what they have signed. It blocks accounts and leaves out vaults and organizations that it cannot verify, and logs which ones. It cannot recognize old data.
+Anyone can encrypt a file for your key, so the signature next to the backup shows that your server has made it, and when. Copy the files `.sha256` and `.sig` as well, and do not rename them. Check that the time in the name is the one you expect, because someone could still give you an older backup. For backups without a signature, replace `--signer <signer>` with `--unsigned`. Then only use files from a place that nobody else can write to. The server refuses files whose database has other tables, triggers or views than its own. It takes the members of vaults and organizations only from what they have signed. It blocks accounts and leaves out vaults and organizations that it cannot verify, and logs which ones. It cannot recognize old data.
 
 To restore, stop the server, move the old database away and run:
 
 ```
-vault-server restore --identity backup-key.txt vault-1767225600.db.age
+vault-server restore --identity backup-key.txt --signer <signer> vault-1767225600.db.age
 ```
 
 After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`.
