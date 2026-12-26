@@ -191,7 +191,7 @@ The app compares `state` in the address it is called back with, and `iss` as des
 
 Whoever checks an ID token gets the keys of the provider themselves, over TLS from the address in the state. They check the signature, `iss`, `aud`, `azp`, `nonce` and `iat`. The algorithm has to fit the key. Supported are RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 and EdDSA.
 
-1. Joining: the new member adds an ID token to their request. The admin's client accepts it for 8 days and shows the email address or user name in it, but no address with `email_verified` set to false. Without a valid token it refuses to add the member.
+1. Joining: the new member adds an ID token to their request. The admin's client accepts it for 8 days and shows the email address or user name in it, but an address only if `email_verified` is true. Without a valid token it refuses to add the member.
 2. Syncing: members send an ID token that is at most 10 minutes old. The server then gives them access for the hours in the state. The first login of a member decides which subject belongs to them, and a subject belongs to one member only.
 
 Owners need no login. Otherwise a broken or hostile provider could lock everyone out. Without a login, members can still read what is on their device.
