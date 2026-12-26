@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use vault_crypto::StorageKey;
+use vault_http::{Network, Proxies};
 use vault_protocol::Hash;
 use vault_relay::{App, Config, Credentials, Error, serve};
 
@@ -34,6 +35,10 @@ enum Command {
         /// Read client addresses from X-Forwarded-For.
         #[arg(long, env = "VAULT_RELAY_BEHIND_PROXY")]
         behind_proxy: bool,
+        /// Networks of the proxies, separated by commas. Without them, one
+        /// proxy on this machine or in a private network is expected.
+        #[arg(long, env = "VAULT_RELAY_TRUSTED_PROXIES", value_delimiter = ',')]
+        trusted_proxies: Vec<Network>,
         /// File with the key for the push service, as Apple offers it.
         #[arg(long, env = "VAULT_RELAY_APNS_KEY_FILE")]
         apns_key_file: PathBuf,
@@ -88,6 +93,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
     let Command::Serve {
         listen,
         behind_proxy,
+        trusted_proxies,
         apns_key_file,
         apns_key_id,
         apns_team_id,
@@ -105,7 +111,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
             team_id: apns_team_id,
             topic: apns_topic,
         },
-        behind_proxy,
+        proxies: Proxies::new(behind_proxy, trusted_proxies),
         apns_address: None,
     };
     let app = App::new(StorageKey::from_bytes(key.0), config)?;

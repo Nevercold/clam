@@ -28,7 +28,7 @@ impl Server {
         let directory = tempfile::tempdir().unwrap();
         let config = Config {
             registration: RegistrationMode::Open,
-            behind_proxy: false,
+            proxies: Default::default(),
             storage_limit: 0,
             sso_issuers,
             push_relay: None,

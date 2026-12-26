@@ -20,7 +20,7 @@ fn items_survive_the_way_through_the_bindings() {
     let directory = tempfile::tempdir().unwrap();
     let config = Config {
         registration: RegistrationMode::Open,
-        behind_proxy: false,
+        proxies: Default::default(),
         storage_limit: 0,
         sso_issuers: Vec::new(),
         push_relay: None,
@@ -148,7 +148,7 @@ impl Server {
         let directory = tempfile::tempdir().unwrap();
         let config = Config {
             registration: RegistrationMode::Open,
-            behind_proxy: false,
+            proxies: Default::default(),
             storage_limit: 0,
             sso_issuers: Vec::new(),
             push_relay: None,

@@ -79,7 +79,7 @@ impl Server {
     ) -> (Runtime, Arc<App>, String) {
         let config = Config {
             registration,
-            behind_proxy: false,
+            proxies: Default::default(),
             storage_limit: STORAGE_LIMIT,
             sso_issuers: issuers.to_vec(),
             push_relay,
@@ -2383,7 +2383,7 @@ fn key_server(provider: &IdentityProvider, runtime: &Runtime, directory: &TempDi
     let config = vault_key_server::Config {
         issuer: provider.issuer.clone(),
         client_id: "vault".into(),
-        behind_proxy: false,
+        proxies: Default::default(),
         allow_old_logins: false,
     };
     let app = vault_key_server::App::new(database, key, config);
@@ -2900,6 +2900,22 @@ fn identity_providers_can_end_access() {
     assert_eq!(owner.set_provisioning(&id, false).unwrap(), None);
     assert_eq!(scim("GET", "Users", "").0, 401);
     assert!(organization(&owner).expected.is_empty());
+}
+
+#[test]
+fn strangers_cannot_make_the_server_wait_for_a_body() {
+    use std::io::{Read, Write};
+    let server = Server::new(RegistrationMode::Open);
+    let address = server.url.strip_prefix("http://").unwrap();
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let timeout = std::time::Duration::from_secs(5);
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    let request = "POST /scim/v2/Users HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer wrong\r\n\
+                   Content-Length: 60000\r\n\r\n";
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = [0; 12];
+    stream.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 401");
 }
 
 #[test]

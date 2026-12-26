@@ -99,7 +99,7 @@ impl PushService {
                 team_id: "TEAM".into(),
                 topic: "org.example.vault".into(),
             },
-            behind_proxy: false,
+            proxies: Default::default(),
             apns_address: Some(self.address.clone()),
         };
         let app = vault_relay::App::new(StorageKey::from_bytes([7; 32]), config).unwrap();

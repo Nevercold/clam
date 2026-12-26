@@ -7,23 +7,23 @@
 
 mod apns;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 pub use apns::Credentials;
 use apns::{Apns, Outcome};
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use axum::{Router, body::Body};
+use axum::{Extension, Router, body::Body};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use vault_crypto::StorageKey;
-use vault_http::{RateLimit, client_address, read_body};
+use vault_http::{Client, Proxies, RateLimit, read_body};
 use vault_protocol::{self as api, Call, ErrorCode};
 
 const PURPOSE: &str = "vault/v1/relay/device";
@@ -71,8 +71,7 @@ struct Device {
 
 pub struct Config {
     pub credentials: Credentials,
-    /// Take the client address from the last `X-Forwarded-For` entry.
-    pub behind_proxy: bool,
+    pub proxies: Proxies,
     /// Instead of the servers of Apple, for tests.
     pub apns_address: Option<String>,
 }
@@ -80,7 +79,7 @@ pub struct Config {
 pub struct App {
     key: StorageKey,
     apns: Apns,
-    behind_proxy: bool,
+    proxies: Proxies,
     by_address: RateLimit<IpAddr>,
     by_device: RateLimit<String>,
 }
@@ -91,7 +90,7 @@ impl App {
         Ok(Arc::new(App {
             key,
             apns: Apns::new(config.credentials, config.apns_address)?,
-            behind_proxy: config.behind_proxy,
+            proxies: config.proxies,
             by_address: RateLimit::new(120, MINUTE),
             by_device: RateLimit::new(30, DAY),
         }))
@@ -143,14 +142,8 @@ impl App {
     }
 }
 
-async fn parse<C: Call>(
-    app: &App,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    body: Body,
-) -> Result<C, Error> {
-    let address = client_address(peer.ip(), headers, app.behind_proxy);
-    if !app.by_address.allow(address) {
+async fn parse<C: Call>(app: &App, client: &Client, body: Body) -> Result<C, Error> {
+    if !app.by_address.allow(client.address) {
         return Err(ErrorCode::TooManyRequests.into());
     }
     let body = read_body(body, C::MAX_REQUEST).await;
@@ -159,31 +152,29 @@ async fn parse<C: Call>(
 
 async fn register(
     State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    Extension(client): Extension<Client>,
     body: Body,
 ) -> Result<Json<api::PushHandle>, Error> {
-    let request = parse(&app, peer, &headers, body).await?;
+    let request = parse(&app, &client, body).await?;
     app.register(request).map(Json)
 }
 
 async fn push(
     State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    Extension(client): Extension<Client>,
     body: Body,
 ) -> Result<Json<api::PushSent>, Error> {
-    let request = parse(&app, peer, &headers, body).await?;
+    let request = parse(&app, &client, body).await?;
     app.push(request).await.map(Json)
 }
 
 /// Runs until the process is asked to stop.
 pub async fn serve(app: Arc<App>, listener: TcpListener) -> Result<(), Error> {
-    let behind_proxy = app.behind_proxy;
+    let proxies = app.proxies.clone();
     let router = Router::new()
         .route(api::RegisterPush::PATH, post(register))
         .route(api::SendPush::PATH, post(push))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(app);
-    Ok(vault_http::serve(listener, router, behind_proxy).await?)
+    Ok(vault_http::serve(listener, router, proxies).await?)
 }

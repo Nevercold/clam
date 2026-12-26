@@ -37,7 +37,7 @@ impl Server {
         let directory = TempDir::new().unwrap();
         let config = Config {
             registration: RegistrationMode::Open,
-            behind_proxy: false,
+            proxies: Default::default(),
             storage_limit: 0,
             sso_issuers,
             push_relay,
@@ -480,7 +480,7 @@ fn start_key_server(provider: &IdentityProvider, runtime: &Runtime, directory: &
     let config = vault_key_server::Config {
         issuer: provider.issuer.clone(),
         client_id: "vault".into(),
-        behind_proxy: false,
+        proxies: Default::default(),
         allow_old_logins: false,
     };
     let app = vault_key_server::App::new(database, key, config);

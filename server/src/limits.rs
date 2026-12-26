@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -48,11 +48,77 @@ impl<K: Eq + Hash> Drop for WaitingGuard<K> {
     }
 }
 
+/// Memory for requests that are not complete yet. Everyone can use a quarter of
+/// what is free, so a few clients cannot use up all of it.
+pub(crate) struct Memory<K> {
+    size: usize,
+    used: Mutex<HashMap<K, usize>>,
+}
+
+/// The part of one request.
+pub(crate) struct Share<K: Copy + Eq + Hash> {
+    memory: Arc<Memory<K>>,
+    key: K,
+    length: usize,
+}
+
+impl<K: Copy + Eq + Hash> Memory<K> {
+    pub fn new(size: usize) -> Arc<Self> {
+        Arc::new(Memory {
+            size,
+            used: Mutex::default(),
+        })
+    }
+
+    pub fn enter(self: &Arc<Self>, key: K) -> Share<K> {
+        Share {
+            memory: self.clone(),
+            key,
+            length: 0,
+        }
+    }
+}
+
+impl<K: Copy + Eq + Hash> Share<K> {
+    pub fn grow(&mut self, length: usize) -> bool {
+        let more = length.saturating_sub(self.length);
+        let used = &self.memory.used;
+        let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = self.memory.size.saturating_sub(used.values().sum());
+        let own = used.get(&self.key).copied().unwrap_or(0) + more;
+        if own > free / 4 {
+            return false;
+        }
+        used.insert(self.key, own);
+        self.length += more;
+        true
+    }
+}
+
+impl<K: Copy + Eq + Hash> Drop for Share<K> {
+    fn drop(&mut self) {
+        let used = &self.memory.used;
+        let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(own) = used.get_mut(&self.key) {
+            *own = own.saturating_sub(self.length);
+            if *own == 0 {
+                used.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// Short-lived entries that can be taken once.
 pub(crate) struct Pending<K, V> {
     lifetime: Duration,
     capacity: usize,
-    entries: Mutex<HashMap<K, (Instant, V)>>,
+    entries: Mutex<Entries<K, V>>,
+}
+
+struct Entries<K, V> {
+    by_key: HashMap<K, (Instant, V)>,
+    /// Oldest first. Also has those that were taken.
+    order: VecDeque<(Instant, K)>,
 }
 
 impl<K: Clone + Eq + Hash, V> Pending<K, V> {
@@ -60,7 +126,10 @@ impl<K: Clone + Eq + Hash, V> Pending<K, V> {
         Pending {
             lifetime,
             capacity,
-            entries: Mutex::default(),
+            entries: Mutex::new(Entries {
+                by_key: HashMap::new(),
+                order: VecDeque::new(),
+            }),
         }
     }
 
@@ -69,19 +138,23 @@ impl<K: Clone + Eq + Hash, V> Pending<K, V> {
     pub fn insert(&self, key: K, value: V) {
         let now = Instant::now();
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|_, (created, _)| now - *created < self.lifetime);
-        if entries.len() >= self.capacity {
-            let oldest = entries.iter().min_by_key(|(_, (created, _))| *created);
-            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
-                entries.remove(&oldest);
+        while let Some((created, _)) = entries.order.front() {
+            if now - *created < self.lifetime && entries.by_key.len() < self.capacity {
+                break;
+            }
+            if let Some((created, oldest)) = entries.order.pop_front()
+                && entries.by_key.get(&oldest).is_some_and(|e| e.0 == created)
+            {
+                entries.by_key.remove(&oldest);
             }
         }
-        entries.insert(key, (now, value));
+        entries.order.push_back((now, key.clone()));
+        entries.by_key.insert(key, (now, value));
     }
 
     pub fn take(&self, key: &K) -> Option<V> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let (created, value) = entries.remove(key)?;
+        let (created, value) = entries.by_key.remove(key)?;
         (created.elapsed() < self.lifetime).then_some(value)
     }
 }
@@ -101,6 +174,24 @@ mod tests {
         drop(first);
         assert!(waiting.enter([1; 16], 1).is_some());
         assert!(waiting.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nobody_uses_all_the_memory() {
+        let memory = Memory::new(1000);
+        let mut shares: Vec<_> = (0..20).map(|client| memory.enter(client)).collect();
+        // Everyone takes as much as they get.
+        for share in &mut shares {
+            while share.grow(share.length + 1) {}
+        }
+        assert!(shares.iter().all(|share| share.length > 0));
+        assert!(memory.enter(100).grow(5));
+        // More requests of one client do not help.
+        let mut more = memory.enter(0);
+        assert!(!more.grow(200));
+        drop((shares, more));
+        assert!(memory.used.lock().unwrap().is_empty());
+        assert!(memory.enter(0).grow(250) && !memory.enter(0).grow(251));
     }
 
     #[test]

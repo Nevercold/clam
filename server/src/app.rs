@@ -4,22 +4,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Transaction;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use vault_crypto::opaque::{PendingLogin, Server as Opaque};
-use vault_http::RateLimit;
+use vault_http::{Proxies, RateLimit};
 use vault_protocol::{ErrorCode, RegistrationMode};
 use vault_sso::Verifier;
 use vault_state::{Hash, Id};
 
-use crate::limits::{Pending, Waiting};
+use crate::limits::{Memory, Pending, Waiting};
 use crate::pairings::Pairings;
 use crate::{Database, Error, backup, db, organizations};
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub registration: RegistrationMode,
-    /// Take the client address from the last `X-Forwarded-For` entry.
-    pub behind_proxy: bool,
+    pub proxies: Proxies,
     /// Bytes per account, or 0 for no limit.
     pub storage_limit: u64,
     /// Identity providers that organizations may use. The server only connects
@@ -29,8 +28,9 @@ pub struct Config {
     pub push_relay: Option<String>,
 }
 
-/// Large requests without a session at the same time.
-const MAX_PUBLIC_UPLOADS: usize = 64;
+/// For requests that are not complete yet, without and with a session.
+const PUBLIC_MEMORY: usize = 512 << 20;
+const MEMORY: usize = 1 << 30;
 
 /// A login between its two steps.
 pub(crate) struct LoginAttempt {
@@ -53,10 +53,10 @@ pub struct App {
     pub(crate) attempts_by_email: RateLimit<String>,
     pub(crate) attempts_by_address: RateLimit<IpAddr>,
     pub(crate) waiting: Arc<Waiting<Id>>,
-    /// Large requests, which are kept in memory.
-    pub(crate) uploads: Arc<Waiting<Id>>,
-    pub(crate) public_uploads: Arc<Waiting<IpAddr>>,
-    pub(crate) public_slots: Arc<Semaphore>,
+    /// Unknown tokens, so that nobody can keep the database busy with them.
+    pub(crate) unknown_tokens: RateLimit<IpAddr>,
+    pub(crate) memory: Arc<Memory<Id>>,
+    pub(crate) public_memory: Arc<Memory<IpAddr>>,
     database: Mutex<Database>,
     /// Notified after every transaction that wrote something.
     changes: watch::Sender<()>,
@@ -80,9 +80,9 @@ impl App {
             attempts_by_email: RateLimit::new(100, minute),
             attempts_by_address: RateLimit::new(60, minute),
             waiting: Arc::default(),
-            uploads: Arc::default(),
-            public_uploads: Arc::default(),
-            public_slots: Arc::new(Semaphore::new(MAX_PUBLIC_UPLOADS)),
+            unknown_tokens: RateLimit::new(300, minute),
+            memory: Memory::new(MEMORY),
+            public_memory: Memory::new(PUBLIC_MEMORY),
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use vault_http::{Network, Proxies};
 use vault_protocol::RegistrationMode;
 use vault_server::{App, Config, Database, Error, backup, serve};
 
@@ -52,6 +53,10 @@ struct ServeArguments {
     /// Read client addresses from X-Forwarded-For.
     #[arg(long, env = "VAULT_BEHIND_PROXY")]
     behind_proxy: bool,
+    /// Networks of the proxies, separated by commas. Without them, one proxy on
+    /// this machine or in a private network is expected.
+    #[arg(long, env = "VAULT_TRUSTED_PROXIES", value_delimiter = ',')]
+    trusted_proxies: Vec<Network>,
     /// MiB each account can store, or 0 for no limit.
     #[arg(long, env = "VAULT_STORAGE_LIMIT", default_value_t = 2048)]
     storage_limit: u64,
@@ -138,7 +143,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
         Command::Backup(arguments) => {
             let config = Config {
                 registration: RegistrationMode::Closed,
-                behind_proxy: false,
+                proxies: Proxies::None,
                 storage_limit: 0,
                 sso_issuers: Vec::new(),
                 push_relay: None,
@@ -171,7 +176,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
 fn run_server(database: Database, arguments: ServeArguments) -> Result<(), Error> {
     let config = Config {
         registration: arguments.registration.into(),
-        behind_proxy: arguments.behind_proxy,
+        proxies: Proxies::new(arguments.behind_proxy, arguments.trusted_proxies),
         storage_limit: arguments.storage_limit.saturating_mul(1024 * 1024),
         sso_issuers: arguments.sso_issuers,
         push_relay: arguments.push_relay,

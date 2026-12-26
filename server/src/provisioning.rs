@@ -6,21 +6,22 @@
 
 use std::sync::Arc;
 
-use axum::extract::{FromRequest, Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use vault_http::read_body;
+use vault_http::{Client, read_body};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::{Hash, Id, OrgRole};
 
 use crate::accounts::Session;
 use crate::app::random;
-use crate::http::Routes;
+use crate::http::{Routes, check_token};
 use crate::{App, Error, organizations};
 
 const PATH: &str = "/scim/v2/Users";
@@ -191,6 +192,7 @@ impl Person {
 
 enum Failure {
     Unauthorized,
+    TooManyRequests,
     NotFound,
     Invalid,
     Taken,
@@ -206,7 +208,11 @@ impl From<rusqlite::Error> for Failure {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Failure::Server(error)
+        match error {
+            Error::Rejected(ErrorCode::Unauthorized) => Failure::Unauthorized,
+            Error::Rejected(ErrorCode::TooManyRequests) => Failure::TooManyRequests,
+            error => Failure::Server(error),
+        }
     }
 }
 
@@ -214,6 +220,7 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let (status, kind) = match self {
             Failure::Unauthorized => (StatusCode::UNAUTHORIZED, None),
+            Failure::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, None),
             Failure::NotFound => (StatusCode::NOT_FOUND, None),
             Failure::Invalid => (StatusCode::BAD_REQUEST, Some("invalidValue")),
             Failure::Taken => (StatusCode::CONFLICT, Some("uniqueness")),
@@ -239,30 +246,62 @@ fn reply(status: StatusCode, body: &Value) -> Response {
     (status, kind, body.to_string()).into_response()
 }
 
-/// Runs `f` for the organization that the token belongs to.
-async fn run(
+/// Someone with a token of an organization. Handlers take it before the body,
+/// so that nobody else can make the server read one.
+struct Caller {
     app: Arc<App>,
-    headers: HeaderMap,
-    f: impl FnOnce(&Transaction, &Hash) -> Result<Response, Failure> + Send + 'static,
-) -> Response {
-    let work = move || {
-        let token = headers.get(header::AUTHORIZATION);
+    token: Hash,
+}
+
+impl FromRequestParts<Arc<App>> for Caller {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Response> {
+        let caller = Caller::find(parts, app).await;
+        caller.map_err(IntoResponse::into_response)
+    }
+}
+
+impl Caller {
+    async fn find(parts: &Parts, app: &Arc<App>) -> Result<Self, Failure> {
+        let client = parts.extensions.get::<Client>();
+        let client = client.ok_or_else(|| Error::Internal("the client is unknown".into()))?;
+        let token = parts.headers.get(header::AUTHORIZATION);
         let token = token
             .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
             .ok_or(Failure::Unauthorized)?;
-        let hash: Hash = Sha256::digest(token.trim()).into();
+        let token: Hash = Sha256::digest(token.trim()).into();
+        let Json(_) = check_token(app, client, move |app| {
+            app.transaction(|tx| find_organization(tx, &token))
+        })
+        .await?;
+        let app = app.clone();
+        Ok(Caller { app, token })
+    }
+}
+
+fn find_organization(tx: &Transaction, token: &Hash) -> Result<Hash, Error> {
+    let org_id = tx
+        .query_row(
+            "SELECT id FROM orgs WHERE provisioning_token = ?1",
+            [token],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(org_id.ok_or(ErrorCode::Unauthorized)?)
+}
+
+/// Runs `f` for the organization that the token belongs to.
+async fn run(
+    Caller { app, token }: Caller,
+    f: impl FnOnce(&Transaction, &Hash) -> Result<Response, Failure> + Send + 'static,
+) -> Response {
+    let work = move || {
         let mut failure = None;
         let result = app.transaction(|tx| {
-            let org_id: Option<Hash> = tx
-                .query_row(
-                    "SELECT id FROM orgs WHERE provisioning_token = ?1",
-                    [hash],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let result = org_id
-                .ok_or(Failure::Unauthorized)
-                .and_then(|org_id| f(tx, &org_id));
+            // Again, because the token may have changed since then.
+            let org_id = find_organization(tx, &token).map_err(Failure::from);
+            let result = org_id.and_then(|org_id| f(tx, &org_id));
             // An error of the server type rolls the transaction back.
             result.map_err(|e| {
                 failure = Some(e);
@@ -278,8 +317,7 @@ async fn run(
     }
 }
 
-/// The body of a request. It is read before the token is checked, so it has to
-/// be small.
+/// The body of a request.
 struct Resource(Value);
 
 impl<S: Sync> FromRequest<S> for Resource {
@@ -343,12 +381,8 @@ struct ListQuery {
     count: Option<i64>,
 }
 
-async fn list(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Query(query): Query<ListQuery>,
-) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn list(caller: Caller, Query(query): Query<ListQuery>) -> Response {
+    run(caller, move |tx, org_id| {
         let filter = query.filter.as_deref();
         let filter = filter.map(|f| parse_filter(f).ok_or(Failure::Invalid));
         // The name of the column comes from the list above.
@@ -384,12 +418,8 @@ async fn list(
     .await
 }
 
-async fn create(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Resource(body): Resource,
-) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn create(caller: Caller, Resource(body): Resource) -> Response {
+    run(caller, move |tx, org_id| {
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM org_people WHERE org_id = ?1",
             [org_id],
@@ -420,21 +450,16 @@ async fn create(
     .await
 }
 
-async fn read(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn read(caller: Caller, Path(id): Path<String>) -> Response {
+    run(caller, move |tx, org_id| {
         let person = Person::find(tx, org_id, &id)?;
         Ok(reply(StatusCode::OK, &person.to_json()))
     })
     .await
 }
 
-async fn replace(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Resource(body): Resource,
-) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn replace(caller: Caller, Path(id): Path<String>, Resource(body): Resource) -> Response {
+    run(caller, move |tx, org_id| {
         let mut person = Person::find(tx, org_id, &id)?;
         person.external_id = None;
         person.apply(&body)?;
@@ -444,13 +469,8 @@ async fn replace(
     .await
 }
 
-async fn patch(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Resource(body): Resource,
-) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn patch(caller: Caller, Path(id): Path<String>, Resource(body): Resource) -> Response {
+    run(caller, move |tx, org_id| {
         let mut person = Person::find(tx, org_id, &id)?;
         let operations = body.get("Operations").and_then(Value::as_array);
         for operation in operations.ok_or(Failure::Invalid)? {
@@ -477,12 +497,8 @@ async fn patch(
 
 /// Keeps the person as deactivated. If the entry were gone, a member with a
 /// valid login would have access again.
-async fn delete(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Response {
-    run(app, headers, move |tx, org_id| {
+async fn delete(caller: Caller, Path(id): Path<String>) -> Response {
+    run(caller, move |tx, org_id| {
         let mut person = Person::find(tx, org_id, &id)?;
         person.active = false;
         person.save(tx, org_id)?;

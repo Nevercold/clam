@@ -1,23 +1,24 @@
-use std::net::{IpAddr, SocketAddr};
+use std::hash::Hash;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Json;
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 use rusqlite::Transaction;
 use tokio::net::TcpListener;
-use tokio::sync::OwnedSemaphorePermit;
-use vault_http::{client_address, discard_body, read_body};
+use vault_http::{Client, discard_body, read_body_with};
 use vault_protocol as api;
 use vault_protocol::{Call, ErrorCode};
 use vault_state::Id;
 
 use crate::accounts::{self, Session};
-use crate::limits::WaitingGuard;
+use crate::app::ensure;
+use crate::limits::{Memory, Share};
 use crate::storage::Payer;
 use crate::{App, Error, emergency, logins, organizations, provisioning, push, storage, vaults};
 
@@ -28,18 +29,14 @@ const POLL: Duration = Duration::from_secs(25);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Requests for changes that one user can keep open, about one per device.
 const MAX_WAITING: usize = 50;
-/// Large requests that one user can send at the same time.
-const MAX_UPLOADS: usize = 8;
-/// The same for one client without a session.
-const MAX_PUBLIC_UPLOADS: usize = 4;
 
 pub(crate) type Reply<T> = Result<Json<T>, Error>;
 pub(crate) type Routes = Router<Arc<App>>;
 
 pub async fn serve(app: Arc<App>, listener: TcpListener) -> Result<(), Error> {
     tokio::spawn(push::run(app.clone()));
-    let behind_proxy = app.config.behind_proxy;
-    Ok(vault_http::serve(listener, router(app), behind_proxy).await?)
+    let proxies = app.config.proxies.clone();
+    Ok(vault_http::serve(listener, router(app), proxies).await?)
 }
 
 fn router(app: Arc<App>) -> Router {
@@ -163,11 +160,10 @@ where
     C::Response: Send + 'static,
 {
     let handler = move |State(app): State<Arc<App>>,
-                        ConnectInfo(peer): ConnectInfo<SocketAddr>,
-                        headers: HeaderMap,
+                        Extension(client): Extension<Client>,
                         body: Body| async move {
-        let address = client_address(peer.ip(), &headers, app.config.behind_proxy);
-        let (body, _upload) = receive_public::<C>(&app, address, body).await?;
+        let address = client.address;
+        let (body, _share) = receive_public::<C>(&app, address, body).await?;
         blocking(app, move |app| {
             let call = api::parse_request(&body)?;
             Ok(app.transaction(|tx| f(app, tx, address, call))??)
@@ -177,26 +173,33 @@ where
     router.route(C::PATH, post(handler))
 }
 
-type PublicUpload = (WaitingGuard<IpAddr>, OwnedSemaphorePermit);
+/// Reads the body of a call. The second value has to be kept as long as it.
+async fn read<C: Call, K: Copy + Eq + Hash>(
+    memory: &Arc<Memory<K>>,
+    key: K,
+    body: Body,
+) -> Result<(Bytes, Share<K>), Error> {
+    let mut share = memory.enter(key);
+    let mut is_full = false;
+    let body = read_body_with(body, C::MAX_REQUEST, |length| {
+        is_full = !share.grow(length);
+        !is_full
+    })
+    .await;
+    ensure(!is_full, ErrorCode::TooManyRequests)?;
+    Ok((body.ok_or(ErrorCode::Malformed)?, share))
+}
 
-/// The second value has to be kept as long as the body.
 async fn receive_public<C: Call>(
     app: &App,
     address: IpAddr,
     body: Body,
-) -> Result<(Bytes, Option<PublicUpload>), Error> {
-    let enter = || {
-        let client = app.public_uploads.enter(address, MAX_PUBLIC_UPLOADS)?;
-        Some((client, app.public_slots.clone().try_acquire_owned().ok()?))
-    };
-    let is_large = C::MAX_REQUEST > api::MAX_PAIRING_REQUEST;
-    let upload = is_large.then(enter);
-    if matches!(upload, Some(None)) || !app.attempts_by_address.allow(address) {
+) -> Result<(Bytes, Share<IpAddr>), Error> {
+    if !app.attempts_by_address.allow(address) {
         discard_body(body, C::MAX_REQUEST).await;
         return Err(ErrorCode::TooManyRequests.into());
     }
-    let body = read_body(body, C::MAX_REQUEST).await;
-    Ok((body.ok_or(ErrorCode::Malformed)?, upload.flatten()))
+    read::<C, _>(&app.public_memory, address, body).await
 }
 
 /// A request of someone who has a session.
@@ -204,33 +207,31 @@ struct Received {
     token: [u8; 32],
     user_id: Id,
     body: Bytes,
-    _upload: Option<WaitingGuard<Id>>,
+    _share: Share<Id>,
 }
 
 async fn receive<C: Call>(
     app: &Arc<App>,
+    client: &Client,
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Received, Error> {
     let find = async {
         let token = token(headers)?;
-        let Json(user_id) = blocking(app.clone(), move |app| {
+        let Json(user_id) = check_token(app, client, move |app| {
             app.transaction(|tx| Ok(Session::find_any(tx, &token)?.user_id))
         })
         .await?;
-        let is_large = C::MAX_REQUEST > api::MAX_MEDIUM_REQUEST;
-        let upload = is_large.then(|| app.uploads.enter(user_id, MAX_UPLOADS));
-        let upload = upload.map(|u| u.ok_or(ErrorCode::TooManyRequests));
-        Ok((token, user_id, upload.transpose()?))
+        Ok((token, user_id))
     };
     match find.await {
-        Ok((token, user_id, _upload)) => {
-            let body = read_body(body, C::MAX_REQUEST).await;
+        Ok((token, user_id)) => {
+            let (body, _share) = read::<C, _>(&app.memory, user_id, body).await?;
             Ok(Received {
                 token,
                 user_id,
-                body: body.ok_or(ErrorCode::Malformed)?,
-                _upload,
+                body,
+                _share,
             })
         }
         Err(error) => {
@@ -238,6 +239,25 @@ async fn receive<C: Call>(
             Err(error)
         }
     }
+}
+
+/// Looks up a token before anything else of the request is read.
+pub(crate) async fn check_token<T: Send + 'static>(
+    app: &Arc<App>,
+    client: &Client,
+    find: impl FnOnce(&App) -> Result<T, Error> + Send + 'static,
+) -> Reply<T> {
+    let is_spent = app.unknown_tokens.is_spent(&client.address);
+    ensure(!is_spent, ErrorCode::TooManyRequests)?;
+    let found = blocking(app.clone(), find).await;
+    match &found {
+        Ok(_) => client.has_session(),
+        Err(Error::Rejected(ErrorCode::Unauthorized)) => {
+            app.unknown_tokens.allow(client.address);
+        }
+        Err(_) => {}
+    }
+    found
 }
 
 type FindSession = fn(&Transaction, &[u8; 32]) -> Result<Session, Error>;
@@ -266,8 +286,11 @@ where
     C: Call + Send + 'static,
     C::Response: Send + 'static,
 {
-    let handler = move |State(app): State<Arc<App>>, headers: HeaderMap, body: Body| async move {
-        let received = receive::<C>(&app, &headers, body).await?;
+    let handler = move |State(app): State<Arc<App>>,
+                        Extension(client): Extension<Client>,
+                        headers: HeaderMap,
+                        body: Body| async move {
+        let received = receive::<C>(&app, &client, &headers, body).await?;
         blocking(app, move |app| {
             // Large bodies take a while, so nobody else waits for this one.
             let call = api::parse_request(&received.body)?;
@@ -323,8 +346,13 @@ async fn health(State(app): State<Arc<App>>) -> Reply<api::Empty> {
 }
 
 /// Asks the identity provider, which must not happen during a transaction.
-async fn log_in(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Reply<api::Empty> {
-    let received = receive::<api::LogInToOrganization>(&app, &headers, body).await?;
+async fn log_in(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    headers: HeaderMap,
+    body: Body,
+) -> Reply<api::Empty> {
+    let received = receive::<api::LogInToOrganization>(&app, &client, &headers, body).await?;
     let (token, body) = (received.token, received.body);
     blocking(app, move |app| {
         let call = api::parse_request::<api::LogInToOrganization>(&body)?;
@@ -336,12 +364,10 @@ async fn log_in(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
 /// Needs no session, because the new device has none.
 async fn receive_pairing(
     State(app): State<Arc<App>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
+    Extension(client): Extension<Client>,
     body: Body,
 ) -> Reply<api::PairingMessage> {
-    let address = client_address(peer.ip(), &headers, app.config.behind_proxy);
-    let (body, _) = receive_public::<api::ReceivePairing>(&app, address, body).await?;
+    let (body, _) = receive_public::<api::ReceivePairing>(&app, client.address, body).await?;
     let call = api::parse_request::<api::ReceivePairing>(&body)?;
     let mut changes = app.pairings.subscribe();
     let deadline = tokio::time::Instant::now() + POLL;
@@ -360,10 +386,11 @@ async fn receive_pairing(
 
 async fn wait_for_changes(
     State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     body: Body,
 ) -> Reply<api::Changed> {
-    let received = receive::<api::WaitForChanges>(&app, &headers, body).await?;
+    let received = receive::<api::WaitForChanges>(&app, &client, &headers, body).await?;
     let (token, user_id, body) = (received.token, received.user_id, received.body);
     let _waiting = app
         .waiting

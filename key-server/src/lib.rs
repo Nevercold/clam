@@ -3,20 +3,20 @@
 //! Whoever runs this can open these accounts.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use axum::{Router, body::Body};
+use axum::{Extension, Router, body::Body};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::net::TcpListener;
 use vault_crypto::{KeyServerAnswer, StorageKey, blob_hash, key_server_nonce, random};
-use vault_http::{RateLimit, client_address, read_body};
+use vault_http::{Client, Proxies, RateLimit, read_body};
 use vault_protocol::{self as api, Call, ErrorCode};
 use vault_sso::{Claims, Expected, TOLERANCE, Verifier};
 use zeroize::Zeroizing;
@@ -91,8 +91,7 @@ impl IntoResponse for Error {
 pub struct Config {
     pub issuer: String,
     pub client_id: String,
-    /// Take the client address from the last `X-Forwarded-For` entry.
-    pub behind_proxy: bool,
+    pub proxies: Proxies,
     /// Accept logins without a new password, for identity providers that do not
     /// tell when it was entered.
     pub allow_old_logins: bool,
@@ -424,8 +423,7 @@ impl App {
 
 async fn run<C>(
     app: Arc<App>,
-    peer: SocketAddr,
-    headers: HeaderMap,
+    client: Client,
     body: Body,
     f: fn(&App, C) -> Result<C::Response, Error>,
 ) -> Result<Json<C::Response>, Error>
@@ -433,8 +431,7 @@ where
     C: Call + Send + 'static,
     C::Response: Send + 'static,
 {
-    let address = client_address(peer.ip(), &headers, app.config.behind_proxy);
-    if !app.by_address.allow(address) {
+    if !app.by_address.allow(client.address) {
         return Err(ErrorCode::TooManyRequests.into());
     }
     let body = read_body(body, C::MAX_REQUEST).await;
@@ -447,22 +444,15 @@ where
 
 /// Runs until the process is asked to stop.
 pub async fn serve(app: Arc<App>, listener: TcpListener) -> Result<(), Error> {
-    type Peer = ConnectInfo<SocketAddr>;
-    let behind_proxy = app.config.behind_proxy;
-    let open = |State(app), ConnectInfo(peer): Peer, headers, body| {
-        run(app, peer, headers, body, App::open)
-    };
-    let store = |State(app), ConnectInfo(peer): Peer, headers, body| {
-        run(app, peer, headers, body, App::store)
-    };
-    let delete = |State(app), ConnectInfo(peer): Peer, headers, body| {
-        run(app, peer, headers, body, App::delete)
-    };
+    let proxies = app.config.proxies.clone();
+    let open = |State(app), Extension(client), body| run(app, client, body, App::open);
+    let store = |State(app), Extension(client), body| run(app, client, body, App::store);
+    let delete = |State(app), Extension(client), body| run(app, client, body, App::delete);
     let router = Router::new()
         .route(api::OpenKeys::PATH, post(open))
         .route(api::StoreKeys::PATH, post(store))
         .route(api::DeleteKeys::PATH, post(delete))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(app);
-    Ok(vault_http::serve(listener, router, behind_proxy).await?)
+    Ok(vault_http::serve(listener, router, proxies).await?)
 }

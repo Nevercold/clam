@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use vault_crypto::StorageKey;
+use vault_http::{Network, Proxies};
 use vault_key_server::{App, Config, Error, accounts, open_database, remove, serve};
 use vault_protocol::Hash;
 
@@ -48,6 +49,10 @@ enum Command {
         /// Read client addresses from X-Forwarded-For.
         #[arg(long, env = "VAULT_KEYS_BEHIND_PROXY")]
         behind_proxy: bool,
+        /// Networks of the proxies, separated by commas. Without them, one
+        /// proxy on this machine or in a private network is expected.
+        #[arg(long, env = "VAULT_KEYS_TRUSTED_PROXIES", value_delimiter = ',')]
+        trusted_proxies: Vec<Network>,
         /// Give out keys without asking for the password at the identity
         /// provider again. Only for providers that do not send `auth_time`.
         #[arg(long, env = "VAULT_KEYS_ALLOW_OLD_LOGINS")]
@@ -111,12 +116,13 @@ fn run(arguments: Arguments) -> Result<(), Error> {
             issuer,
             client_id,
             behind_proxy,
+            trusted_proxies,
             allow_old_logins,
         } => {
             let config = Config {
                 issuer,
                 client_id,
-                behind_proxy,
+                proxies: Proxies::new(behind_proxy, trusted_proxies),
                 allow_old_logins,
             };
             let app = App::new(database, key, config);

@@ -1,6 +1,7 @@
 //! Accepts connections for the server, the key server and the relay, and keeps
 //! single clients from using all of them.
 
+mod clients;
 mod connections;
 mod limits;
 
@@ -10,8 +11,9 @@ use axum::body::{Body, Bytes};
 use http_body_util::BodyExt;
 use tokio::time::Instant;
 
+pub use clients::Client;
 pub use connections::serve;
-pub use limits::{RateLimit, client_address};
+pub use limits::{Network, Proxies, RateLimit};
 
 /// Slower clients are cut off, in bytes per second. The first is for the largest
 /// body of a call, the second for what has arrived.
@@ -28,7 +30,16 @@ fn body_time(limit: usize, received: usize) -> Duration {
 }
 
 /// Reads a body. Returns nothing if it is too large or takes too long.
-pub async fn read_body(mut body: Body, limit: usize) -> Option<Bytes> {
+pub async fn read_body(body: Body, limit: usize) -> Option<Bytes> {
+    read_body_with(body, limit, |_| true).await
+}
+
+/// Also asks `admit` before it keeps more, with the new length.
+pub async fn read_body_with(
+    mut body: Body,
+    limit: usize,
+    mut admit: impl FnMut(usize) -> bool,
+) -> Option<Bytes> {
     let start = Instant::now();
     let mut contents = Vec::new();
     loop {
@@ -38,7 +49,8 @@ pub async fn read_body(mut body: Body, limit: usize) -> Option<Bytes> {
             return Some(contents.into());
         };
         if let Ok(data) = frame.ok()?.into_data() {
-            if contents.len() + data.len() > limit {
+            let length = contents.len() + data.len();
+            if length > limit || !admit(length) {
                 discard_body(body, limit).await;
                 return None;
             }
