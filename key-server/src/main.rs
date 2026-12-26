@@ -48,6 +48,10 @@ enum Command {
         /// Read client addresses from X-Forwarded-For.
         #[arg(long, env = "VAULT_KEYS_BEHIND_PROXY")]
         behind_proxy: bool,
+        /// Give out keys without asking for the password at the identity
+        /// provider again. Only for providers that do not send `auth_time`.
+        #[arg(long, env = "VAULT_KEYS_ALLOW_OLD_LOGINS")]
+        allow_old_logins: bool,
     },
     /// List the people whose keys are stored.
     List,
@@ -107,11 +111,13 @@ fn run(arguments: Arguments) -> Result<(), Error> {
             issuer,
             client_id,
             behind_proxy,
+            allow_old_logins,
         } => {
             let config = Config {
                 issuer,
                 client_id,
                 behind_proxy,
+                allow_old_logins,
             };
             let app = App::new(database, key, config);
             tokio::runtime::Runtime::new()?.block_on(async {

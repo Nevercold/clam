@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use vault_crypto::{KeyServerAnswer, StorageKey, blob_hash, key_server_nonce, random};
 use vault_http::{RateLimit, client_address, read_body};
 use vault_protocol::{self as api, Call, ErrorCode};
-use vault_sso::{Claims, Expected, Verifier};
+use vault_sso::{Claims, Expected, TOLERANCE, Verifier};
 use zeroize::Zeroizing;
 
 /// Tokens are sent right after the login.
@@ -27,7 +27,7 @@ const MAX_AGE: u64 = 10 * 60;
 const TICKET_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_TICKETS: usize = 10_000;
 /// Longer than a token is accepted.
-const TOKEN_LIFETIME: Duration = Duration::from_secs(2 * MAX_AGE);
+const TOKEN_LIFETIME: u64 = 2 * MAX_AGE;
 const MAX_LOGINS: usize = 2;
 const MAX_EMAIL: usize = 254;
 const PURPOSE: &str = "vault/v1/key-server/account";
@@ -85,6 +85,9 @@ pub struct Config {
     pub client_id: String,
     /// Take the client address from the last `X-Forwarded-For` entry.
     pub behind_proxy: bool,
+    /// Accept logins without a new password, for identity providers that do not
+    /// tell when it was entered.
+    pub allow_old_logins: bool,
 }
 
 /// Who may store something.
@@ -108,8 +111,6 @@ pub struct App {
     verifier: Verifier,
     database: Mutex<Connection>,
     tickets: Mutex<HashMap<api::Hash, Ticket>>,
-    /// Hashes of the tokens that were used, because each one only works once.
-    used: Mutex<HashMap<[u8; 32], Instant>>,
     by_address: RateLimit<IpAddr>,
     by_subject: RateLimit<String>,
 }
@@ -134,7 +135,12 @@ pub fn open_database(path: &Path, key: &StorageKey) -> Result<Connection, Error>
             data BLOB NOT NULL,
             updated_at INTEGER NOT NULL
         ) STRICT;
-        CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;",
+        CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
+        -- Each token only works once, also after a restart.
+        CREATE TABLE IF NOT EXISTS used_tokens (
+            hash BLOB PRIMARY KEY,
+            used_at INTEGER NOT NULL
+        ) STRICT;",
     )?;
     let mut query = database.prepare("SELECT data FROM meta WHERE name = ?1")?;
     let check: Option<Vec<u8>> = query.query_row([CHECK], |row| row.get(0)).optional()?;
@@ -180,7 +186,6 @@ impl App {
             verifier: Verifier::default(),
             database: Mutex::new(database),
             tickets: Mutex::default(),
-            used: Mutex::default(),
             by_address: RateLimit::new(60, Duration::from_secs(60)),
             by_subject: RateLimit::new(20, Duration::from_secs(MAX_AGE)),
         })
@@ -204,6 +209,7 @@ impl App {
                 return Err(ErrorCode::Unauthorized.into());
             }
         };
+        self.check_time(&claims)?;
         self.use_token(&request.id_token)?;
         if !self.by_subject.allow(claims.subject.clone()) {
             return Err(ErrorCode::TooManyRequests.into());
@@ -221,13 +227,41 @@ impl App {
         })
     }
 
-    fn use_token(&self, token: &str) -> Result<(), Error> {
-        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        used.retain(|_, first| first.elapsed() < TOKEN_LIFETIME);
-        match used.insert(blob_hash(token.as_bytes()), Instant::now()) {
-            None => Ok(()),
-            Some(_) => Err(ErrorCode::Unauthorized.into()),
+    /// Another app could get a token without any question to the person if an
+    /// old login was enough.
+    fn check_time(&self, claims: &Claims) -> Result<(), Error> {
+        let is_recent = |time: u64| time.saturating_add(MAX_AGE + TOLERANCE) >= now();
+        if claims.expires_at.saturating_add(TOLERANCE) < now() {
+            tracing::warn!("rejected a login: the token has expired");
+            return Err(ErrorCode::Unauthorized.into());
         }
+        if !self.config.allow_old_logins && !claims.logged_in_at.is_some_and(is_recent) {
+            let time = claims.logged_in_at.map(|time| time.to_string());
+            tracing::warn!(
+                "rejected a login: the password was not entered just now (auth_time: {})",
+                time.as_deref().unwrap_or("missing")
+            );
+            return Err(ErrorCode::Unauthorized.into());
+        }
+        Ok(())
+    }
+
+    fn use_token(&self, token: &str) -> Result<(), Error> {
+        // The same token could have several valid signatures.
+        let (signed, _) = token.rsplit_once('.').ok_or(ErrorCode::Unauthorized)?;
+        let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
+        database.execute(
+            "DELETE FROM used_tokens WHERE used_at < ?1",
+            [now().saturating_sub(TOKEN_LIFETIME) as i64],
+        )?;
+        let added = database.execute(
+            "INSERT OR IGNORE INTO used_tokens (hash, used_at) VALUES (?1, ?2)",
+            params![blob_hash(signed.as_bytes()), now() as i64],
+        )?;
+        if added == 0 {
+            return Err(ErrorCode::Unauthorized.into());
+        }
+        Ok(())
     }
 
     fn find(&self, subject: &str) -> Result<Option<api::ManagedAccount>, Error> {
@@ -264,37 +298,39 @@ impl App {
     }
 
     fn delete(&self, request: api::DeleteKeys) -> Result<api::Empty, Error> {
-        let ticket = {
-            let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
-            tickets
-                .remove(&request.ticket)
-                .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
-                .ok_or(ErrorCode::Unauthorized)?
-        };
+        // Locked until the end, so that nothing is stored with it meanwhile.
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticket = tickets
+            .get(&request.ticket)
+            .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
+            .ok_or(ErrorCode::Unauthorized)?;
         let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
         if remove(&database, &ticket.subject)? {
             tracing::info!("deleted the keys of {}", ticket.subject);
         }
+        tickets.remove(&request.ticket);
         Ok(api::Empty {})
     }
 
     fn store(&self, request: api::StoreKeys) -> Result<api::Empty, Error> {
-        let (subject, verified_email) = {
-            let tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
-            tickets
-                .get(&request.ticket)
-                .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
-                .map(|ticket| (ticket.subject.clone(), ticket.email.clone()))
-                .ok_or(ErrorCode::Unauthorized)?
-        };
-        // It is only shown to the operator, who must be able to rely on the list.
-        let email = verified_email.as_ref().unwrap_or(&request.account.email);
-        if !(1..=MAX_LOGINS).contains(&request.account.logins.len()) || !is_valid_email(email) {
+        let tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticket = tickets
+            .get(&request.ticket)
+            .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
+            .ok_or(ErrorCode::Unauthorized)?;
+        let subject = &ticket.subject;
+        let chosen = &request.account.email;
+        if !(1..=MAX_LOGINS).contains(&request.account.logins.len()) || !is_valid_email(chosen) {
             return Err(ErrorCode::Invalid.into());
         }
+        // It is only shown to the operator, who must be able to rely on the list.
+        let email = match &ticket.email {
+            Some(email) => email.clone(),
+            None => format!("{chosen} (not verified)"),
+        };
         let account = serde_json::to_vec(&request.account);
         let account = Zeroizing::new(account.map_err(|e| Error::Internal(e.to_string()))?);
-        let sealed = self.key.seal(PURPOSE, &subject, &account)?;
+        let sealed = self.key.seal(PURPOSE, subject, &account)?;
         let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
         database.execute(
             "INSERT OR REPLACE INTO accounts (subject, email, data, updated_at)

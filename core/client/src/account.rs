@@ -1036,6 +1036,7 @@ impl Client {
                 return Err(Error::Network(e));
             }
         }
+        self.check_key_ticket()?;
         match self.call(&api::DeleteAccount {}) {
             Err(Error::Refused(ErrorCode::Forbidden)) => return Err(Error::OwnsOrganization),
             result => result?,

@@ -2202,6 +2202,7 @@ fn key_server(provider: &IdentityProvider, runtime: &Runtime, directory: &TempDi
         issuer: provider.issuer.clone(),
         client_id: "vault".into(),
         behind_proxy: false,
+        allow_old_logins: false,
     };
     let app = vault_key_server::App::new(database, key, config);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
@@ -2283,15 +2284,24 @@ fn a_login_is_enough_with_a_key_server() {
     assert_eq!(answer.unwrap().0, 401);
     // Others work once.
     let nonce = vault_crypto::key_server_nonce(&[]);
-    let login = vault_sso::Provider::discover(&provider.issuer).unwrap();
-    let login = login
-        .log_in("vault", "digital.wltr.vault:/login", &nonce)
-        .unwrap();
-    let token = login.finish(&provider.browse(login.url())).unwrap();
-    let body = serde_json::json!({"id_token": token, "public_key": ""}).to_string();
-    let send = || http.send("/api/v1/keys/open", None, Some(body.as_bytes()));
-    assert_eq!(send().unwrap().0, 400);
-    assert_eq!(send().unwrap().0, 401);
+    let send = |again: bool| {
+        let login = vault_sso::Provider::discover(&provider.issuer).unwrap();
+        let start = if again {
+            vault_sso::Provider::log_in_again
+        } else {
+            vault_sso::Provider::log_in
+        };
+        let login = start(login, "vault", "digital.wltr.vault:/login", &nonce).unwrap();
+        let token = login.finish(&provider.browse(login.url())).unwrap();
+        let body = serde_json::json!({"id_token": token, "public_key": ""}).to_string();
+        [(); 2].map(|()| {
+            let answer = http.send("/api/v1/keys/open", None, Some(body.as_bytes()));
+            answer.unwrap().0
+        })
+    };
+    assert_eq!(send(true), [400, 401]);
+    // An old login at the provider is not enough.
+    assert_eq!(send(false), [401, 401]);
     // Nobody can read the keys in the database.
     let stored = std::fs::read(keys.path().join("keys.db")).unwrap();
     let log = std::fs::read(keys.path().join("keys.db-wal")).unwrap_or_default();
@@ -2386,6 +2396,56 @@ fn new_devices_of_managed_accounts_notice_an_old_state() {
         .execute("UPDATE users SET status = 'active'", [])
         .unwrap();
     assert!(matches!(set_up(&directories[3]), Err(Error::KeysReplaced)));
+}
+
+#[test]
+fn managed_accounts_are_not_created_twice() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (runtime, keys) = (Runtime::new().unwrap(), TempDir::new().unwrap());
+    let key_server = HostileServer::start(&key_server(&provider, &runtime, &keys));
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    let settings = OrgSso {
+        key_server: Some(key_server.url.clone()),
+        ..sso(&provider)
+    };
+    owner.set_sso(&id, Some(settings)).unwrap();
+    let link = owner.invite(&id, "Bob").unwrap();
+    provider.set_user("bob", "bob@example.org");
+    let set_up = |directory: &TempDir| {
+        let mut setup = ManagedSetup::start(&link).unwrap();
+        setup.finish(&provider.browse(setup.url())).unwrap();
+        setup.open(directory.path(), "bob@example.org", PASSWORD, None)
+    };
+
+    // The key server does not learn that the account exists.
+    key_server.handle(|name, request, forward| {
+        if name == "keys/store" && !request["account"]["logins"][0]["state"].is_null() {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    let directory = TempDir::new().unwrap();
+    assert!(matches!(set_up(&directory), Err(Error::Response)));
+    assert!(!Client::exists(directory.path()).unwrap());
+    assert_eq!(server.count("SELECT count(*) FROM users"), 2);
+    assert!(matches!(set_up(&directory), Err(Error::Response)));
+
+    key_server.behave();
+    let mut client = set_up(&directory).unwrap();
+    assert!(client.is_managed());
+    sync(&mut client);
+    drop(client);
+    assert_eq!(server.count("SELECT count(*) FROM users"), 2);
+
+    // From now on, a server cannot act as if there was no account.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let rename = "UPDATE users SET email = 'x' WHERE email = 'bob@example.org'";
+    database.execute(rename, []).unwrap();
+    let other = TempDir::new().unwrap();
+    assert!(matches!(set_up(&other), Err(Error::KeysReplaced)));
+    assert_eq!(server.count("SELECT count(*) FROM users"), 2);
 }
 
 #[test]

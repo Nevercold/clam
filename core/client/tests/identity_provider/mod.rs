@@ -145,11 +145,14 @@ impl State {
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let (subject, email) = self.user.lock().unwrap().clone();
-        let payload = json!({
+        let mut payload = json!({
             "iss": self.issuer, "sub": subject, "aud": login["client_id"],
             "iat": now.as_secs(), "exp": now.as_secs() + 300,
             "nonce": login["nonce"], "email": email,
         });
+        if login.contains_key("max_age") {
+            payload["auth_time"] = now.as_secs().into();
+        }
         let header = encode(json!({"alg": "ES256"}).to_string());
         let message = format!("{header}.{}", encode(payload.to_string()));
         let signature = self.key.sign(&SystemRandom::new(), message.as_bytes());

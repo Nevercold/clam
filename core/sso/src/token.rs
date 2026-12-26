@@ -8,7 +8,7 @@ use crate::{Error, decode};
 
 const MAX_TOKEN: usize = 32 << 10;
 /// Clocks may differ by this many seconds.
-const TOLERANCE: u64 = 120;
+pub const TOLERANCE: u64 = 120;
 
 /// Public keys of an identity provider.
 #[derive(Debug, Clone)]
@@ -100,6 +100,11 @@ pub struct Claims {
     /// Both are chosen by the provider and may change.
     pub email: Option<String>,
     pub user_name: Option<String>,
+    /// In seconds since 1970.
+    pub expires_at: u64,
+    /// When the person has entered their password, and not only used a login
+    /// from before. Providers have to tell this when they are asked for it.
+    pub logged_in_at: Option<u64>,
 }
 
 impl Claims {
@@ -132,6 +137,8 @@ struct Payload {
     aud: Audience,
     azp: Option<String>,
     iat: u64,
+    exp: u64,
+    auth_time: Option<u64>,
     nonce: Option<String>,
     email: Option<String>,
     /// Some providers send it as text.
@@ -209,6 +216,8 @@ pub fn verify(token: &str, keys: &Keys, expected: &Expected) -> Result<Claims, E
         subject: payload.sub,
         email: clean(payload.email.filter(|_| !is_unverified)),
         user_name: clean(payload.preferred_username),
+        expires_at: payload.exp,
+        logged_in_at: payload.auth_time,
     })
 }
 
@@ -235,7 +244,7 @@ mod tests {
     fn payload() -> Value {
         json!({
             "iss": "https://id.example.org", "sub": "248289761001", "aud": "vault",
-            "iat": NOW - 5, "exp": NOW + 300, "nonce": "n",
+            "iat": NOW - 5, "exp": NOW + 300, "auth_time": NOW - 9, "nonce": "n",
             "email": "Ada@Example.org", "preferred_username": "ada",
         })
     }
@@ -301,6 +310,8 @@ mod tests {
         assert_eq!(claims.subject, "248289761001");
         assert_eq!(claims.name(), "ada@example.org");
         assert_eq!(claims.user_name.as_deref(), Some("ada"));
+        assert_eq!(claims.expires_at, NOW + 300);
+        assert_eq!(claims.logged_in_at, Some(NOW - 9));
     }
 
     #[test]

@@ -14,7 +14,7 @@ The app can also create a token for SCIM there. With it, your provider can end t
 
 Usually people set up new devices with their Secret Key, or with another device. With a key server, the login at your provider is enough, also after someone has lost everything. In return, you can open these accounts. Everyone who controls the key server or the identity provider can do the same, so protect both accordingly.
 
-Another app on the device of a user could start the same login and receive the answer, because any app can use the redirect address. It would then get the keys of the account. Let your provider ask for consent or a second factor at every login to this client, so that people notice a login they did not start. With managed devices, only allow apps you trust.
+Another app on the device of a user could start the same login and receive the answer, because any app can use the redirect address. It would then get the keys of the account. The key server therefore only accepts logins where people have just entered their password, so that they notice one they did not start. The provider has to support `prompt=login` and `max_age` for this, and to send `auth_time` in its tokens. If it does not, `--allow-old-logins` turns this off. Then let your provider ask for consent or a second factor at every login to this client. With managed devices, only allow apps you trust.
 
 Run it on another host than the server, behind a reverse proxy with TLS. It is part of the Docker image of the server, as `vault-key-server`.
 
@@ -31,7 +31,7 @@ Back up the key and the database, but not in the same place. Without them, peopl
 
 An owner then enters the address in the app, below the identity provider. New people choose "Set Up with Your Organization" in the app and enter an invitation link. The same link works for their other devices. With `VAULT_REGISTRATION=organizations` on the server, they need no code to create the account.
 
-Accounts that exist already are not affected. When someone leaves, end their account at the provider and delete their keys with `vault-key-server list` and `vault-key-server remove`. If they had logged in within the last 15 minutes, check the list again afterwards.
+Accounts that exist already are not affected. When someone leaves, end their account at the provider and delete their keys with `vault-key-server list` and `vault-key-server remove`. If they had logged in within the last 15 minutes, check the list again afterwards. Addresses that the provider has not confirmed are marked as `not verified`, because people could have chosen any.
 
 ## Adding members automatically
 

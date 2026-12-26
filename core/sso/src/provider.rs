@@ -104,6 +104,28 @@ impl Provider {
 
     /// Starts a login. The app opens the address in a browser.
     pub fn log_in(self, client_id: &str, redirect_uri: &str, nonce: &str) -> Result<Login, Error> {
+        self.start(client_id, redirect_uri, nonce, &[])
+    }
+
+    /// Like [`Self::log_in`], but the person has to enter their password again.
+    /// The token then says when that was.
+    pub fn log_in_again(
+        self,
+        client_id: &str,
+        redirect_uri: &str,
+        nonce: &str,
+    ) -> Result<Login, Error> {
+        let parameters = [("prompt", "login"), ("max_age", "600")];
+        self.start(client_id, redirect_uri, nonce, &parameters)
+    }
+
+    fn start(
+        self,
+        client_id: &str,
+        redirect_uri: &str,
+        nonce: &str,
+        parameters: &[(&str, &str)],
+    ) -> Result<Login, Error> {
         let random = || -> Result<String, Error> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|e| Error::Network(e.to_string()))?;
@@ -122,6 +144,7 @@ impl Provider {
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ]);
+        url.query_pairs_mut().extend_pairs(parameters);
         Ok(Login {
             provider: self,
             client_id: client_id.to_owned(),

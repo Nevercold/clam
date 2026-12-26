@@ -11,7 +11,7 @@ mod token;
 
 pub use cache::Verifier;
 pub use provider::{Login, Provider};
-pub use token::{Claims, Expected, Keys, verify};
+pub use token::{Claims, Expected, Keys, TOLERANCE, verify};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
