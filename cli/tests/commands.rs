@@ -91,18 +91,20 @@ impl Vault<'_> {
         (output.status.success(), text)
     }
 
+    #[track_caller]
     fn run(&self, arguments: &[&str], input: &[&str]) -> String {
         let input = [&[PASSWORD], input].concat();
         let (success, output) = self.try_run(arguments, &input);
-        assert!(success, "{arguments:?}: {output}");
+        assert!(success, "{output}");
         output
     }
 
     /// Runs a command that has to fail, and returns the reason.
+    #[track_caller]
     fn fail(&self, arguments: &[&str], input: &[&str]) -> String {
         let input = [&[PASSWORD], input].concat();
         let (success, output) = self.try_run(arguments, &input);
-        assert!(!success, "{arguments:?}: {output}");
+        assert!(!success, "{output}");
         output
     }
 }
