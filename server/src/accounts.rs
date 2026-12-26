@@ -4,7 +4,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::{Server as Opaque, Slot, session_token};
-use vault_crypto::{DeviceLogin, KeyBundle, Level};
+use vault_crypto::{DeviceLogin, DeviceSession, KeyBundle, Level};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::Value;
@@ -47,21 +47,36 @@ impl Session {
     /// Also finds sessions of devices that are not in the account state yet.
     pub fn find_any(tx: &Transaction, token: &[u8; 32]) -> Result<Session, Error> {
         let token_hash = sha256(token);
-        tx.query_row(
-            "SELECT user_id, fresh_until > ?2, listed FROM sessions JOIN users ON id = user_id
-             WHERE token_hash = ?1 AND expires_at > ?2 AND status != 'blocked'",
-            params![token_hash, now()],
-            |row| {
-                Ok(Session {
-                    user_id: row.get(0)?,
-                    token_hash,
-                    fresh: row.get(1)?,
-                    listed: row.get(2)?,
-                })
-            },
-        )
-        .optional()?
-        .ok_or(ErrorCode::Unauthorized.into())
+        let session = tx
+            .query_row(
+                "SELECT user_id, fresh_until > ?2, listed FROM sessions JOIN users ON id = user_id
+                 WHERE token_hash = ?1 AND expires_at > ?2 AND status != 'blocked'",
+                params![token_hash, now()],
+                |row| {
+                    Ok(Session {
+                        user_id: row.get(0)?,
+                        token_hash,
+                        fresh: row.get(1)?,
+                        listed: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(ErrorCode::Unauthorized)?;
+        // Checked every time, so that no session can outlive its device, no
+        // matter how that has disappeared from the list.
+        if session.listed {
+            let state = current_state(tx, &session.user_id)?;
+            let is_there = session.is_in(tx, &state)?;
+            ensure(is_there, ErrorCode::Unauthorized)?;
+        }
+        Ok(session)
+    }
+
+    /// Whether the user can see the device of this session in their list.
+    fn is_in(&self, tx: &Transaction, state: &AccountState) -> Result<bool, Error> {
+        let own = self.device_id(tx)?;
+        Ok(state.devices.iter().any(|device| device.id == own))
     }
 
     fn create(
@@ -223,11 +238,11 @@ fn append_states(
     }
     let state = chain.current().clone();
 
-    let own = session.device_id(tx)?;
-    let is_listed = |state: &AccountState| state.devices.iter().any(|d| d.id == own);
+    // Nobody can leave the list and go on, or change it without being in it.
+    ensure(session.is_in(tx, &state)?, ErrorCode::Forbidden)?;
     if !session.listed {
         // It can only add itself, and not pretend to be one that is there.
-        ensure(is_listed(&state) && !is_listed(&old), ErrorCode::Forbidden)?;
+        ensure(!session.is_in(tx, &old)?, ErrorCode::Forbidden)?;
         session.extend(tx)?;
     }
     let mut removed = old.devices;
@@ -237,8 +252,8 @@ fn append_states(
     }
     for device in removed {
         tx.execute(
-            "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2 AND token_hash != ?3",
-            params![session.user_id, device.id, session.token_hash],
+            "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2",
+            params![session.user_id, device.id],
         )?;
         push::forget(tx, &session.user_id, &device.id)?;
     }
@@ -452,7 +467,7 @@ impl App {
         let login = DeviceLogin {
             user_id,
             device_id: request.device_id.0,
-            session: sha256(token),
+            session: DeviceSession::Token(sha256(token)),
         };
         Session::create(tx, &token, &login, request.device_proof)?;
         Ok(api::Empty {})
@@ -516,7 +531,10 @@ impl App {
         let login = DeviceLogin {
             user_id,
             device_id,
-            session: nonce,
+            session: DeviceSession::Challenge {
+                server_id: self.server_id,
+                nonce,
+            },
         };
         let device = state.devices.iter().find(|d| d.id == device_id);
         let proof = request.device_proof;
@@ -553,7 +571,10 @@ fn starts_with(states: &[api::Bytes], prefix: &[api::Bytes]) -> Result<bool, Err
 }
 
 pub(crate) fn logout(tx: &Transaction, session: &Session) -> Result<api::Empty, Error> {
-    push::forget(tx, &session.user_id, &session.device_id(tx)?)?;
+    // Without a proof, the id can be the one of another device.
+    if session.listed {
+        push::forget(tx, &session.user_id, &session.device_id(tx)?)?;
+    }
     tx.execute(
         "DELETE FROM sessions WHERE token_hash = ?1",
         [session.token_hash],
@@ -769,6 +790,7 @@ pub(crate) fn replace_identity(
             && records_match(&state, &new.opaque_record.0, &new.recovery_record.0),
         ErrorCode::Invalid,
     )?;
+    ensure(session.is_in(tx, &state)?, ErrorCode::Forbidden)?;
     store_credentials(tx, &user_id, &new_fingerprint, &new)?;
     forget_old_keys(tx, session)?;
     vaults::replace_owned(tx, limit, &user_id, request.vaults)?;

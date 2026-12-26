@@ -300,6 +300,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE orgs ADD COLUMN created_by BLOB REFERENCES users (id) ON DELETE SET NULL;
     CREATE INDEX orgs_by_creator ON orgs (created_by);
 ",
+    // The ones from before devices had to prove who they are count as proven.
+    "
+    DELETE FROM sessions;
+",
 ];
 
 pub struct Database(pub(crate) Connection);

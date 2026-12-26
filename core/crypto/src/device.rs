@@ -60,20 +60,39 @@ impl fmt::Debug for DeviceKey {
 pub struct DeviceLogin {
     pub user_id: Id,
     pub device_id: Id,
-    /// Belongs to one login only: the hash of its token, or the nonce of a
-    /// restored server.
-    pub session: Hash,
+    pub session: DeviceSession,
+}
+
+/// Belongs to one login only. The server chooses the nonce, so a proof for one
+/// kind must not work for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceSession {
+    /// The hash of the token.
+    Token(Hash),
+    /// From a restored server.
+    Challenge { server_id: Id, nonce: Hash },
 }
 
 impl DeviceLogin {
     fn encode(&self) -> Vec<u8> {
-        Value::Array(vec![
-            Value::Text("vault/v1/device-login".into()),
-            Value::Bytes(self.user_id.to_vec()),
-            Value::Bytes(self.device_id.to_vec()),
-            Value::Bytes(self.session.to_vec()),
-        ])
-        .encode()
+        let bytes = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
+        let (user_id, device_id) = (bytes(&self.user_id), bytes(&self.device_id));
+        let fields = match &self.session {
+            DeviceSession::Token(hash) => vec![
+                Value::Text("vault/v1/device-login".into()),
+                user_id,
+                device_id,
+                bytes(hash),
+            ],
+            DeviceSession::Challenge { server_id, nonce } => vec![
+                Value::Text("vault/v1/device-reconcile".into()),
+                bytes(server_id),
+                user_id,
+                device_id,
+                bytes(nonce),
+            ],
+        };
+        Value::Array(fields).encode()
     }
 
     /// `public_key` is from the account state.
@@ -99,7 +118,7 @@ mod tests {
         let login = DeviceLogin {
             user_id: [1; 16],
             device_id: [2; 16],
-            session: [3; 32],
+            session: DeviceSession::Token([3; 32]),
         };
         let proof = key.prove(&login);
         let stored = DeviceKey::from_bytes(&key.to_bytes()).unwrap();
@@ -119,7 +138,14 @@ mod tests {
                 ..login
             },
             DeviceLogin {
-                session: [9; 32],
+                session: DeviceSession::Token([9; 32]),
+                ..login
+            },
+            DeviceLogin {
+                session: DeviceSession::Challenge {
+                    server_id: [1; 16],
+                    nonce: [3; 32],
+                },
                 ..login
             },
         ] {

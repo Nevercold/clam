@@ -22,11 +22,11 @@ use vault_client::{
     RegistrationMode, Role, SecretKey, Transport,
 };
 use vault_crypto::opaque::{Credential, Login};
-use vault_crypto::{Identity, KeyBundle, Level, PasswordInput, Share, VaultKey};
+use vault_crypto::{Identity, KeyBundle, Level, PasswordInput, Share, VaultKey, WrapKind};
 use vault_model::ItemList;
 use vault_protocol as api;
 use vault_server::{App, Config, Database, backup};
-use vault_state::{Kind, Manifest, Member, MemberList, Signed, account_deletion};
+use vault_state::{AccountState, Kind, Manifest, Member, MemberList, Signed, account_deletion};
 
 const PASSWORD: &str = "correct horse battery staple";
 const NEW_PASSWORD: &str = "seven purple lamps in winter";
@@ -3352,6 +3352,97 @@ fn devices_cannot_stay_hidden() {
     assert_eq!(server.count(lasting), 1);
     let _second = sign_in(&server, "ada@example.org", &kit.secret_key);
     assert_eq!(server.count(lasting), 2);
+
+    // Ending such a session does not end the notifications of the real device.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let handle = "INSERT INTO push_handles SELECT id, ?1, 'handle' FROM users";
+    database.execute(handle, [own]).unwrap();
+    assert!(!is_refused(&unproven[1], "/api/v1/logout", b"{}"));
+    assert_eq!(server.count("SELECT count(*) FROM push_handles"), 1);
+}
+
+/// Someone who has the credentials and the keys, but does not want to appear in
+/// the list of devices.
+#[test]
+fn devices_cannot_hide_after_the_login() {
+    let server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (_ada, kit) = register(&server, "ada@example.org");
+    let http = Http::new(&server.url).unwrap();
+    let send = |token: &api::Hash, path: &str, body: &[u8]| {
+        let answer = http.send(path, Some(&token.to_string()), Some(body));
+        answer.unwrap()
+    };
+
+    let input = PasswordInput::new(&kit.secret_key, PASSWORD).unwrap();
+    let (login, request) = Login::start(Credential::Password(input)).unwrap();
+    let started = hostile
+        .call(&api::LoginStart {
+            email: "ada@example.org".into(),
+            slot: api::Slot::Password,
+            request: request.into(),
+        })
+        .unwrap();
+    let result = login.finish(&started.response.0, Level::CURRENT).unwrap();
+    hostile
+        .call(&api::LoginFinish {
+            login_id: started.login_id,
+            finalization: result.finalization.into(),
+            device_id: [7; 16].into(),
+            device_proof: None,
+        })
+        .unwrap();
+    let token = vault_crypto::opaque::session_token(&result.session_key).unwrap();
+    let token = api::Hash::from(token);
+
+    let account: api::Account =
+        serde_json::from_slice(&send(&token, "/api/v1/account/get", b"{}").1).unwrap();
+    let user_id = account.user_id.0;
+    let wrap = &account.credentials.password_wrap.0;
+    let account_key =
+        vault_crypto::AccountKey::unwrap(wrap, &result.kek, &user_id, WrapKind::Opaque).unwrap();
+    let identity =
+        Identity::open(&account.credentials.identity.0, &account_key, &user_id, 1).unwrap();
+    let first = Signed::decode(&account.states[0].0).unwrap();
+    let first = AccountState::decode(first.verify(Kind::AccountState).unwrap().0).unwrap();
+    let hidden = vault_state::Device {
+        id: [7; 16],
+        public_key: vault_crypto::DeviceKey::generate().unwrap().public_key(),
+    };
+    let mut with_device = first.clone();
+    with_device.number = 2;
+    with_device.previous = Some(first.hash());
+    with_device.devices.push(hidden);
+    with_device.devices.sort_by_key(|device| device.id);
+    let mut without = first.clone();
+    without.number = 3;
+    without.previous = Some(with_device.hash());
+
+    let append = |states: &[&AccountState]| {
+        let states = states.iter().map(|state| {
+            let signed = identity.sign(Kind::AccountState, state.encode());
+            signed.encode().into()
+        });
+        let request = api::AppendStates {
+            states: states.collect(),
+        };
+        let body = serde_json::to_vec(&request).unwrap();
+        send(&token, "/api/v1/account/states", &body).0
+    };
+    // Neither at once nor one after the other.
+    assert_eq!(append(&[&with_device, &without]), 403);
+    assert_eq!(append(&[&with_device]), 200);
+    assert_eq!(send(&token, "/api/v1/emergency/list", b"{}").0, 200);
+    assert_eq!(append(&[&without]), 403);
+    assert_eq!(server.count("SELECT max(number) FROM account_states"), 2);
+
+    // Whatever changes the list, a session does not outlive its device.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let remove = "DELETE FROM account_states WHERE number = 2";
+    assert_eq!(database.execute(remove, []).unwrap(), 1);
+    for path in ["/api/v1/emergency/list", "/api/v1/account/get"] {
+        assert_eq!(send(&token, path, b"{}").0, 401, "{path}");
+    }
 }
 
 #[test]

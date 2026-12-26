@@ -53,7 +53,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - The server checks that the account states form a valid chain and that the newest one contains the hashes of the stored OPAQUE records.
 - A new state MUST have a higher number than the newest stored one. Otherwise the call fails with `conflict`.
 - An account state has at most 200 devices.
-- Removing a device from the account state ends its sessions and needs a fresh login.
+- Removing a device from the account state ends its sessions and needs a fresh login. The server checks with every call that the device of the session is in the newest state. A device cannot remove itself: calls that change the list fail with `forbidden` if the new one does not contain the device of the session.
 - Sessions of blocked accounts are not accepted.
 - `account/credentials/finish` needs a fresh login. It contains all vault pushes that belong to the rotation, so either everything changes or nothing. If the password wrap differs from the stored one, all other sessions end and all wraps under the old `account_key` are deleted.
 - With the registration mode `organizations`, `register/finish` accepts the id of an open invitation instead of a code, if the organization has an identity provider.
@@ -70,7 +70,13 @@ Sessions last 30 days. In `login/finish` and `reconcile/finish`, a device proves
 ["vault/v1/device-login", user_id, device_id, session]
 ```
 
-`session` is the SHA-256 of the token, or the nonce of the challenge after a restore. A session without a valid proof ends after 10 minutes. It can only be used for `account/get`, `account/states`, `account/credentials/finish`, `vault/list`, `vault/pull` and `logout`. `vault/pull` then leaves out `item_list` and `grants`, so a new device can compare histories before it adds itself, but not read anything. The two calls that store states fail with `forbidden` unless they add the device to the account state. After that, it is like any other session. Someone who has the credentials can therefore not use the account without appearing in the list of devices.
+`session` is the SHA-256 of the token. In `reconcile/finish`, the signature is over another array, because the server chooses the nonce:
+
+```
+["vault/v1/device-reconcile", server_id, user_id, device_id, nonce]
+```
+
+A device MUST check that `user_id` is the one of its own account before it signs. A session without a valid proof ends after 10 minutes. It can only be used for `account/get`, `account/states`, `account/credentials/finish`, `vault/list`, `vault/pull` and `logout`. `vault/pull` then leaves out `item_list` and `grants`, so a new device can compare histories before it adds itself, but not read anything. The two calls that store states fail with `forbidden` unless they add the device to the account state. After that, it is like any other session. Someone who has the credentials can therefore not use the account without appearing in the list of devices.
 
 The server stores the SHA-256 of the token.
 

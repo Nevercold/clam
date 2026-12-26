@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use vault_crypto::opaque::{Credential, Login, Registration, session_token};
 use vault_crypto::{
-    AccountKey, DeviceKey, DeviceLogin, Identity, Kek, KeyBundle, Level, PasswordInput, QuickKey,
-    RecoveryKey, SecretKey, WrapKind, blob_hash,
+    AccountKey, DeviceKey, DeviceLogin, DeviceSession, Identity, Kek, KeyBundle, Level,
+    PasswordInput, QuickKey, RecoveryKey, SecretKey, WrapKind, blob_hash,
 };
 use vault_model::ClockSource;
 use vault_protocol as api;
@@ -77,7 +77,9 @@ fn log_in(
     transport: &dyn Transport,
     email: &str,
     credential: Credential,
-    (device_id, device_key): (Id, Option<&DeviceKey>),
+    device_id: Id,
+    // Of the account that is on this device already.
+    known: Option<(Id, &DeviceKey)>,
     min_level: Level,
 ) -> Result<LoggedIn, Error> {
     let slot = match credential {
@@ -100,10 +102,15 @@ fn log_in(
     }
     let result = login.finish(&started.response.0, level)?;
     let token = session_token(&result.session_key)?;
+    let user_id = started.user_id.0;
+    // Before the device signs anything for it.
+    if known.is_some_and(|(id, _)| id != user_id) {
+        return Err(Error::Response);
+    }
     let device_login = DeviceLogin {
-        user_id: started.user_id.0,
+        user_id,
         device_id,
-        session: blob_hash(&token),
+        session: DeviceSession::Token(blob_hash(&token)),
     };
     call(
         transport,
@@ -112,11 +119,11 @@ fn log_in(
             login_id: started.login_id,
             finalization: result.finalization.into(),
             device_id: device_id.into(),
-            device_proof: device_key.map(|key| key.prove(&device_login).into()),
+            device_proof: known.map(|(_, key)| key.prove(&device_login).into()),
         },
     )?;
     Ok(LoggedIn {
-        user_id: started.user_id.0,
+        user_id,
         token: token.into(),
         kek: result.kek,
     })
@@ -439,13 +446,7 @@ impl Client {
         let store = empty_store(directory)?;
         let device_id: Id = vault_crypto::random()?;
         let kind = credential.wrap_kind();
-        let login = log_in(
-            &*transport,
-            email,
-            credential,
-            (device_id, None),
-            Level::One,
-        )?;
+        let login = log_in(&*transport, email, credential, device_id, None, Level::One)?;
         let account = call(&*transport, Some(&login.token), &api::GetAccount {})?;
         if account.user_id.0 != login.user_id {
             return Err(Error::Response);
@@ -589,12 +590,10 @@ impl Client {
             &*self.transport,
             &self.profile.email,
             Credential::Password(input),
-            (self.profile.device_id.0, Some(&self.device_key()?)),
+            self.profile.device_id.0,
+            Some((self.user_id(), &self.device_key()?)),
             self.known_level()?,
         )?;
-        if login.user_id != self.user_id() {
-            return Err(Error::Response);
-        }
         self.state.token = Some(login.token);
         Ok(login.kek)
     }
@@ -811,7 +810,10 @@ impl Client {
         let device_login = DeviceLogin {
             user_id: user_id.0,
             device_id: self.profile.device_id.0,
-            session: started.nonce.0,
+            session: DeviceSession::Challenge {
+                server_id: started.server_id.0,
+                nonce: started.nonce.0,
+            },
         };
         let challenge = self
             .identity
