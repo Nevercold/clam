@@ -10,7 +10,7 @@ use vault_state::{
 };
 
 use crate::accounts::{Session, decode_all, deletions, read_user};
-use crate::app::{ensure, now};
+use crate::app::{RETENTION, ensure, now};
 use crate::storage::{self, Payer};
 use crate::{Error, backup, db, emergency, organizations};
 
@@ -610,6 +610,13 @@ pub(crate) fn upload(
     let vault_id = request.vault_id.0;
     let may_write = role(tx, &vault_id, user_id)? >= Role::Write;
     ensure(may_write || db::is_catching_up(tx)?, ErrorCode::Forbidden)?;
+    // Whoever only repairs something refers to it right away. The rest must
+    // not take up the storage of the owner for long.
+    let released_at = if may_write {
+        now()
+    } else {
+        now() - RETENTION + 24 * 60 * 60
+    };
     storage::limited(tx, limit, &storage::payer(tx, &vault_id)?, || {
         for blob in &request.blobs {
             ensure(blob.0.len() <= api::MAX_BLOB, ErrorCode::Invalid)?;
@@ -618,7 +625,7 @@ pub(crate) fn upload(
                 "INSERT INTO blobs (vault_id, hash, data, released_at) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT DO UPDATE SET released_at = excluded.released_at
                  WHERE released_at IS NOT NULL AND ?5",
-                params![vault_id, blob_hash(&blob.0), blob.0, now(), may_write],
+                params![vault_id, blob_hash(&blob.0), blob.0, released_at, may_write],
             )?;
         }
         Ok(api::Empty {})

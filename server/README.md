@@ -81,7 +81,7 @@ After that, nobody can sign in until one of their devices has connected and show
 
 The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them.
 
-People who were removed from an organization after the backup are members again until a device of another member has connected. Organizations and their vaults therefore cannot be deleted for 7 days after a restore.
+People who were removed from an organization after the backup are members again until a device of another member has connected. A former admin could use that to publish changes first, and the server cannot tell who is right. If you run organizations, only let their owners reach the server at first, for example with a rule in the proxy, and open it for everyone when their devices have synced. Organizations and their vaults therefore cannot be deleted for 7 days after a restore.
 
 ### To a bucket
 

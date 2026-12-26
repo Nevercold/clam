@@ -133,7 +133,8 @@ pub struct OrganizationMember {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct JoinRequest {
     pub invitation_id: String,
-    pub email: String,
+    /// Nothing if it looks like the address of a contact who is someone else.
+    pub email: Option<String>,
     /// Of the key that the member gets with this request.
     pub fingerprint: String,
     /// Verified name from the identity provider.

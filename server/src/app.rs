@@ -29,6 +29,8 @@ pub struct Config {
     pub push_relay: Option<String>,
 }
 
+/// How long blobs stay that nothing refers to, in seconds.
+pub(crate) const RETENTION: i64 = 30 * 24 * 60 * 60;
 /// For requests that are not complete yet, without and with a session.
 const PUBLIC_MEMORY: usize = 512 << 20;
 const MEMORY: usize = 1 << 30;
@@ -121,7 +123,6 @@ impl App {
 
     /// Removes data that is no longer needed.
     pub fn clean_up(&self) -> Result<(), Error> {
-        const RETENTION: i64 = 30 * 24 * 60 * 60;
         let now = now();
         self.transaction(|tx| {
             tx.execute("DELETE FROM sessions WHERE expires_at < ?1", [now])?;

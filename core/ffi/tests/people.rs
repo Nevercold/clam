@@ -281,7 +281,7 @@ fn admit(owner: &Session, guest: &Session, role: OrganizationRole) {
     assert_eq!(guest.snapshot().pending_organizations[0].id, id);
     sync(owner);
     let request = organization(owner).requests.remove(0);
-    assert_eq!(request.email, guest.email());
+    assert_eq!(request.email, Some(guest.email()));
     assert_eq!(request.fingerprint, guest.snapshot().fingerprint);
     owner.accept_request(&id, &request.invitation_id).unwrap();
     sync(guest);

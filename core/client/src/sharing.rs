@@ -55,7 +55,8 @@ pub(crate) fn looks_like(a: &str, b: &str) -> bool {
         let visible = text.nfkd().filter(|c| !is_invisible(*c));
         let text: String = visible.flat_map(char::to_lowercase).collect();
         let text = text.replace('0', "o").replace('1', "l");
-        text.replace("rn", "m").replace("vv", "w").chars().collect()
+        let text = text.replace("rn", "m").replace("vv", "w");
+        text.replace("cl", "d").chars().collect()
     };
     let (a, b) = (simplify(a), simplify(b));
     let similar = |(a, b): (&char, &char)| a == b || a.is_ascii() != b.is_ascii();
@@ -443,6 +444,7 @@ mod tests {
             assert!(looks_like(contact, other), "{other}");
             assert!(looks_like(other, contact), "{other}");
         }
+        assert!(looks_like("david@example.org", "clavicl@example.org"));
         for other in [
             "marina2@example.org",
             "marina@example.org",

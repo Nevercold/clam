@@ -131,7 +131,9 @@ pub struct OrgPerson {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrgRequest {
     pub invitation_id: Id,
-    pub email: String,
+    /// Nothing if the address looks like the one of a contact who is someone
+    /// else. The server could have chosen it.
+    pub email: Option<String>,
     pub user_id: Id,
     pub fingerprint: Hash,
     /// Verified name from the identity provider.
@@ -1272,6 +1274,7 @@ impl Client {
     /// Requests with a correct code. The server could have made up others.
     fn requests(&self, id: &Hash, org: &Org) -> Vec<OrgRequest> {
         let invitations = org.data.invitations.iter();
+        let contacts = self.contacts();
         invitations
             .filter_map(|invitation| {
                 let invitation_id = invitation.invitation_id.0;
@@ -1298,9 +1301,17 @@ impl Client {
                     }
                     _ => false,
                 };
+                let email = request.user.email.trim().to_lowercase();
+                let is_someone_else = contacts.iter().any(|contact| {
+                    let person = &contact.person;
+                    let has_new_identity = person.user_id == user_id && entry.is_some();
+                    person.fingerprint != fingerprint
+                        && !has_new_identity
+                        && looks_like(&person.email, &email)
+                });
                 Some(OrgRequest {
                     invitation_id,
-                    email: request.user.email.clone(),
+                    email: (!is_someone_else).then_some(email),
                     user_id,
                     fingerprint,
                     login: org

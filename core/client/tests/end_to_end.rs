@@ -1742,7 +1742,7 @@ fn admit(owner: &mut Client, guest: &mut Client, role: OrgRole) {
     assert_eq!(guest.join_organization(&link, None).unwrap(), id);
     sync(owner);
     let request = organization(owner).requests.remove(0);
-    assert_eq!(request.email, guest.email());
+    assert_eq!(request.email.as_deref(), Some(guest.email()));
     owner.accept_request(&id, &request.invitation_id).unwrap();
     if role != OrgRole::Member {
         owner
@@ -3355,6 +3355,46 @@ fn servers_cannot_exchange_the_names_of_contacts() {
 }
 
 #[test]
+fn requests_do_not_get_the_names_of_contacts() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let (friend, _) = register(&server, "david@example.org");
+    let (mut eve, _) = register(&server, "eve@example.org");
+    let person = owner.find_person(friend.email()).unwrap();
+    owner.add_contact(&person).unwrap();
+    let id = owner.create_organization("Example").unwrap();
+    let link = owner.invite(&id, "David").unwrap();
+    eve.join_organization(&link, None).unwrap();
+    for name in [
+        "david@example.org",
+        "clavid@example.org",
+        "d\u{430}vid@example.org",
+    ] {
+        hostile.change_answers(move |call, answer| {
+            if call == "organization/get" {
+                for invitation in answer["invitations"].as_array_mut().unwrap() {
+                    if invitation["request"].is_object() {
+                        invitation["request"]["user"]["email"] = name.into();
+                    }
+                }
+            }
+        });
+        owner.invite(&id, "someone").unwrap();
+        owner.sync().unwrap();
+        let requests = organization(&owner).requests;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].email, None, "{name}");
+    }
+    hostile.behave();
+    owner.invite(&id, "someone").unwrap();
+    owner.sync().unwrap();
+    let request = organization(&owner).requests.remove(0);
+    assert_eq!(request.email.as_deref(), Some("eve@example.org"));
+}
+
+#[test]
 fn recovery_needs_a_key_from_a_member() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
@@ -3435,7 +3475,7 @@ fn an_invited_person_cannot_take_the_place_of_an_owner() {
     });
     sync(&mut ada);
     let found = organization(&ada).requests.remove(0);
-    assert_eq!(found.email, "eve@example.org");
+    assert_eq!(found.email.as_deref(), Some("eve@example.org"));
     assert_eq!(found.replaces, Some(OrgRole::Owner));
     assert!(ada.accept_request(&id, &found.invitation_id).is_err());
     assert!(ada.accept_service(&id, &found.invitation_id).is_err());
@@ -3757,6 +3797,10 @@ fn people_who_only_read_cannot_keep_blobs() {
     hostile.call(&push(vec![hash.into()], Vec::new())).unwrap();
     let kept = "SELECT count(*) FROM blobs WHERE length(data) = 1000 AND released_at IS NULL";
     assert_eq!(server.count(kept), 0);
+    // They are gone after a day instead of a month.
+    let short = "SELECT count(*) FROM blobs WHERE length(data) = 1000
+         AND released_at < unixepoch() - 28 * 24 * 60 * 60";
+    assert_eq!(server.count(short), 1);
 
     // Grants for epochs that do not exist would never be deleted.
     let grants = server.count("SELECT count(*) FROM grants");
