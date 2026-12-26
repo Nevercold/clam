@@ -62,3 +62,39 @@ impl IntoResponse for Error {
         (status, Json(Failure { error: code })).into_response()
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clients_can_tell_errors_apart() {
+        for (code, status) in [
+            (ErrorCode::Malformed, 400),
+            (ErrorCode::Unauthorized, 401),
+            (ErrorCode::ReconcileRequired, 403),
+            (ErrorCode::LoginRequired, 403),
+            (ErrorCode::NotFound, 404),
+            (ErrorCode::Conflict, 409),
+            (ErrorCode::TooManyRequests, 429),
+            (ErrorCode::StorageFull, 507),
+        ] {
+            let error = Error::from(code);
+            assert_eq!(error.into_response().status().as_u16(), status);
+        }
+        let error = Error::from(vault_crypto::Error::InvalidLogin);
+        assert_eq!(error.into_response().status(), StatusCode::UNAUTHORIZED);
+        let error = Error::from(vault_crypto::Error::Decrypt);
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn answers_do_not_show_what_went_wrong_inside() {
+        let error = Error::from(std::io::Error::other("/secret/path"));
+        let answer = error.into_response();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = vault_http::read_body(answer.into_body(), 1000).await;
+        assert_eq!(body.unwrap(), r#"{"error":"internal"}"#);
+    }
+}

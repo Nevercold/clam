@@ -3,7 +3,8 @@
 use vault_client::RegistrationMode;
 use vault_ffi::{
     Account, Field, FieldValue, PasswordKind, Reader, Session, UrlRule, VaultError, account_exists,
-    new_emergency_kit, one_time_code,
+    generate_passphrase, generate_password, is_strong_password, is_valid_secret_key,
+    new_emergency_kit, one_time_code, remove_account, suggest_passwords, url_matches,
 };
 use vault_server::{App, Config, Database};
 
@@ -134,6 +135,276 @@ fn items_survive_the_way_through_the_bindings() {
     ));
     session.remove_from_device().unwrap();
     assert!(!account_exists(&first).unwrap());
+}
+
+struct Server {
+    directory: tempfile::TempDir,
+    _runtime: tokio::runtime::Runtime,
+    url: String,
+}
+
+impl Server {
+    fn start() -> Server {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config {
+            registration: RegistrationMode::Open,
+            behind_proxy: false,
+            storage_limit: 0,
+            sso_issuers: Vec::new(),
+            push_relay: None,
+        };
+        let database = Database::open(&directory.path().join("server.db")).unwrap();
+        let app = App::new(database, config).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        runtime.spawn(vault_server::serve(app, listener));
+        Server {
+            directory,
+            _runtime: runtime,
+            url,
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        let path = self.directory.path().join(name);
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn account(&self, password: &str) -> Account {
+        Account {
+            server: self.url.clone(),
+            email: "ada@example.org".into(),
+            password: password.into(),
+        }
+    }
+}
+
+const PASSWORD: &str = "correct horse battery staple";
+const NEW_PASSWORD: &str = "seven purple lamps in winter";
+
+#[test]
+fn passwords_and_keys_can_be_changed() {
+    let server = Server::start();
+    let path = server.path("first");
+    let kit = new_emergency_kit().unwrap();
+    let account = server.account(PASSWORD);
+    let session =
+        Session::register(&path, account, PasswordKind::Master, kit.clone(), None).unwrap();
+    assert_eq!(session.email(), "ada@example.org");
+    assert_eq!(session.server(), server.url);
+    assert_eq!(session.secret_key(), kit.secret_key);
+
+    let quick_key = session.create_quick_key().unwrap();
+    drop(session);
+    let session = Session::unlock_quick(&path, quick_key.clone()).unwrap();
+    session.delete_quick_key().unwrap();
+    drop(session);
+    for key in [quick_key, vec![1]] {
+        assert!(matches!(
+            Session::unlock_quick(&path, key),
+            Err(VaultError::WrongPassword)
+        ));
+    }
+
+    let session = Session::unlock(&path, PASSWORD).unwrap();
+    session.reconnect(PASSWORD, None).unwrap();
+    assert!(matches!(
+        session.reconnect(PASSWORD, Some("x".into())),
+        Err(VaultError::InvalidKey)
+    ));
+    let new_kit = new_emergency_kit().unwrap();
+    let change =
+        |old: &str, kind| session.change_password(old, NEW_PASSWORD, kind, new_kit.clone());
+    assert!(matches!(
+        change("wrong", PasswordKind::Device),
+        Err(VaultError::WrongPassword)
+    ));
+    change(PASSWORD, PasswordKind::Device).unwrap();
+    assert_eq!(session.snapshot().password_kind, PasswordKind::Device);
+    session
+        .change_device_password(NEW_PASSWORD, PASSWORD)
+        .unwrap();
+    drop(session);
+    Session::unlock(&path, PASSWORD).unwrap();
+
+    // Without any device, there is still the recovery key.
+    remove_account(&path).unwrap();
+    assert!(!account_exists(&path).unwrap());
+    let recover = |key: &str| {
+        let account = server.account(NEW_PASSWORD);
+        Session::recover(&path, account, PasswordKind::Master, key, kit.clone())
+    };
+    assert!(matches!(
+        recover("not twelve words"),
+        Err(VaultError::InvalidKey)
+    ));
+    assert!(matches!(
+        recover(&kit.recovery_key),
+        Err(VaultError::WrongPassword)
+    ));
+    let session = recover(&new_kit.recovery_key).unwrap();
+    session.delete_account(NEW_PASSWORD).unwrap();
+    assert!(!account_exists(&path).unwrap());
+}
+
+#[test]
+fn all_kinds_of_fields_and_files() {
+    let server = Server::start();
+    let path = server.path("first");
+    let kit = new_emergency_kit().unwrap();
+    let account = server.account(PASSWORD);
+    let session = Session::register(&path, account, PasswordKind::Master, kit, None).unwrap();
+    let home = session.snapshot().vaults[0].id.clone();
+    let url = |name: &str, rule| Field {
+        name: name.into(),
+        value: FieldValue::Url {
+            url: "https://example.org".into(),
+            rule,
+        },
+    };
+    let custom = |name: &str, hidden| Field {
+        name: name.into(),
+        value: FieldValue::Custom {
+            label: "PIN".into(),
+            text: "1234".into(),
+            hidden,
+        },
+    };
+    let fields = vec![
+        custom("custom.1", true),
+        custom("custom.2", false),
+        text("notes", "x"),
+        Field {
+            name: "tag.Work".into(),
+            value: FieldValue::Tag {
+                name: "Work".into(),
+            },
+        },
+        url("url.1", UrlRule::ExactHost),
+        url("url.2", UrlRule::Domain),
+        url("url.3", UrlRule::Regex),
+    ];
+    let id = session
+        .save_item(&home, None, fields.clone(), vec![])
+        .unwrap();
+    assert_eq!(session.snapshot().items[0].fields, fields);
+
+    let file = server.path("file");
+    std::fs::write(&file, "contents").unwrap();
+    session
+        .add_attachment(&home, &id, &file, "notes.txt")
+        .unwrap();
+    assert!(matches!(
+        session.add_attachment(&home, &id, &server.path("missing"), "x"),
+        Err(VaultError::UnreadableFile(_))
+    ));
+    session.sync().unwrap();
+    let fields = session.snapshot().items[0].fields.clone();
+    let attachment = fields
+        .iter()
+        .find(|f| f.name.starts_with("attachment."))
+        .unwrap();
+    let expected = FieldValue::Attachment {
+        file_name: "notes.txt".into(),
+        size: 8,
+    };
+    assert_eq!(attachment.value, expected);
+    let copy = server.path("copy");
+    session
+        .save_attachment(&home, &id, &attachment.name, &copy)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "contents");
+    assert!(matches!(
+        session.save_attachment(&home, &id, "notes", &copy),
+        Err(VaultError::NotFound)
+    ));
+
+    let plain = session.export_items(None).unwrap();
+    let encrypted = session.export_items(Some(PASSWORD.into())).unwrap();
+    let import = |contents: &[u8], password: Option<&str>| {
+        session.import_items(&home, contents.to_vec(), password.map(str::to_owned))
+    };
+    assert_eq!(import(&plain, None).unwrap(), 1);
+    assert!(matches!(
+        import(&encrypted, None),
+        Err(VaultError::EncryptedFile)
+    ));
+    assert!(matches!(
+        import(&encrypted, Some("wrong")),
+        Err(VaultError::WrongPassword)
+    ));
+    assert_eq!(import(&encrypted, Some(PASSWORD)).unwrap(), 1);
+    assert!(matches!(
+        import(b"\0", None),
+        Err(VaultError::UnreadableFile(_))
+    ));
+    assert_eq!(session.snapshot().items.len(), 3);
+}
+
+#[test]
+fn an_extension_can_add_logins_and_passkeys() {
+    let server = Server::start();
+    let path = server.path("first");
+    let kit = new_emergency_kit().unwrap();
+    let account = server.account(PASSWORD);
+    let session = Session::register(&path, account, PasswordKind::Master, kit, None).unwrap();
+    assert!(matches!(
+        Reader::unlock(&path, "wrong"),
+        Err(VaultError::WrongPassword)
+    ));
+    let reader = Reader::unlock(&path, PASSWORD).unwrap();
+    let save = |password: &str, vault: Option<String>, item: Option<String>| {
+        reader
+            .save_login(
+                "Shop".into(),
+                "https://shop.example".into(),
+                "ada".into(),
+                password.into(),
+                vault,
+                item,
+            )
+            .unwrap();
+        reader.snapshot().items
+    };
+    let item = save("one", None, None).remove(0);
+    let items = save("two", Some(item.vault_id.clone()), Some(item.id.clone()));
+    assert_eq!(items.len(), 1);
+    assert!(items[0].fields.contains(&text("password", "two")));
+    let created = reader
+        .create_passkey("example.org", "ada", vec![1], None, None)
+        .unwrap();
+    assert!(!created.attestation_object.is_empty());
+    session.sync().unwrap();
+    assert_eq!(session.snapshot().items.len(), 2);
+}
+
+#[test]
+fn passwords_are_generated_and_checked() {
+    let digits = generate_password(30, false, true, false).unwrap();
+    assert!(digits.len() == 30 && digits.chars().all(|c| c.is_ascii_digit()));
+    assert!(generate_passphrase(6).unwrap().len() > 12);
+    let suggestions = suggest_passwords("").unwrap();
+    let simple = suggestions.alphanumeric.unwrap();
+    assert!(
+        simple
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    );
+    assert!(suggestions.passphrase.is_some() && suggestions.strong.len() > 12);
+    assert!(is_strong_password(PASSWORD, "ada@example.org"));
+    assert!(!is_strong_password("password1234", "ada@example.org"));
+    assert!(is_valid_secret_key(
+        &new_emergency_kit().unwrap().secret_key
+    ));
+    assert!(!is_valid_secret_key("x"));
+
+    let login = "https://login.example.org";
+    let matches = |rule| url_matches("https://example.org", rule, login);
+    assert!(matches(UrlRule::Domain));
+    assert!(!matches(UrlRule::ExactHost) && !matches(UrlRule::Regex));
 }
 
 #[test]

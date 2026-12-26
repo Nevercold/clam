@@ -716,6 +716,57 @@ fn devices_are_notified_when_a_contact_asks_for_access() {
 }
 
 #[test]
+fn notifications_wait_for_the_relay() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = format!("http://{}", listener.local_addr().unwrap());
+    // Refuses the first request. The second one fails.
+    std::thread::spawn(move || {
+        for status in ["400 Bad Request", "500 Internal Server Error"] {
+            let mut stream = listener.accept().unwrap().0;
+            let mut request = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    let server = Server::with(RegistrationMode::Open, Vec::new(), Some(relay));
+    let (mut a, _) = register(&server, "ada@example.org");
+    let (mut b, _) = register(&server, "bob@example.org");
+    introduce(&mut a, &mut b);
+    let ada = b.find_person("ada@example.org").unwrap().user_id;
+    let bob = a.find_person("bob@example.org").unwrap().user_id;
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![a.home().unwrap()],
+    };
+    a.set_emergency_access(&bob, Some(settings)).unwrap();
+    a.set_push(Some("handle".into())).unwrap();
+    let wait_for = |waiting: i64| {
+        let count = || server.count("SELECT count(*) FROM push_queue");
+        for _ in 0..100 {
+            if count() == waiting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(count(), waiting);
+    };
+    sync(&mut b);
+    b.request_emergency_access(&ada).unwrap();
+    wait_for(0);
+    a.refuse_emergency_access(&bob).unwrap();
+    b.request_emergency_access(&ada).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for(1);
+}
+
+#[test]
 fn contacts_get_access_in_an_emergency() {
     let server = Server::new(RegistrationMode::Open);
     let (mut a, kit) = register(&server, "ada@example.org");
@@ -2775,6 +2826,97 @@ fn identity_providers_can_end_access() {
     assert_eq!(owner.set_provisioning(&id, false).unwrap(), None);
     assert_eq!(scim("GET", "Users", "").0, 401);
     assert!(organization(&owner).expected.is_empty());
+}
+
+#[test]
+fn providers_manage_a_list_of_people() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    owner.set_sso(&id, Some(sso(&provider))).unwrap();
+    let token = owner.set_provisioning(&id, true).unwrap().unwrap();
+    let scim = |method: &str, path: &str, body: &str| {
+        let path = format!("/scim/v2/{path}");
+        identity_provider::send(&server.url, method, &path, &token, body)
+    };
+    let (status, config) = scim("GET", "ServiceProviderConfig", "");
+    assert_eq!((status, &config["patch"]["supported"]), (200, &true.into()));
+
+    let people = ["ben", "cleo", "dan"].map(|name| {
+        let body = format!(r#"{{"userName": "{name}@example.org", "externalId": "x-{name}"}}"#);
+        let (status, person) = scim("POST", "Users", &body);
+        assert_eq!(status, 201);
+        person["id"].as_str().unwrap().to_owned()
+    });
+    let page = scim("GET", "Users?startIndex=2&count=1", "").1;
+    assert_eq!(
+        (&page["totalResults"], &page["itemsPerPage"]),
+        (&3.into(), &1.into())
+    );
+    assert_eq!(page["Resources"][0]["id"], people[1]);
+    let found = scim("GET", "Users?filter=externalId%20eq%20%22x-dan%22", "").1;
+    assert_eq!(found["Resources"][0]["id"], people[2]);
+    for filter in ["userName", "userName%20ne%20%22x%22", "userName%20eq%20x"] {
+        assert_eq!(scim("GET", &format!("Users?filter={filter}"), "").0, 400);
+    }
+
+    let path = format!("Users/{}", people[0]);
+    assert_eq!(scim("GET", &path, "").1["externalId"], "x-ben");
+    assert_eq!(scim("GET", "Users/nonsense", "").0, 404);
+    assert_eq!(scim("GET", "Users/AAAAAAAAAAAAAAAAAAAAAA", "").0, 404);
+    // Replacing removes what is not mentioned.
+    let (status, replaced) = scim(
+        "PUT",
+        &path,
+        r#"{"userName": "Bea@example.org", "active": "True", "title": "x"}"#,
+    );
+    assert_eq!(
+        (status, &replaced["userName"]),
+        (200, &"bea@example.org".into())
+    );
+    assert!(replaced.get("externalId").is_none());
+
+    let patch = |operation: &str| {
+        let body = format!(r#"{{"Operations": [{operation}]}}"#);
+        scim("PATCH", &path, &body)
+    };
+    let changed = patch(r#"{"op": "add", "path": "externalId", "value": "y"}"#).1;
+    assert_eq!(changed["externalId"], "y");
+    for operation in [
+        r#"{"op": "remove", "path": "externalId"}"#,
+        r#"{"op": "remove", "path": "title"}"#,
+        r#"{"op": "replace", "value": {"externalId": null}}"#,
+    ] {
+        let (status, changed) = patch(operation);
+        assert_eq!(status, 200, "{operation}");
+        assert!(changed.get("externalId").is_none());
+    }
+    let long = "x".repeat(501);
+    for operation in [
+        r#"{"op": "remove", "path": "active"}"#,
+        r#"{"op": "move", "path": "externalId"}"#,
+        r#"{"path": "externalId", "value": "x"}"#,
+        r#"{"op": "add", "value": "x"}"#,
+        r#"{"op": "replace", "path": "active", "value": 1}"#,
+        r#"{"op": "replace", "path": "active", "value": "maybe"}"#,
+        r#"{"op": "replace", "path": "userName", "value": " "}"#,
+        &format!(r#"{{"op": "replace", "path": "userName", "value": "{long}"}}"#),
+    ] {
+        assert_eq!(patch(operation).0, 400, "{operation}");
+    }
+    let taken = r#"{"op": "replace", "path": "userName", "value": "cleo@example.org"}"#;
+    assert_eq!(patch(taken).0, 409);
+    for body in ["{", "[]", "{}"] {
+        assert_eq!(scim("PATCH", &path, body).0, 400, "{body}");
+        assert_eq!(scim("POST", "Users", body).0, 400, "{body}");
+    }
+
+    // Someone who comes back is the same person.
+    assert_eq!(scim("DELETE", &path, "").0, 204);
+    let (status, back) = scim("POST", "Users", r#"{"userName": "bea@example.org"}"#);
+    assert_eq!((status, &back["id"]), (201, &people[0].as_str().into()));
+    assert_eq!(back["active"], true);
 }
 
 // Servers that attack their clients

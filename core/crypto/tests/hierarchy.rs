@@ -59,6 +59,34 @@ fn both_logins_recover_the_same_account_key() {
 }
 
 #[test]
+fn logs_do_not_show_keys() {
+    let secret_key = SecretKey::from_bytes([1; 16]);
+    let input = PasswordInput::new(&secret_key, PASSWORD).unwrap();
+    let quick_key = QuickKey::from_bytes([1; 32]);
+    let passkey = PasskeyKey::generate().unwrap();
+    assert_eq!(format!("{secret_key:?}"), "SecretKey(..)");
+    assert_eq!(format!("{input:?}"), "PasswordInput(..)");
+    assert_eq!(format!("{quick_key:?}"), "QuickKey(..)");
+    assert_eq!(format!("{:?}", quick_key.kek().unwrap()), "Kek(..)");
+    assert_eq!(format!("{passkey:?}"), "PasskeyKey(..)");
+}
+
+#[test]
+fn accounts_remember_how_passwords_are_stretched() {
+    let input = PasswordInput::new(&SecretKey::from_bytes([1; 16]), PASSWORD).unwrap();
+    let levels = [1, 2].map(|number| Level::from_number(number).unwrap());
+    assert_eq!(levels, [Level::One, Level::CURRENT]);
+    assert!(matches!(Level::from_number(3), Err(Error::UnknownLevel)));
+    let [weak, strong] = levels.map(|level| input.local_kek(level, &[0; 16]).unwrap());
+    let wrapped = AccountKey::from_bytes([2; 32])
+        .wrap(&weak, &USER, Credential::Password(input).wrap_kind())
+        .unwrap();
+    let kind = password(&SecretKey::from_bytes([1; 16]), PASSWORD).wrap_kind();
+    assert!(AccountKey::unwrap(&wrapped, &weak, &USER, kind).is_ok());
+    assert!(AccountKey::unwrap(&wrapped, &strong, &USER, kind).is_err());
+}
+
+#[test]
 fn login_needs_password_secret_key_and_level() {
     let server = Server::generate();
     let secret_key = SecretKey::generate().unwrap();

@@ -20,8 +20,12 @@ vault-model = { path = "../core/model" }
 zeroize = "1.9"
 
 [dev-dependencies]
+aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys"] }
+base64 = "0.23"
+serde_json = "1.0"
 tempfile = "3"
 tokio = { version = "1.55", features = ["net", "rt-multi-thread"] }
+url = "2.5"
 vault-server = { path = "../server" }
 
 [lints]

@@ -3993,10 +3993,14 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 name = "vault-cli"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64",
  "clap",
  "rpassword",
+ "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "vault-client",
  "vault-exchange",
  "vault-model",
@@ -4080,14 +4084,21 @@ dependencies = [
 name = "vault-ffi"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "uniffi",
+ "url",
  "vault-client",
  "vault-crypto",
  "vault-exchange",
+ "vault-key-server",
  "vault-model",
+ "vault-relay",
  "vault-server",
  "vault-state",
  "zeroize",
@@ -4110,7 +4121,9 @@ dependencies = [
 name = "vault-key-server"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64",
  "clap",
  "rusqlite",
  "serde_json",
@@ -4119,6 +4132,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "vault-crypto",
  "vault-http",
  "vault-protocol",
@@ -4161,6 +4175,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tracing",

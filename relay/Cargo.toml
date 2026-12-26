@@ -23,5 +23,9 @@ vault-crypto = { path = "../core/crypto" }
 vault-http = { path = "../server/http" }
 vault-protocol = { path = "../core/protocol" }
 
+[dev-dependencies]
+axum = { version = "0.8", features = ["http2"] }
+tempfile = "3"
+
 [lints]
 workspace = true

@@ -49,23 +49,33 @@ async fn answer(
         .verify(message.as_bytes(), &signature)
         .unwrap();
     let path = uri.path().to_owned();
-    let is_gone = path.ends_with("/dead");
+    let answer = match path.rsplit('/').next() {
+        Some("dead") => (StatusCode::GONE, r#"{"reason":"Unregistered"}"#),
+        Some("bad0") => (StatusCode::BAD_REQUEST, r#"{"reason":"BadDeviceToken"}"#),
+        Some("fa11") => (StatusCode::INTERNAL_SERVER_ERROR, ""),
+        _ => (StatusCode::OK, ""),
+    };
     let topic = header("apns-topic");
     // Fails when the test is over.
     let _ = shared.requests.send(Request { path, topic, body });
-    if is_gone {
-        (StatusCode::GONE, r#"{"reason":"Unregistered"}"#)
-    } else {
-        (StatusCode::OK, "")
-    }
+    answer
+}
+
+/// Creates a key as Apple offers it. Returns the public part and the file.
+pub fn new_key() -> (Vec<u8>, String) {
+    let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+    let der = key.to_pkcs8v1().unwrap();
+    let body = BASE64_STANDARD.encode(der.as_ref());
+    let file = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+    (key.public_key().as_ref().to_vec(), file)
 }
 
 impl PushService {
     pub fn start(runtime: &Runtime) -> PushService {
-        let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+        let (public_key, key) = new_key();
         let (sender, requests) = channel();
         let shared = Shared {
-            public_key: key.public_key().as_ref().to_vec(),
+            public_key,
             requests: sender,
         };
         let router = axum::Router::new().fallback(answer).with_state(shared);
@@ -73,11 +83,9 @@ impl PushService {
         let listener = listener.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         runtime.spawn(async move { axum::serve(listener, router).await });
-        let der = key.to_pkcs8v1().unwrap();
-        let body = BASE64_STANDARD.encode(der.as_ref());
         PushService {
             address,
-            key: format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"),
+            key,
             requests,
         }
     }

@@ -149,3 +149,75 @@ impl From<vault_exchange::Error> for VaultError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    macro_rules! check {
+        ($($error:expr => $expected:pat,)*) => {
+            $(let error = VaultError::from($error);
+            assert!(matches!(error, $expected), "{error:?}");)*
+        };
+    }
+
+    #[test]
+    fn apps_can_tell_errors_apart() {
+        check! {
+            Error::Network("x".into()) => VaultError::Offline(_),
+            Error::Response => VaultError::UnexpectedResponse,
+            Error::InsecureServer => VaultError::InsecureServer,
+            Error::WrongPassword => VaultError::WrongPassword,
+            Error::WeakPassword => VaultError::WeakPassword,
+            Error::NotFound => VaultError::NotFound,
+            Error::InvalidLink => VaultError::InvalidLink,
+            Error::OtherServer => VaultError::OtherServer,
+            Error::OtherInvitation => VaultError::OtherInvitation,
+            Error::MissingLogin => VaultError::MissingLogin,
+            Error::HomeVault => VaultError::NotPermitted,
+            Error::NotPermitted => VaultError::NotPermitted,
+            Error::OwnsOrganization => VaultError::OwnsOrganization,
+            Error::UnverifiedContact => VaultError::UnverifiedContact,
+            Error::ChangedIdentity => VaultError::ChangedIdentity,
+            Error::DeviceRemoved => VaultError::DeviceRemoved,
+            Error::IdentityReplaced => VaultError::IdentityReplaced,
+            Error::KeysReplaced => VaultError::KeysReplaced,
+            Error::KeyServerLogin => VaultError::KeyServerLogin,
+            Error::NoKeyServer => VaultError::NoKeyServer,
+            Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
+            Error::InUse => VaultError::Other(_),
+            vault_exchange::Error::Encrypted => VaultError::EncryptedFile,
+            vault_exchange::Error::WrongPassword => VaultError::WrongPassword,
+            vault_exchange::Error::UnknownFormat => VaultError::UnreadableFile(_),
+        }
+    }
+
+    #[test]
+    fn signs_of_an_attack_are_not_hidden() {
+        check! {
+            Error::AccountFork => VaultError::Tampered(_),
+            Error::VaultFork([0; 32]) => VaultError::Tampered(_),
+            Error::Crypto(vault_crypto::Error::Protocol) => VaultError::Tampered(_),
+            Error::Crypto(vault_crypto::Error::KeyText) => VaultError::InvalidKey,
+            Error::Crypto(vault_crypto::Error::UnsupportedSuite) => VaultError::OtherVersion,
+        }
+    }
+
+    #[test]
+    fn answers_of_the_server_are_translated() {
+        check! {
+            Error::Refused(ErrorCode::Unauthorized) => VaultError::SignedOut,
+            Error::Refused(ErrorCode::FreshLoginRequired) => VaultError::SignedOut,
+            Error::Refused(ErrorCode::ReconcileRequired) => VaultError::SignedOut,
+            Error::Refused(ErrorCode::Taken) => VaultError::EmailTaken,
+            Error::Refused(ErrorCode::RegistrationClosed) => VaultError::RegistrationClosed,
+            Error::Refused(ErrorCode::TooManyRequests) => VaultError::TooManyRequests,
+            Error::Refused(ErrorCode::LoginRequired) => VaultError::LoginRequired,
+            Error::Refused(ErrorCode::UnknownProvider) => VaultError::UnknownProvider,
+            Error::Refused(ErrorCode::StorageFull) => VaultError::StorageFull,
+            Error::Refused(ErrorCode::NotFound) => VaultError::NotFound,
+            Error::Refused(ErrorCode::Forbidden) => VaultError::NotPermitted,
+            Error::Refused(ErrorCode::Internal) => VaultError::Other(_),
+        }
+    }
+}

@@ -84,3 +84,35 @@ impl<'de, const N: usize> Deserialize<'de> for Fixed<N> {
             .map_err(D::Error::custom)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_are_base64_in_json() {
+        let bytes = Bytes(vec![0xfb, 0xff]);
+        assert_eq!(serde_json::to_string(&bytes).unwrap(), r#""-_8""#);
+        assert_eq!(serde_json::from_str::<Bytes>(r#""-_8""#).unwrap(), bytes);
+        for text in [r#""-_8=""#, r#""+/8""#, r#""a""#, "1"] {
+            assert!(serde_json::from_str::<Bytes>(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn ids_have_a_fixed_length() {
+        let id = Id::from([7; 16]);
+        let text = serde_json::to_string(&id).unwrap();
+        assert_eq!(serde_json::from_str::<Id>(&text).unwrap(), id);
+        let error = serde_json::from_str::<Hash>(&text).unwrap_err();
+        assert!(error.to_string().starts_with("wrong length"));
+        assert_eq!("?".parse::<Id>(), Err("invalid base64"));
+    }
+
+    #[test]
+    fn logs_do_not_show_contents() {
+        assert_eq!(format!("{:?}", Bytes(vec![1; 30])), "Bytes(30)");
+        assert_eq!(format!("{:?}", Fixed([0; 3])), "AAAA");
+    }
+}
