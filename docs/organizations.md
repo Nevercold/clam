@@ -25,7 +25,9 @@ vault-key-server new-key
 vault-key-server serve --issuer https://login.example.org --client-id vault --behind-proxy
 ```
 
-It takes at most 60 requests per minute from each client. `--behind-proxy` makes it read the client address from `X-Forwarded-For`, so only use it if nobody can reach the key server without the proxy.
+It takes at most 60 requests per minute from each client. `--behind-proxy` makes it read the client address from `X-Forwarded-For`, so only use it if nobody can reach the key server without the proxy. It then believes one proxy on the same machine or in a private network. If there are several in a row, or if it has a public address, name them all with `--trusted-proxies` or `VAULT_KEYS_TRUSTED_PROXIES`, as addresses or networks separated by commas.
+
+Every connection needs an open file. Allow the process at least 20,000 of them, for example with `LimitNOFILE=20000` in a systemd unit or `--ulimit nofile=20000` in Docker. Otherwise a few clients can keep all others out.
 
 Back up the key and the database, but not in the same place. Without them, people who lose all their devices lose their accounts.
 
