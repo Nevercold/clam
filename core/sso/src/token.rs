@@ -97,7 +97,8 @@ pub struct Expected<'a> {
 pub struct Claims {
     /// Never changes for a person at one provider.
     pub subject: String,
-    /// Both are chosen by the provider and may change.
+    /// Only if the provider says that it belongs to the person. Like the name,
+    /// it may change.
     pub email: Option<String>,
     pub user_name: Option<String>,
     /// In seconds since 1970.
@@ -208,13 +209,13 @@ pub fn verify(token: &str, keys: &Keys, expected: &Expected) -> Result<Claims, E
         let name = name?.trim().to_lowercase();
         (!name.is_empty()).then_some(name)
     };
-    // Anyone could have entered it.
-    let is_unverified = payload
+    // Anyone could have entered it, unless the provider says otherwise.
+    let is_verified = payload
         .email_verified
-        .is_some_and(|v| v != true && v != "true");
+        .is_some_and(|v| v == true || v == "true");
     Ok(Claims {
         subject: payload.sub,
-        email: clean(payload.email.filter(|_| !is_unverified)),
+        email: clean(payload.email.filter(|_| is_verified)),
         user_name: clean(payload.preferred_username),
         expires_at: payload.exp,
         logged_in_at: payload.auth_time,
@@ -245,7 +246,7 @@ mod tests {
         json!({
             "iss": "https://id.example.org", "sub": "248289761001", "aud": "vault",
             "iat": NOW - 5, "exp": NOW + 300, "auth_time": NOW - 9, "nonce": "n",
-            "email": "Ada@Example.org", "preferred_username": "ada",
+            "email": "Ada@Example.org", "email_verified": true, "preferred_username": "ada",
         })
     }
 
@@ -273,6 +274,8 @@ mod tests {
         assert_eq!(name(json!("true")), "ada@example.org");
         assert_eq!(name(json!(false)), "ada");
         assert_eq!(name(json!("false")), "ada");
+        // The provider does not say anything about it.
+        assert_eq!(name(Value::Null), "ada");
     }
 
     impl Issuer {

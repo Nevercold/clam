@@ -26,6 +26,11 @@ const MAX_AGE: u64 = 10 * 60;
 /// Enough time to replace all keys of an account.
 const TICKET_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_TICKETS: usize = 10_000;
+/// Another device of the same person must not end the change of the first one.
+const MAX_TICKETS_PER_PERSON: usize = 5;
+/// How long ago the password may have been entered. The token is sent right
+/// after that.
+const MAX_LOGIN_AGE: u64 = 2 * 60;
 /// Longer than a token is accepted.
 const TOKEN_LIFETIME: u64 = 2 * MAX_AGE;
 const MAX_LOGINS: usize = 2;
@@ -33,6 +38,8 @@ const MAX_EMAIL: usize = 254;
 const PURPOSE: &str = "vault/v1/key-server/account";
 /// Encrypted with the storage key, to notice a wrong one.
 const CHECK: &str = "check";
+
+type Hash = [u8; 32];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -67,6 +74,7 @@ impl IntoResponse for Error {
             Error::Rejected(ErrorCode::TooManyRequests) => {
                 (StatusCode::TOO_MANY_REQUESTS, ErrorCode::TooManyRequests)
             }
+            Error::Rejected(ErrorCode::Conflict) => (StatusCode::CONFLICT, ErrorCode::Conflict),
             Error::Rejected(code) => (StatusCode::BAD_REQUEST, code),
             other => {
                 tracing::error!("{other}");
@@ -96,6 +104,51 @@ struct Ticket {
     /// From the identity provider.
     email: Option<String>,
     created: Instant,
+    /// The revision that was stored with it last.
+    stored: Option<Hash>,
+}
+
+/// What is there for a person.
+struct Entry {
+    account: Zeroizing<Vec<u8>>,
+    updated_at: i64,
+}
+
+impl Entry {
+    fn revision(&self) -> Hash {
+        blob_hash(&self.account)
+    }
+
+    fn parse(&self) -> Result<api::ManagedAccount, Error> {
+        serde_json::from_slice(&self.account).map_err(|e| Error::Internal(e.to_string()))
+    }
+
+    /// While there are two logins, some device replaces the keys on the main
+    /// server. If another one changed something here meanwhile, the new keys
+    /// could get lost.
+    fn is_changing(&self) -> Result<bool, Error> {
+        let age = (now() as i64).abs_diff(self.updated_at);
+        Ok(age < TICKET_LIFETIME.as_secs() && self.parse()?.logins.len() > 1)
+    }
+}
+
+/// `replaces` is what the client has seen.
+fn check_replaced(
+    entry: Option<&Entry>,
+    replaces: Option<Hash>,
+    ticket: &Ticket,
+) -> Result<(), Error> {
+    let revision = entry.map(Entry::revision);
+    if revision != replaces {
+        return Err(ErrorCode::Conflict.into());
+    }
+    if let Some(entry) = entry
+        && ticket.stored != revision
+        && entry.is_changing()?
+    {
+        return Err(ErrorCode::Conflict.into());
+    }
+    Ok(())
 }
 
 pub struct StoredAccount {
@@ -214,10 +267,17 @@ impl App {
         if !self.by_subject.allow(claims.subject.clone()) {
             return Err(ErrorCode::TooManyRequests.into());
         }
-        let account = self.find(&claims.subject)?;
+        let entry = {
+            let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
+            self.find(&database, &claims.subject)?
+        };
         let ticket = api::Hash::from(random::<32>()?);
         self.add_ticket(ticket, claims)?;
-        let answer = serde_json::to_vec(&api::OpenedKeys { ticket, account });
+        let answer = serde_json::to_vec(&api::OpenedKeys {
+            ticket,
+            account: entry.as_ref().map(Entry::parse).transpose()?,
+            revision: entry.as_ref().map(|entry| entry.revision().into()),
+        });
         let answer = Zeroizing::new(answer.map_err(|e| Error::Internal(e.to_string()))?);
         let sealed = KeyServerAnswer::seal(&request.public_key.0, &answer)
             .map_err(|_| ErrorCode::Invalid)?;
@@ -230,7 +290,9 @@ impl App {
     /// Another app could get a token without any question to the person if an
     /// old login was enough.
     fn check_time(&self, claims: &Claims) -> Result<(), Error> {
-        let is_recent = |time: u64| time.saturating_add(MAX_AGE + TOLERANCE) >= now();
+        let is_recent = |time: u64| {
+            time.saturating_add(MAX_LOGIN_AGE + TOLERANCE) >= now() && time <= now() + TOLERANCE
+        };
         if claims.expires_at.saturating_add(TOLERANCE) < now() {
             tracing::warn!("rejected a login: the token has expired");
             return Err(ErrorCode::Unauthorized.into());
@@ -264,27 +326,31 @@ impl App {
         Ok(())
     }
 
-    fn find(&self, subject: &str) -> Result<Option<api::ManagedAccount>, Error> {
-        let sealed: Option<Vec<u8>> = {
-            let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut query = database.prepare("SELECT data FROM accounts WHERE subject = ?1")?;
-            query.query_row([subject], |row| row.get(0)).optional()?
-        };
-        let Some(sealed) = sealed else {
+    fn find(&self, database: &Connection, subject: &str) -> Result<Option<Entry>, Error> {
+        let mut query =
+            database.prepare("SELECT data, updated_at FROM accounts WHERE subject = ?1")?;
+        let sealed: Option<(Vec<u8>, i64)> = query
+            .query_row([subject], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((sealed, updated_at)) = sealed else {
             return Ok(None);
         };
-        let account = self.key.open(PURPOSE, subject, &sealed)?;
-        let account =
-            serde_json::from_slice(&account).map_err(|e| Error::Internal(e.to_string()))?;
-        Ok(Some(account))
+        Ok(Some(Entry {
+            account: self.key.open(PURPOSE, subject, &sealed)?,
+            updated_at,
+        }))
     }
 
     fn add_ticket(&self, ticket: api::Hash, claims: Claims) -> Result<(), Error> {
         let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
-        // One for each person, so that nobody can fill the table alone.
-        tickets.retain(|_, ticket| {
-            ticket.created.elapsed() < TICKET_LIFETIME && ticket.subject != claims.subject
-        });
+        tickets.retain(|_, ticket| ticket.created.elapsed() < TICKET_LIFETIME);
+        // Nobody can fill the table alone.
+        let own = tickets.iter().filter(|(_, t)| t.subject == claims.subject);
+        let mut own: Vec<_> = own.map(|(id, ticket)| (ticket.created, *id)).collect();
+        own.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
+        for (_, oldest) in own.iter().skip(MAX_TICKETS_PER_PERSON - 1) {
+            tickets.remove(oldest);
+        }
         if tickets.len() >= MAX_TICKETS {
             return Err(ErrorCode::TooManyRequests.into());
         }
@@ -292,30 +358,32 @@ impl App {
             subject: claims.subject,
             email: claims.email.filter(|email| is_valid_email(email)),
             created: Instant::now(),
+            stored: None,
         };
         tickets.insert(ticket, entry);
         Ok(())
     }
 
     fn delete(&self, request: api::DeleteKeys) -> Result<api::Empty, Error> {
-        // Locked until the end, so that nothing is stored with it meanwhile.
-        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         let ticket = tickets
             .get(&request.ticket)
             .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
             .ok_or(ErrorCode::Unauthorized)?;
         let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
-        if remove(&database, &ticket.subject)? {
+        // The answer to the first attempt may have got lost.
+        if let Some(entry) = self.find(&database, &ticket.subject)? {
+            check_replaced(Some(&entry), request.revision.map(|r| r.0), ticket)?;
+            remove(&database, &ticket.subject)?;
             tracing::info!("deleted the keys of {}", ticket.subject);
         }
-        tickets.remove(&request.ticket);
         Ok(api::Empty {})
     }
 
-    fn store(&self, request: api::StoreKeys) -> Result<api::Empty, Error> {
-        let tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+    fn store(&self, request: api::StoreKeys) -> Result<api::StoredKeys, Error> {
+        let mut tickets = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         let ticket = tickets
-            .get(&request.ticket)
+            .get_mut(&request.ticket)
             .filter(|ticket| ticket.created.elapsed() < TICKET_LIFETIME)
             .ok_or(ErrorCode::Unauthorized)?;
         let subject = &ticket.subject;
@@ -330,15 +398,27 @@ impl App {
         };
         let account = serde_json::to_vec(&request.account);
         let account = Zeroizing::new(account.map_err(|e| Error::Internal(e.to_string()))?);
-        let sealed = self.key.seal(PURPOSE, subject, &account)?;
+        let revision = blob_hash(&account);
         let database = self.database.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = self.find(&database, subject)?;
+        // Again, because the answer got lost.
+        if entry.as_ref().map(Entry::revision) == Some(revision) {
+            return Ok(api::StoredKeys {
+                revision: revision.into(),
+            });
+        }
+        check_replaced(entry.as_ref(), request.replaces.map(|r| r.0), ticket)?;
+        let sealed = self.key.seal(PURPOSE, subject, &account)?;
         database.execute(
             "INSERT OR REPLACE INTO accounts (subject, email, data, updated_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![subject, email, sealed, now() as i64],
         )?;
         tracing::info!("stored the keys of {email}");
-        Ok(api::Empty {})
+        ticket.stored = Some(revision);
+        Ok(api::StoredKeys {
+            revision: revision.into(),
+        })
     }
 }
 

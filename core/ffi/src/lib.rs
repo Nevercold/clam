@@ -1147,7 +1147,10 @@ impl Session {
 
     /// Deletes the account with all own vaults from the server, and the local
     /// copy. The session must not be used afterwards.
-    pub fn delete_account(&self, password: &str) -> Result<()> {
+    ///
+    /// Returns whether the key server has deleted its keys as well. Otherwise
+    /// its operator has to do that before the person can get another account.
+    pub fn delete_account(&self, password: &str) -> Result<bool> {
         self.update(|client| client.delete_account(password))
     }
 

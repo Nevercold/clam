@@ -60,16 +60,73 @@ pub struct KeyLogin {
 
 /// The answer of the key server.
 struct KeyAccess {
-    server: KeyServer,
-    ticket: api::Hash,
+    ticket: KeyTicket,
     account: Option<api::ManagedAccount>,
     email: Option<String>,
+}
+
+impl KeyAccess {
+    fn store(&mut self, account: api::ManagedAccount) -> Result<(), Error> {
+        self.ticket.store(&account)?;
+        self.account = Some(account);
+        Ok(())
+    }
+
+    /// Without a hash, nobody has seen that the account exists.
+    fn is_confirmed(&self) -> bool {
+        let logins = self.account.iter().flat_map(|account| &account.logins);
+        logins.into_iter().any(|login| login.state.is_some())
+    }
 }
 
 /// Lets a client store new keys for some minutes.
 pub(crate) struct KeyTicket {
     server: KeyServer,
     ticket: api::Hash,
+    /// Of what the key server has.
+    revision: Option<api::Hash>,
+    /// Whether the key server still has a login that was replaced.
+    has_old_login: bool,
+}
+
+impl KeyTicket {
+    /// Tries again if the connection breaks. The key server notices when it has
+    /// stored the same already.
+    fn call<C: api::Call + Clone>(&self, request: &C) -> Result<C::Response, Error> {
+        let http = Http::new(&self.server.address)?;
+        let mut result = call(&http, None, request);
+        for _ in 1..ATTEMPTS {
+            if !matches!(result, Err(Error::Network(_))) {
+                break;
+            }
+            result = call(&http, None, request);
+        }
+        result.map_err(|error| match error {
+            Error::Refused(ErrorCode::Unauthorized) => Error::KeyServerLogin,
+            Error::Refused(ErrorCode::Conflict) => Error::KeysChanging,
+            error => error,
+        })
+    }
+
+    /// Only replaces what this client has seen.
+    fn store(&mut self, account: &api::ManagedAccount) -> Result<(), Error> {
+        let stored = self.call(&api::StoreKeys {
+            ticket: self.ticket,
+            account: account.clone(),
+            replaces: self.revision,
+        })?;
+        self.revision = Some(stored.revision);
+        self.has_old_login = account.logins.len() > 1;
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<(), Error> {
+        self.call(&api::DeleteKeys {
+            ticket: self.ticket,
+            revision: self.revision,
+        })?;
+        Ok(())
+    }
 }
 
 impl KeyLogin {
@@ -113,36 +170,16 @@ impl KeyLogin {
         let answer: api::OpenedKeys =
             serde_json::from_slice(&answer).map_err(|_| Error::Response)?;
         Ok(KeyAccess {
-            server: self.server.clone(),
-            ticket: answer.ticket,
+            ticket: KeyTicket {
+                server: self.server.clone(),
+                ticket: answer.ticket,
+                revision: answer.revision,
+                has_old_login: false,
+            },
             account: answer.account,
             email: claims.email,
         })
     }
-}
-
-fn store(server: &KeyServer, ticket: api::Hash, account: api::ManagedAccount) -> Result<(), Error> {
-    let request = api::StoreKeys { ticket, account };
-    match call(&Http::new(&server.address)?, None, &request) {
-        Ok(_) => Ok(()),
-        Err(Error::Refused(ErrorCode::Unauthorized)) => Err(Error::KeyServerLogin),
-        Err(error) => Err(error),
-    }
-}
-
-/// Tries again if the connection breaks.
-fn store_reliably(
-    server: &KeyServer,
-    ticket: api::Hash,
-    account: &api::ManagedAccount,
-) -> Result<(), Error> {
-    for _ in 1..ATTEMPTS {
-        match store(server, ticket, account.clone()) {
-            Err(Error::Network(_)) => {}
-            result => return result,
-        }
-    }
-    store(server, ticket, account.clone())
 }
 
 /// Checks that there is a key server at an address.
@@ -224,9 +261,10 @@ impl ManagedSetup {
         Ok(())
     }
 
-    /// Whether the person already has an account.
+    /// Whether the person already has an account. There is none yet if creating
+    /// it was interrupted.
     pub fn has_account(&self) -> bool {
-        self.access.as_ref().is_some_and(|a| a.account.is_some())
+        self.access.as_ref().is_some_and(KeyAccess::is_confirmed)
     }
 
     /// Address of the account, or a proposal for a new one.
@@ -246,13 +284,13 @@ impl ManagedSetup {
         invite: Option<&str>,
     ) -> Result<Client, Error> {
         let access = self.access.as_mut().ok_or(Error::KeyServerLogin)?;
-        let email = access
-            .account
-            .as_ref()
-            .map_or(email, |a| &a.email)
-            .to_owned();
+        let is_confirmed = access.is_confirmed();
+        let email = match &access.account {
+            Some(account) if is_confirmed || email.trim().is_empty() => account.email.clone(),
+            _ => email.to_owned(),
+        };
         check_password(password, &email)?;
-        let account = match &access.account {
+        let mut account = match &access.account {
             Some(account) => account.clone(),
             None => {
                 // First to the key server. If this gets interrupted, the next
@@ -262,38 +300,48 @@ impl ManagedSetup {
                     email: email.clone(),
                     logins: vec![new_login(&Kit::generate()?)?],
                 };
-                store(&access.server, access.ticket, account.clone())?;
+                access.store(account.clone())?;
                 account
             }
         };
-        for login in &account.logins {
+        for (index, login) in account.logins.iter().enumerate() {
             // Before this device becomes a part of the account. There is no
             // hash if creating the account was interrupted.
             let check = |client: &Client| match &login.state {
                 Some(state) => client.require_state(&state.0),
                 None => {
                     let state = client.chain.current().hash();
-                    let account = with_state(&account, login, state);
-                    store_reliably(&access.server, access.ticket, &account)
+                    access.store(with_state(&account, login, Some(state.into())))
                 }
             };
             match sign_in(directory, &account, login, password, check) {
                 Err(Error::WrongPassword) => {}
                 Ok(mut client) => {
                     if client.key_server_record().is_none() {
-                        client.remember_key_server(&access.server)?;
+                        client.remember_key_server(&access.ticket.server)?;
+                    }
+                    // The change was completed, but the old login has stayed.
+                    // Another device may still be about to remove it.
+                    if index == 0 && account.logins.len() > 1 {
+                        let _ = access.store(with_state(&account, login, login.state));
                     }
                     return Ok(client);
                 }
                 result => return result,
             }
         }
-        let login = account.logins.first().ok_or(Error::Response)?;
         // The account has existed, so a server that refuses these keys must
         // not get a new one.
-        if account.logins.iter().any(|login| login.state.is_some()) {
+        if is_confirmed {
             return Err(Error::KeysReplaced);
         }
+        // The first address may have been wrong. The keys stay the same, so that
+        // no attempt can lock out another one.
+        if account.email != email {
+            account.email = email;
+            access.store(account.clone())?;
+        }
+        let login = account.logins.first().ok_or(Error::Response)?;
         // The organization can recover the account, so nobody needs the
         // recovery key.
         let kit = Kit {
@@ -318,28 +366,27 @@ impl ManagedSetup {
             invite,
             Some(invitation),
         )?;
-        client.remember_key_server(&access.server)?;
+        client.remember_key_server(&access.ticket.server)?;
         // Without the hash, the server could later act as if there was no
         // account and get another one. Nothing is in this one yet, so the next
         // attempt can take it over.
-        let account = with_state(&account, login, client.chain.current().hash());
-        if let Err(error) = store_reliably(&access.server, access.ticket, &account) {
+        let state = client.chain.current().hash();
+        if let Err(error) = access.store(with_state(&account, login, Some(state.into()))) {
             client.clear()?;
             return Err(error);
         }
-        access.account = Some(account);
         Ok(client)
     }
 }
 
-/// The account with a single login that belongs to a state.
+/// The account with a single login.
 fn with_state(
     account: &api::ManagedAccount,
     login: &api::ManagedLogin,
-    state: Hash,
+    state: Option<api::Hash>,
 ) -> api::ManagedAccount {
     let login = api::ManagedLogin {
-        state: Some(state.into()),
+        state,
         ..login.clone()
     };
     api::ManagedAccount {
@@ -437,15 +484,14 @@ impl Client {
 
     pub fn finish_key_login(&mut self, login: &KeyLogin, callback: &str) -> Result<(), Error> {
         let access = login.finish(callback)?;
-        // Someone else may have logged in.
-        let is_own = |account: &api::ManagedAccount| account.email == self.email();
-        if !access.account.as_ref().is_some_and(is_own) {
+        // Someone else may have logged in. The keys can be missing, for example
+        // if the organization has moved to another key server.
+        let known = access.account.as_ref().map(|account| &account.email);
+        let email = known.or(access.email.as_ref());
+        if email.is_none_or(|email| email != self.email()) {
             return Err(Error::ChangedIdentity);
         }
-        self.key_ticket = Some(KeyTicket {
-            server: access.server,
-            ticket: access.ticket,
-        });
+        self.key_ticket = Some(access.ticket);
         Ok(())
     }
 
@@ -466,19 +512,11 @@ impl Client {
         }
     }
 
-    /// Without this, the person could not create another account later. The
-    /// keys are worthless, so the account is gone even if it fails.
-    pub(crate) fn delete_stored_keys(&mut self) {
-        if let Some(KeyTicket { server, ticket }) = self.key_ticket.take()
-            && let Ok(http) = Http::new(&server.address)
-        {
-            for _ in 0..ATTEMPTS {
-                match call(&http, None, &api::DeleteKeys { ticket }) {
-                    Err(Error::Network(_)) => {}
-                    _ => break,
-                }
-            }
-        }
+    /// The keys are worthless when the account is gone, but the person cannot
+    /// create another one while they are there. Returns whether it worked.
+    pub(crate) fn delete_stored_keys(&mut self) -> bool {
+        let ticket = self.key_ticket.take();
+        ticket.is_none_or(|ticket| ticket.delete().is_ok())
     }
 
     fn current_login(&self) -> Option<api::ManagedLogin> {
@@ -512,9 +550,12 @@ impl Client {
 
     /// Removes the replaced credentials from the key server. Otherwise the
     /// main server could refuse the new ones and show a new device the account
-    /// as it was before. They stay until the next change if this fails.
+    /// as it was before. If this fails, every sync tries it again while the
+    /// ticket is valid, and later the next device that is set up.
     pub(crate) fn forget_old_keys(&mut self) {
-        if let (Some(server), Some(login)) = (self.key_server(), self.current_login()) {
+        if self.key_ticket.as_ref().is_some_and(|t| t.has_old_login)
+            && let (Some(server), Some(login)) = (self.key_server(), self.current_login())
+        {
             let _ = self.store_logins(&server, vec![login]);
         }
     }
@@ -529,9 +570,9 @@ impl Client {
             email: self.email().to_owned(),
             logins,
         };
-        let ticket = self.key_ticket.as_ref().filter(|t| t.server == *server);
+        let ticket = self.key_ticket.as_mut().filter(|t| t.server == *server);
         let result = match ticket {
-            Some(ticket) => store(server, ticket.ticket, account),
+            Some(ticket) => ticket.store(&account),
             None => Err(Error::KeyServerLogin),
         };
         if matches!(result, Err(Error::KeyServerLogin)) {

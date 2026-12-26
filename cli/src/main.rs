@@ -425,8 +425,13 @@ impl Session {
                 self.prompt.confirm(
                     "Delete the account and its vaults for everyone? This cannot be undone.",
                 )?;
-                self.client.delete_account(&self.password)?;
+                let is_forgotten = self.client.delete_account(&self.password)?;
                 out!("Deleted.");
+                if !is_forgotten {
+                    out!(
+                        "The key server still has the keys. Ask your organization to remove them."
+                    );
+                }
                 return Ok(());
             }
             Command::Add {

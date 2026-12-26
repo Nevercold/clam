@@ -179,10 +179,71 @@ fn people_can_delete_their_keys() {
     let ticket = &answer["ticket"];
     let body = json!({"ticket": ticket, "account": account("ada@example.org", 2)}).to_string();
     assert_eq!(send(address, "POST", "/api/v1/keys/store", &body).0, 200);
-    let body = json!({"ticket": ticket}).to_string();
-    let delete = || send(address, "POST", "/api/v1/keys/delete", &body).0;
-    assert_eq!([delete(), delete()], [200, 401]);
+    let revision = open(address, &provider, false).1["revision"].clone();
+    let delete = |revision: &Value| {
+        let body = json!({"ticket": ticket, "revision": revision}).to_string();
+        send(address, "POST", "/api/v1/keys/delete", &body).0
+    };
+    // Only what the client has seen. The answer can get lost.
+    assert_eq!(delete(&Value::Null), 409);
+    assert_eq!([delete(&revision), delete(&revision)], [200, 200]);
     assert_eq!(open(address, &provider, false).1["account"], Value::Null);
+}
+
+#[test]
+fn devices_do_not_overwrite_each_other() {
+    let provider = IdentityProvider::start();
+    provider.set_user("1", "ada@example.org");
+    let operator = Operator::new();
+    let process = operator.serve(&provider.issuer, &[]);
+    let address = &process.address;
+    let store = |ticket: &Value, account: Value, replaces: &Value| {
+        let body = json!({"ticket": ticket, "account": account, "replaces": replaces});
+        let path = "/api/v1/keys/store";
+        let (status, answer) = send(address, "POST", path, &body.to_string());
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        (status, answer["revision"].clone())
+    };
+    let keys = |password: &str, logins: usize| {
+        let mut keys = account("ada@example.org", logins);
+        keys["logins"][0]["password"] = password.into();
+        keys
+    };
+
+    // Both see that there is nothing.
+    let (first, second) = (
+        open(address, &provider, true).1["ticket"].clone(),
+        open(address, &provider, true).1["ticket"].clone(),
+    );
+    let (status, revision) = store(&first, keys("one", 1), &Value::Null);
+    assert_eq!(status, 200);
+    assert_eq!(store(&second, keys("two", 1), &Value::Null).0, 409);
+    // The same again changes nothing.
+    let repeated = store(&first, keys("one", 1), &Value::Null);
+    assert_eq!(repeated, (200, revision.clone()));
+
+    // The first one starts to replace the keys. Nobody gets in between, also
+    // not with the newest revision.
+    let (status, changing) = store(&first, keys("new", 2), &revision);
+    assert_eq!(status, 200);
+    let (_, seen) = open(address, &provider, true);
+    assert_eq!(seen["revision"], changing);
+    assert_eq!(seen["account"]["logins"][0]["password"], "new");
+    let other = &seen["ticket"];
+    assert_eq!(store(other, keys("other", 2), &changing).0, 409);
+    let body = json!({"ticket": other, "revision": changing}).to_string();
+    assert_eq!(send(address, "POST", "/api/v1/keys/delete", &body).0, 409);
+    let (status, revision) = store(&first, keys("new", 1), &changing);
+    assert_eq!(status, 200);
+    assert_eq!(store(other, keys("other", 2), &revision).0, 200);
+
+    // Only some logins at a time can change something.
+    let tickets: Vec<Value> = (0..5)
+        .map(|_| open(address, &provider, true).1["ticket"].clone())
+        .collect();
+    let status = |ticket: &Value| store(ticket, keys("x", 1), &Value::Null).0;
+    assert_eq!(status(&first), 401);
+    assert_eq!(status(&tickets[0]), 409);
 }
 
 #[test]

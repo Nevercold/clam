@@ -93,7 +93,7 @@ calls! {
     SendPairing => Empty, "pairing/send", MAX_PAIRING_REQUEST;
     ReceivePairing => PairingMessage, "pairing/receive", MAX_SMALL_REQUEST;
     OpenKeys => SealedKeys, "keys/open", MAX_SMALL_REQUEST;
-    StoreKeys => Empty, "keys/store", MAX_SMALL_REQUEST;
+    StoreKeys => StoredKeys, "keys/store", MAX_SMALL_REQUEST;
     DeleteKeys => Empty, "keys/delete", MAX_SMALL_REQUEST;
     SetPush => Empty, "push/set", MAX_SMALL_REQUEST;
     RegisterPush => PushHandle, "push/register", MAX_SMALL_REQUEST;
@@ -797,6 +797,8 @@ pub struct OpenedKeys {
     /// For [`StoreKeys`] and [`DeleteKeys`].
     pub ticket: Hash,
     pub account: Option<ManagedAccount>,
+    /// Changes with everything in `account`.
+    pub revision: Option<Hash>,
 }
 
 /// Replaces what the key server has. Works for 15 minutes after a login.
@@ -804,12 +806,22 @@ pub struct OpenedKeys {
 pub struct StoreKeys {
     pub ticket: Hash,
     pub account: ManagedAccount,
+    /// What the client has seen. Fails with [`ErrorCode::Conflict`] if there is
+    /// something else now.
+    pub replaces: Option<Hash>,
 }
 
-/// For an account that does not exist anymore. Uses up the ticket.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredKeys {
+    pub revision: Hash,
+}
+
+/// For an account that does not exist anymore.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeleteKeys {
     pub ticket: Hash,
+    /// Like `replaces` in [`StoreKeys`].
+    pub revision: Option<Hash>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -1941,6 +1941,30 @@ fn accounts_can_be_deleted() {
 }
 
 #[test]
+fn unconfirmed_deletions_are_no_success() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, _) = register(&server, "ada@example.org");
+    // The server keeps the statement for later.
+    hostile.handle(|name, request, forward| match name {
+        "account/delete" => serde_json::Value::Null,
+        _ => forward(request),
+    });
+    assert!(matches!(
+        ada.delete_account(PASSWORD),
+        Err(Error::DeletionUnconfirmed)
+    ));
+    hostile.behave();
+    // Nothing is lost here, and a new identity makes the statement worthless.
+    let old = ada.fingerprint();
+    ada.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    assert_ne!(ada.fingerprint(), old);
+    sync(&mut ada);
+}
+
+#[test]
 fn people_who_delete_their_account_are_removed_by_others() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
@@ -2607,6 +2631,56 @@ fn managed_accounts_are_not_created_twice() {
 }
 
 #[test]
+fn interrupted_setups_keep_their_keys() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (runtime, keys) = (Runtime::new().unwrap(), TempDir::new().unwrap());
+    let key_server = HostileServer::start(&key_server(&provider, &runtime, &keys));
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    let settings = OrgSso {
+        key_server: Some(key_server.url.clone()),
+        ..sso(&provider)
+    };
+    owner.set_sso(&id, Some(settings)).unwrap();
+    let link = owner.invite(&id, "Bob").unwrap();
+    provider.set_user("bob", "bob@example.org");
+
+    let stored = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = stored.clone();
+    key_server.handle(move |name, request, forward| {
+        if name == "keys/store" {
+            let login = request["account"]["logins"][0].clone();
+            seen.lock().unwrap().push(login["secret_key"].clone());
+        }
+        forward(request)
+    });
+    let mut setup = ManagedSetup::start(&link).unwrap();
+    setup.finish(&provider.browse(setup.url())).unwrap();
+    let directory = TempDir::new().unwrap();
+    // Someone else has this address, so the person corrects it.
+    let mut open = |email: &str| setup.open(directory.path(), email, PASSWORD, None);
+    for _ in 0..2 {
+        assert!(matches!(
+            open("ada@example.org"),
+            Err(Error::Refused(ErrorCode::Taken))
+        ));
+    }
+    let client = open("bob@example.org").unwrap();
+    assert_eq!(client.email(), "bob@example.org");
+    let stored = stored.lock().unwrap();
+    assert!(stored.len() >= 3);
+    assert!(stored.iter().all(|key| *key == stored[0]));
+
+    // Another device gets in with them.
+    let mut setup = ManagedSetup::start(&link).unwrap();
+    setup.finish(&provider.browse(setup.url())).unwrap();
+    assert!(setup.has_account());
+    let directory = TempDir::new().unwrap();
+    setup.open(directory.path(), "", PASSWORD, None).unwrap();
+}
+
+#[test]
 fn managed_accounts_can_be_deleted_and_created_again() {
     let provider = IdentityProvider::start();
     let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
@@ -2639,7 +2713,7 @@ fn managed_accounts_can_be_deleted_and_created_again() {
     let login = client.start_key_login().unwrap();
     let callback = provider.browse(login.url());
     client.finish_key_login(&login, &callback).unwrap();
-    client.delete_account(PASSWORD).unwrap();
+    assert!(client.delete_account(PASSWORD).unwrap());
     drop(client);
     assert_ne!(set_up(&directory).fingerprint(), fingerprint);
 }

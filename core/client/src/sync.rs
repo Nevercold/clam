@@ -97,6 +97,7 @@ impl Client {
             report.changed_contacts = self.changed_contacts(shared);
         }
         self.collect_garbage()?;
+        self.forget_old_keys();
         Ok(report)
     }
 

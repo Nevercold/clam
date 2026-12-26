@@ -34,6 +34,9 @@ pub enum VaultError {
     /// [`crate::Session::start_key_login`].
     #[error("a login for the key server is required")]
     KeyServerLogin,
+    /// It takes 15 minutes at most.
+    #[error("another device is replacing the keys of this account")]
+    KeysChanging,
     /// People need an account before they can join this organization.
     #[error("this organization has no key server")]
     NoKeyServer,
@@ -72,6 +75,10 @@ pub enum VaultError {
     /// Owners of an organization cannot delete their account.
     #[error("owners of an organization cannot delete their account")]
     OwnsOrganization,
+    /// The server may have done it anyway, or do it later. Whoever wants to keep
+    /// the account has to replace the identity.
+    #[error("the server has not confirmed that the account is deleted")]
+    DeletionUnconfirmed,
     #[error("the identity of this person has not been verified")]
     UnverifiedContact,
     #[error("the identity of this person has changed")]
@@ -111,6 +118,8 @@ impl From<Error> for VaultError {
             Error::IdentityReplaced => VaultError::IdentityReplaced,
             Error::KeysReplaced => VaultError::KeysReplaced,
             Error::KeyServerLogin => VaultError::KeyServerLogin,
+            Error::KeysChanging => VaultError::KeysChanging,
+            Error::DeletionUnconfirmed => VaultError::DeletionUnconfirmed,
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
             Error::AccountFork
@@ -183,6 +192,8 @@ mod tests {
             Error::IdentityReplaced => VaultError::IdentityReplaced,
             Error::KeysReplaced => VaultError::KeysReplaced,
             Error::KeyServerLogin => VaultError::KeyServerLogin,
+            Error::KeysChanging => VaultError::KeysChanging,
+            Error::DeletionUnconfirmed => VaultError::DeletionUnconfirmed,
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
             Error::InUse => VaultError::Other(_),

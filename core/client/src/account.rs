@@ -1020,7 +1020,10 @@ impl Client {
     /// from this device. A signed statement tells others to remove the user from
     /// their vaults and organizations. The client must not be used afterwards. Fails with
     /// [`Error::OwnsOrganization`] for owners.
-    pub fn delete_account(&mut self, password: &str) -> Result<(), Error> {
+    ///
+    /// Returns whether the key server has deleted its keys as well. Otherwise
+    /// its operator has to do that before the person can get another account.
+    pub fn delete_account(&mut self, password: &str) -> Result<bool, Error> {
         self.require_key_login()?;
         let capabilities = server_info(self.server())?.capabilities;
         if !capabilities.iter().any(|c| c == api::ACCOUNT_DELETION) {
@@ -1034,6 +1037,8 @@ impl Client {
         if organizations.iter().any(|o| o.role == Some(OrgRole::Owner)) {
             return Err(Error::OwnsOrganization);
         }
+        // Before anything is given up.
+        self.check_key_ticket()?;
         for organization in organizations {
             // Lets the others replace the keys right away. If it does not work,
             // an admin does it because of the statement.
@@ -1041,17 +1046,17 @@ impl Client {
                 return Err(Error::Network(e));
             }
         }
-        self.check_key_ticket()?;
         let statement = account_deletion(&self.user_id());
         let statement = self.identity.sign(Kind::AccountDeletion, statement);
-        match self.call(&api::DeleteAccount {
+        // From here on, the server can show the statement to others whenever it
+        // likes, no matter what it answers.
+        self.call(&api::DeleteAccount {
             statement: statement.encode().into(),
-        }) {
-            Err(Error::Refused(ErrorCode::Forbidden)) => return Err(Error::OwnsOrganization),
-            result => result?,
-        };
-        self.delete_stored_keys();
-        self.clear()
+        })
+        .map_err(|_| Error::DeletionUnconfirmed)?;
+        let is_forgotten = self.delete_stored_keys();
+        self.clear()?;
+        Ok(is_forgotten)
     }
 
     /// Ends the session on the server. Local data stays.

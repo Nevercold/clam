@@ -33,6 +33,11 @@ pub enum Error {
     /// organization.
     #[error("owners of an organization cannot delete their account")]
     OwnsOrganization,
+    /// The server may have done it anyway, or do it later. Whoever wants to keep
+    /// the account has to replace the identity, see
+    /// [`crate::Client::replace_identity`].
+    #[error("the server has not confirmed that the account is deleted")]
+    DeletionUnconfirmed,
     #[error("the home vault cannot be shared or deleted")]
     HomeVault,
     #[error("this is not a complete invitation link")]
@@ -59,6 +64,9 @@ pub enum Error {
     /// ones. See [`crate::Client::start_key_login`].
     #[error("a login for the key server is required")]
     KeyServerLogin,
+    /// The key server only lets one device at a time replace the keys.
+    #[error("another device is replacing the keys of this account")]
+    KeysChanging,
     #[error("this organization has no key server")]
     NoKeyServer,
     /// Another device removed this one from the account.

@@ -148,7 +148,7 @@ impl State {
         let mut payload = json!({
             "iss": self.issuer, "sub": subject, "aud": login["client_id"],
             "iat": now.as_secs(), "exp": now.as_secs() + 300,
-            "nonce": login["nonce"], "email": email,
+            "nonce": login["nonce"], "email": email, "email_verified": true,
         });
         if login.contains_key("max_age") {
             payload["auth_time"] = now.as_secs().into();
