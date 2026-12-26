@@ -134,6 +134,8 @@ pub struct OrganizationMember {
 pub struct JoinRequest {
     pub invitation_id: String,
     pub email: String,
+    /// Of the key that the member gets with this request.
+    pub fingerprint: String,
     /// Verified name from the identity provider.
     pub login: Option<String>,
     /// Whom the invitation was for.
@@ -208,6 +210,7 @@ pub(crate) fn organizations(client: &Client) -> Vec<Organization> {
                 .map(|request| JoinRequest {
                     invitation_id: to_hex(&request.invitation_id),
                     email: request.email,
+                    fingerprint: fingerprint(&request.fingerprint),
                     login: request.login,
                     note: request.note,
                     replaces: request.replaces.map(OrganizationRole::from),

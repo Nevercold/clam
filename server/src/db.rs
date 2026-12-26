@@ -288,6 +288,18 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE deleted_users ADD COLUMN statement BLOB;
 ",
+    // Members who use the organization themselves. The states can name anyone.
+    "
+    CREATE TABLE org_users (
+        org_id BLOB NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
+        user_id BLOB NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        PRIMARY KEY (org_id, user_id)
+    ) STRICT;
+    INSERT INTO org_users (org_id, user_id)
+        SELECT org_id, user_id FROM org_members JOIN users ON id = user_id;
+    ALTER TABLE orgs ADD COLUMN created_by BLOB REFERENCES users (id) ON DELETE SET NULL;
+    CREATE INDEX orgs_by_creator ON orgs (created_by);
+",
 ];
 
 pub struct Database(pub(crate) Connection);

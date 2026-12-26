@@ -544,7 +544,8 @@ pub(crate) fn blobs(
     Ok(api::Blobs { blobs })
 }
 
-/// Any member may upload, because any of them may have to repair the server.
+/// Members who can only read may have to repair a server that was restored. At
+/// other times they have nothing to upload.
 pub(crate) fn upload(
     tx: &Transaction,
     limit: u64,
@@ -553,6 +554,7 @@ pub(crate) fn upload(
 ) -> Result<api::Empty, Error> {
     let vault_id = request.vault_id.0;
     let may_write = role(tx, &vault_id, user_id)? >= Role::Write;
+    ensure(may_write || db::is_catching_up(tx)?, ErrorCode::Forbidden)?;
     storage::limited(tx, limit, &storage::payer(tx, &vault_id)?, || {
         for blob in &request.blobs {
             ensure(blob.0.len() <= api::MAX_BLOB, ErrorCode::Invalid)?;

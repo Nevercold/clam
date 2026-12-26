@@ -109,7 +109,7 @@ The server cannot read item lists, so it cannot check whether `blobs` and `relea
 
 ### Blobs
 
-Blobs are uploaded before the push that refers to them. Without such a push they are deleted after 30 days. A download contains at most 16 blobs.
+Blobs are uploaded before the push that refers to them. Members who can only read may upload during the 7 days after a restore, to put back what the server has lost. Without such a push they are deleted after 30 days. A download contains at most 16 blobs.
 
 ### Changes
 
@@ -194,11 +194,11 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 | Open connections | 10,000, and 500 per client address. Behind a proxy, 500 open requests per client address |
 | Time for the headers of a request | 60 seconds |
 | Time for a body | 30 seconds, and one more for each 16 KiB that have arrived, but at most one for each 64 KiB that the call allows |
-| States, member lists, manifests, grants and approvals per account | 128 MiB |
+| States, member lists, manifests, grants, approvals and emergency access per account | 128 MiB |
 
 IPv6 addresses count as the same client if their first 64 bits are the same.
 
-The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization who have joined with an account share the sum of their limits for its vaults. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
+The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization share the sum of their limits for its vaults, as soon as they have called `organization/get` for it themselves. A user can create 10 organizations, and another one fails with `storage_full`. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
 
 The server takes the client address from `X-Forwarded-For` only if it is configured to run behind a proxy, and only from loopback and private addresses. It then uses the last entry, which is the one the proxy added.
 

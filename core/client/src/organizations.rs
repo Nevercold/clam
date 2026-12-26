@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::client::now;
 use crate::key_server::{RECORD_TYPE, check_address};
-use crate::sharing::{verify_bundle, verify_deletions};
+use crate::sharing::{looks_like, verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
 use crate::vault::{ABOUT, Change, LocalVault, bytes, decode_all};
@@ -391,8 +391,9 @@ impl Client {
                     let contact = people.clone().find(|p| p.fingerprint == m.fingerprint);
                     // The server must not give the name of a contact to
                     // someone else.
-                    let email = user.map(|user| user.email.clone()).filter(|email| {
-                        !people.any(|p| p.user_id != m.user_id && p.email == email.to_lowercase())
+                    let email = user.map(|user| user.email.trim().to_lowercase());
+                    let email = email.filter(|email| {
+                        !people.any(|p| p.user_id != m.user_id && looks_like(&p.email, email))
                     });
                     OrgPerson {
                         user_id: m.user_id,

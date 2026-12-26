@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 use vault_crypto::KeyBundle;
 use vault_protocol as api;
 use vault_state::cbor::Value;
@@ -30,6 +32,34 @@ pub struct Contact {
 pub(crate) fn verify_bundle(user: &api::User, fingerprint: &Hash) -> Result<KeyBundle, Error> {
     let bundle = Signed::decode(&user.key_bundle.0)?;
     Ok(KeyBundle::verify(&bundle, &user.user_id.0, fingerprint, 1)?)
+}
+
+/// Characters that take no space, or that nobody can see.
+fn is_invisible(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || is_combining_mark(c)
+        || matches!(c,
+            '\u{ad}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether people could take one address for the other. The server must not be
+/// able to give a slightly different name of a contact to someone else. A
+/// letter of another alphabet counts as similar to every ASCII character, so
+/// this needs no table of all letters that look alike.
+pub(crate) fn looks_like(a: &str, b: &str) -> bool {
+    let simplify = |text: &str| -> Vec<char> {
+        let visible = text.nfkd().filter(|c| !is_invisible(*c));
+        let text: String = visible.flat_map(char::to_lowercase).collect();
+        let text = text.replace('0', "o").replace('1', "l");
+        text.replace("rn", "m").replace("vv", "w").chars().collect()
+    };
+    let (a, b) = (simplify(a), simplify(b));
+    let similar = |(a, b): (&char, &char)| a == b || a.is_ascii() != b.is_ascii();
+    a.len() == b.len() && a.iter().zip(&b).all(similar)
 }
 
 /// Users who have signed that they have deleted their account, with their
@@ -369,5 +399,40 @@ impl Client {
             }
         }
         Err(Error::Busy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like;
+
+    #[test]
+    fn similar_addresses_are_found() {
+        let contact = "marina1@example.org";
+        for other in [
+            "marina1@example.org",
+            "MARINA1@example.org ",
+            "marina1\u{200b}@example.org",
+            "m\u{430}rina1@example.org",
+            "\u{ff4d}arina1@example.org",
+            "marin\u{e0}1@example.org",
+            "marina1@ex\u{ad}ample.org",
+            "marinal@example.org",
+            "rnarina1@example.0rg",
+        ] {
+            assert!(looks_like(contact, other), "{other}");
+            assert!(looks_like(other, contact), "{other}");
+        }
+        for other in [
+            "marina2@example.org",
+            "marina@example.org",
+            "marina1@example.com",
+            "",
+        ] {
+            assert!(!looks_like(contact, other), "{other}");
+        }
+        let name = "\u{43e}\u{43b}\u{44f}@example.org";
+        assert!(looks_like(name, name));
+        assert!(!looks_like(name, "\u{430}\u{43d}\u{44f}@example.org"));
     }
 }

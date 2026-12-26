@@ -1951,6 +1951,54 @@ fn people_who_delete_their_account_are_removed_by_others() {
 }
 
 #[test]
+fn the_storage_of_organizations_is_limited() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let (mut guest, _) = register(&server, "ben@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    let joined = || server.count("SELECT count(*) FROM org_users");
+    let link = owner.invite(&id, "Ben").unwrap();
+    guest.join_organization(&link, None).unwrap();
+    sync(&mut owner);
+    let request = organization(&owner).requests.remove(0);
+    owner.accept_request(&id, &request.invitation_id).unwrap();
+    // The owner alone cannot say that someone belongs to it.
+    assert_eq!(server.count("SELECT count(*) FROM org_members"), 2);
+    assert_eq!(joined(), 1);
+    sync(&mut guest);
+    assert_eq!(joined(), 2);
+
+    // Members who only read have nothing to upload.
+    let vault = owner.create_organization_vault(&id, "Servers").unwrap();
+    let user = own_id(&guest);
+    let mut upload = |role: Role| {
+        owner.share_organization_vault(&vault, &user, role).unwrap();
+        sync(&mut guest);
+        let call = api::UploadBlobs {
+            vault_id: vault.into(),
+            blobs: vec![vec![1; 100].into()],
+        };
+        hostile.call(&call).err()
+    };
+    assert_eq!(upload(Role::Read), Some(ErrorCode::Forbidden));
+    assert_eq!(upload(Role::Write), None);
+
+    owner.remove_organization_member(&id, &user).unwrap();
+    assert_eq!(joined(), 1);
+    for number in 2..=10 {
+        owner.create_organization(&number.to_string()).unwrap();
+    }
+    assert!(matches!(
+        owner.create_organization("Too many"),
+        Err(Error::Refused(ErrorCode::StorageFull))
+    ));
+    owner.delete_organization(&id, PASSWORD).unwrap();
+    owner.create_organization("Another").unwrap();
+}
+
+#[test]
 fn people_who_come_back_have_lost_their_vaults() {
     let server = Server::new(RegistrationMode::Open);
     let [mut owner, mut admin, mut member] = team(&server);
@@ -2921,7 +2969,8 @@ fn servers_cannot_exchange_the_names_of_contacts() {
             if user["email"] == email.as_str() {
                 user["email"] = other.as_str().into();
             } else if user["email"] == other.as_str() {
-                user["email"] = email.as_str().into();
+                // Looks the same with an invisible character.
+                user["email"] = format!("\u{200b}{email}").into();
             }
         }
     });
@@ -3234,6 +3283,19 @@ fn people_who_only_read_cannot_keep_blobs() {
         vault_id,
         blobs: vec![blob.into()],
     };
+    let refused = hostile.call(&upload);
+    assert_eq!(refused.err(), Some(ErrorCode::Forbidden));
+    // Except on a restored server, which may miss the blobs of others.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    rusqlite::Connection::open(&server.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('restored_at', ?1)",
+            [(now.as_secs() as i64).to_be_bytes()],
+        )
+        .unwrap();
     hostile.call(&upload).unwrap();
     hostile.call(&push(vec![hash.into()], Vec::new())).unwrap();
     let kept = "SELECT count(*) FROM blobs WHERE length(data) = 1000 AND released_at IS NULL";

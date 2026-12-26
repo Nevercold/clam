@@ -164,11 +164,11 @@ Each user stores the `org_id` and the hash from the link in their home vault, so
 
 Whoever has the link chooses the `user_id` in the request, and the server says which email address belongs to it. An ordinary invitation MUST therefore only add an entry. The admin's client refuses it if the `user_id` is already in the state. Otherwise an invited person who works together with the server could put their own fingerprint into the entry of an owner.
 
-Members who have replaced their identity need an invitation that was made for them. The admin's client stores their `user_id` with the secret, refuses requests with another one, and replaces the fingerprint in their entry after the admin has confirmed that. The role stays the same. Owners cannot be replaced this way. They are removed, which also replaces the root key, and then invited as new members.
+Members who have replaced their identity need an invitation that was made for them. The admin's client stores their `user_id` with the secret, refuses requests with another one, and replaces the fingerprint in their entry after the admin has confirmed that. It shows the new fingerprint before. The role stays the same. Owners cannot be replaced this way. They are removed, which also replaces the root key, and then invited as new members.
 
 The link authenticates both sides: the organization through the hash, and the new member through the secret. Whoever sees the link before it is used can take the place of the invited person, so admins see the email address of the account before they confirm.
 
-The state only has the `user_id` and the fingerprint of each member. The email addresses come from the server, which could exchange them, so that an owner appoints the wrong person. Clients show the address that the user has stored for a contact with this fingerprint, and never show the address of a contact for anyone else. Before the user makes someone an admin or owner who is not a contact, clients SHOULD show the fingerprint.
+The state only has the `user_id` and the fingerprint of each member. The email addresses come from the server, which could exchange them, so that an owner appoints the wrong person. Clients show the address that the user has stored for a contact with this fingerprint, and never show the address of a contact for anyone else. This includes addresses that only look the same, for example with invisible characters or letters of another alphabet. Before the user makes someone an admin or owner who is not a contact, clients SHOULD show the fingerprint.
 
 ## 8. Single sign-on
 

@@ -17,6 +17,8 @@ const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Open invitations of one admin.
 const MAX_INVITATIONS: i64 = 200;
 const MAX_TOKEN: usize = 32 << 10;
+/// Organizations that one user can create. Each has a storage limit of its own.
+const MAX_ORGANIZATIONS: i64 = 10;
 /// Open invitations are valid until they are deleted.
 const FOREVER: i64 = 253_402_300_799;
 /// Requests that are waiting for a confirmation service.
@@ -114,11 +116,14 @@ fn store(
             "UPDATE orgs SET sso_issuer = ?2 WHERE id = ?1",
             params![current.org_id, current.sso.as_ref().map(|sso| &sso.issuer)],
         )?;
-        tx.execute(
+        for query in [
             "DELETE FROM org_logins WHERE org_id = ?1 AND user_id NOT IN
                 (SELECT user_id FROM org_members WHERE org_id = ?1)",
-            [current.org_id],
-        )?;
+            "DELETE FROM org_users WHERE org_id = ?1 AND user_id NOT IN
+                (SELECT user_id FROM org_members WHERE org_id = ?1)",
+        ] {
+            tx.execute(query, [current.org_id])?;
+        }
         // It was made for a state that is not the newest one anymore.
         tx.execute(
             "DELETE FROM org_proposals WHERE org_id = ?1",
@@ -225,15 +230,32 @@ pub(crate) fn create(
         member.is_some_and(|m| m.role == OrgRole::Owner),
         ErrorCode::Forbidden,
     )?;
+    let created: i64 = tx.query_row(
+        "SELECT count(*) FROM orgs WHERE created_by = ?1",
+        [user_id],
+        |row| row.get(0),
+    )?;
+    ensure(created < MAX_ORGANIZATIONS, ErrorCode::StorageFull)?;
     tx.execute(
-        "INSERT INTO orgs (id, genesis) VALUES (?1, ?2)",
-        params![org_id, request.genesis.0],
+        "INSERT INTO orgs (id, genesis, created_by) VALUES (?1, ?2, ?3)",
+        params![org_id, request.genesis.0, user_id],
     )?;
     store(tx, &organization, 0, &request.states, &request.approvals)?;
+    set_joined(tx, &org_id, user_id)?;
     for vault in request.vaults {
         vaults::create(tx, config.storage_limit, user_id, vault)?;
     }
     Ok(api::Empty {})
+}
+
+/// Remembers that a member uses the organization, so that they add to its
+/// storage. Clients only ask for organizations that the user has joined.
+fn set_joined(tx: &Transaction, org_id: &Hash, user_id: &Id) -> Result<(), Error> {
+    tx.execute(
+        "INSERT OR IGNORE INTO org_users (org_id, user_id) VALUES (?1, ?2)",
+        params![org_id, user_id],
+    )?;
+    Ok(())
 }
 
 /// Any member may bring the server up to date. Whether the change is allowed
@@ -320,7 +342,11 @@ pub(crate) fn get(
             )?;
             OrgRole::Member
         }
-        (role, _) => role?,
+        (role, _) => {
+            let role = role?;
+            set_joined(tx, &org_id, user_id)?;
+            role
+        }
     };
     let genesis: Vec<u8> =
         tx.query_row("SELECT genesis FROM orgs WHERE id = ?1", [org_id], |row| {

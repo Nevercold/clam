@@ -1,7 +1,7 @@
 //! Limits how much each account can store.
 //!
 //! A vault counts for its owner, no matter who uploads something. The members of
-//! an organization share the sum of their limits for its vaults.
+//! an organization who use it share the sum of their limits for its vaults.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use vault_protocol::ErrorCode;
@@ -14,7 +14,8 @@ use crate::app::ensure;
 /// could save a password after filling the storage with attachments.
 const SMALL: u64 = 256 * 1024;
 
-/// Signed states, member lists, grants and headers of one account. They do not
+/// Signed states, member lists, grants, headers and emergency access of one
+/// account. They do not
 /// count towards the limit, so that a full account can still remove a device.
 /// Normal use stays far below this.
 const MAX_METADATA: u64 = 128 << 20;
@@ -38,13 +39,14 @@ pub(crate) enum Payer {
 
 impl Payer {
     /// How many accounts share the limit. The states of an organization can
-    /// name anyone, so only those that exist count.
+    /// name anyone, so only those who have joined it themselves count.
     fn accounts(&self, tx: &Transaction) -> Result<u64, Error> {
         let Payer::Organization(id) = self else {
             return Ok(1);
         };
         let members: i64 = tx.query_row(
-            "SELECT count(*) FROM org_members JOIN users ON id = user_id WHERE org_id = ?1",
+            "SELECT count(*) FROM org_members JOIN org_users USING (org_id, user_id)
+             WHERE org_id = ?1",
             [id],
             |row| row.get(0),
         )?;
@@ -82,6 +84,7 @@ fn usage(tx: &Transaction, payer: &Payer) -> Result<Usage, Error> {
             UNION ALL SELECT length(data) FROM member_lists WHERE vault_id IN v
             UNION ALL SELECT length(data) FROM grants WHERE vault_id IN v
             UNION ALL SELECT length(data) FROM account_states WHERE user_id = ?1
+            UNION ALL SELECT length(data) FROM emergency WHERE owner_id = ?1
             UNION ALL SELECT length(data) FROM org_states WHERE org_id = ?1
             UNION ALL SELECT length(data) FROM org_approvals WHERE org_id = ?1)",
         owned,
@@ -173,6 +176,7 @@ fn is_allowed(limit: u64, before: Usage, after: Usage) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -185,6 +189,33 @@ mod tests {
             metadata: 0,
         };
         is_allowed(100 * MB, usage(before), usage(after))
+    }
+
+    #[test]
+    fn emergency_access_counts_for_the_owner() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let mut connection = crate::Database::open(&directory.path().join("vault.db"))
+            .unwrap()
+            .0;
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        let (owner, contact) = ([1; 16], [2; 16]);
+        let put = |size: usize| {
+            limited_metadata(&tx, 1, &Payer::User(owner), || {
+                tx.execute(
+                    "INSERT OR REPLACE INTO emergency VALUES (?1, ?2, 7, zeroblob(?3), NULL)",
+                    params![owner, contact, size as i64],
+                )?;
+                Ok(())
+            })
+        };
+        put(1000).unwrap();
+        assert_eq!(usage(&tx, &Payer::User(owner)).unwrap().metadata, 1000);
+        assert_eq!(usage(&tx, &Payer::User(contact)).unwrap().metadata, 0);
+        let full = put(MAX_METADATA as usize + 1);
+        assert!(matches!(full, Err(Error::Rejected(ErrorCode::StorageFull))));
     }
 
     #[test]

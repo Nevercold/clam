@@ -112,7 +112,12 @@ fn router(app: Arc<App>) -> Router {
     r = private::<api::ListMembers>(r, |_, tx, s, c| vaults::members(tx, &s.user_id, c));
 
     r = private::<api::ListEmergency>(r, |_, tx, s, _| emergency::list(tx, &s.user_id));
-    r = private::<api::PutEmergency>(r, |_, tx, s, c| emergency::put(tx, s, c));
+    r = private::<api::PutEmergency>(r, |app, tx, s, c| {
+        let limit = app.config.storage_limit;
+        storage::limited_metadata(tx, limit, &Payer::User(s.user_id), || {
+            emergency::put(tx, s, c)
+        })
+    });
     r = private::<api::DeleteEmergency>(r, |_, tx, s, c| emergency::delete(tx, s, c));
     r = private::<api::RequestEmergency>(r, |_, tx, s, c| emergency::request(tx, s, c));
     r = private::<api::RefuseEmergency>(r, |_, tx, s, c| emergency::refuse(tx, s, c));

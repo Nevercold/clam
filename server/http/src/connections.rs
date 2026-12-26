@@ -331,7 +331,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         // The connection ends, although the client did not ask for that.
         let refused = send(address, &request("192.0.2.1")).await;
-        assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+        assert!(refused.starts_with("HTTP/1.1 429"));
         let other = request("192.0.2.2").replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
         assert!(send(address, &other).await.ends_with("hello"));
     }
