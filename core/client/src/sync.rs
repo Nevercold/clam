@@ -122,7 +122,11 @@ impl Client {
         self.take_pending()?;
         self.sync_account()?;
         let mut report = self.sync_vaults()?;
-        self.maintain_organizations()?;
+        for (id, error) in self.maintain_organizations()? {
+            if report.problems.iter().all(|(known, _)| *known != id) {
+                report.problems.push((id, error));
+            }
+        }
         if self.state.offer_files {
             self.offer_files()?;
         }
@@ -372,7 +376,14 @@ impl Client {
                     }
                     Ok(())
                 }
-                Received::ServerBehind => self.catch_up(id),
+                Received::ServerBehind => {
+                    let head = Signed::decode(&remote.manifest.0)?;
+                    let head = vault_state::hash(
+                        vault_state::Kind::Manifest,
+                        head.verify(vault_state::Kind::Manifest)?.0,
+                    );
+                    self.catch_up(id, &head)
+                }
                 Received::Merged(prepared) => {
                     let mut grants = vec![vault.own_grant(&prepared, &self.keys())?];
                     if prepared.new_key {
@@ -458,12 +469,13 @@ impl Client {
         Ok(())
     }
 
-    /// Uploads our last published state to a server that has an older one.
-    fn catch_up(&self, id: &Hash) -> Result<(), Error> {
+    /// Uploads our last published state to a server that has the one with this
+    /// hash, which can also be the same.
+    fn catch_up(&self, id: &Hash, head: &Hash) -> Result<(), Error> {
         let vault = self.vault(id)?;
         let (epoch, key) = vault.key()?;
         let grant = own_grant(&self.account_key, &self.user_id(), id, epoch, key)?;
-        let mut push = vault.full_push(&self.identity, vec![grant])?;
+        let mut push = vault.catch_up_push(&self.identity, head, vec![grant])?;
         self.upload_missing(id, &mut push)?;
         self.send(id, push)
     }
@@ -476,7 +488,7 @@ impl Client {
             }
             // Other errors mean that the vault has a problem that the report
             // mentions, or that it has just changed.
-            if let Err(Error::Network(e)) = self.catch_up(id) {
+            if let Err(Error::Network(e)) = self.catch_up(id, vault.state.head()) {
                 return Err(Error::Network(e));
             }
         }
@@ -494,7 +506,9 @@ impl Client {
         self.state.kept.retain(|id, _| vaults.contains_key(&id.0));
         let mut done = Vec::new();
         for (id, vault) in &self.vaults {
-            let epoch = vault.key()?.0;
+            let Ok((epoch, _)) = vault.key() else {
+                continue;
+            };
             let last = self.state.kept.get(&(*id).into());
             let is_recent = last.is_some_and(|(earlier, known)| {
                 *known == epoch && *earlier <= time && time - earlier < KEEP_INTERVAL
@@ -502,7 +516,7 @@ impl Client {
             if is_recent {
                 continue;
             }
-            let Some(request) = vault.kept(&own) else {
+            let Some(request) = vault.kept(&self.store, &own) else {
                 continue;
             };
             match self.call(&request) {
@@ -714,7 +728,7 @@ impl Client {
             // The server only takes blobs for vaults it knows.
             request.push.blobs.clear();
             self.call(&request)?;
-            self.catch_up(id)?;
+            self.catch_up(id, self.vault(id)?.state.head())?;
             return self.sync_vault(id);
         }
         if let Some(vault) = self.vaults.get_mut(id) {

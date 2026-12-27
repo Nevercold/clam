@@ -34,7 +34,7 @@ const INVITATION_TYPE: &str = "organization-invitation";
 const STATE: &str = "state";
 /// Starts the names of the fields with the newest state of each device.
 const DEVICE_STATE: &str = "state.";
-/// Starts the names of the fields of [`KEYS`] with one pair of keys each.
+/// Starts the names of the fields with one pair of keys each.
 const ROOT: &str = "root.";
 
 /// Start of a link. It opens the app and not a page of the server, which could
@@ -887,15 +887,25 @@ impl Client {
 
     /// Removes people who have deleted their account, brings the vaults the user
     /// manages in line with the newest states, and finishes the replacement of
-    /// root keys. Problems are tried again with the
-    /// next sync.
-    pub(crate) fn maintain_organizations(&mut self) -> Result<(), Error> {
+    /// root keys. Problems are tried again with the next sync. Returns those that
+    /// keep root keys in use which a former owner may know, by owners vault.
+    pub(crate) fn maintain_organizations(&mut self) -> Result<Vec<(Hash, Error)>, Error> {
         let ids: Vec<Hash> = self.organizations.keys().copied().collect();
+        let mut problems = Vec::new();
         for id in ids {
-            for result in [self.remove_deleted(&id), self.continue_replacement(&id)] {
-                if let Err(Error::Network(e)) = result {
-                    return Err(Error::Network(e));
+            if let Err(Error::Network(e)) = self.remove_deleted(&id) {
+                return Err(Error::Network(e));
+            }
+            match self.continue_replacement(&id) {
+                Ok(()) | Err(Error::Busy) => {}
+                Err(Error::Network(e)) => return Err(Error::Network(e)),
+                Err(Error::Refused(ErrorCode::Conflict | ErrorCode::LoginRequired)) => {}
+                // The user already knows if there are two histories.
+                Err(error) if self.require_one_history(&id).is_ok() => {
+                    let vault_id = self.organization(&id)?.state.current().owners_vault;
+                    problems.push((vault_id, error));
                 }
+                Err(_) => {}
             }
         }
         let vaults: Vec<Hash> = self.vaults.keys().copied().collect();
@@ -904,7 +914,7 @@ impl Client {
                 return Err(Error::Network(e));
             }
         }
-        Ok(())
+        Ok(problems)
     }
 
     /// Owners cannot delete their account, so a statement by one says that the
@@ -958,7 +968,10 @@ impl Client {
         }
         let members = current_members(list, &organization);
         let signer = vault.list_signer()?;
-        let up_to_date = members == list.members
+        // Nobody could replace the root key otherwise.
+        let is_safe = state.owners_vault != *id || self.is_new_enough(&organization);
+        let up_to_date = is_safe
+            && members == list.members
             && (signer == state.root || state.role_of(&signer) >= Some(OrgRole::Admin))
             && named.root == state.root
             && named.recovery_key == state.recovery_key;
@@ -1017,34 +1030,30 @@ impl Client {
         found.into_values().collect()
     }
 
-    fn stored_keys(&self, state: &OrgState, field: &str) -> Option<OrgKeys> {
-        let vault = self.vaults.get(&state.owners_vault)?;
-        let keys = match vault.item(&KEYS)?.get(field)? {
-            Value::Array(values) => values.first()?,
-            keys => keys,
-        };
-        match keys {
-            Value::Bytes(keys) => OrgKeys::from_bytes(keys).ok(),
-            _ => None,
-        }
-    }
-
     /// New keys that a current owner has chosen. A former owner can have left
     /// some as well, or can have approved theirs, so nobody may have lost the
-    /// role since.
+    /// role since. If there are several, all clients take the same ones.
     fn proposed_keys(&self, organization: &Organization) -> Option<OrgKeys> {
+        let vault = self.vaults.get(&organization.current().owners_vault)?;
+        let items = vault.items().map(|(_, item, _)| item);
+        items
+            .filter(|item| item.text("type") == Some(KEYS_TYPE))
+            .filter_map(|item| Self::check_proposal(organization, item.get("next")?))
+            .min_by_key(OrgKeys::root)
+    }
+
+    fn check_proposal(organization: &Organization, next: &Value) -> Option<OrgKeys> {
         let current = organization.current();
-        let keys = self.stored_keys(current, "next")?;
+        let Value::Array(values) = next else {
+            return None;
+        };
+        let [Value::Bytes(keys), Value::Bytes(approval)] = values.as_slice() else {
+            return None;
+        };
+        let keys = OrgKeys::from_bytes(keys).ok()?;
         if keys.root() == current.root {
             return None;
         }
-        let item = self.vaults.get(&current.owners_vault)?.item(&KEYS)?;
-        let Value::Array(values) = item.get("next")? else {
-            return None;
-        };
-        let [_, Value::Bytes(approval)] = values.as_slice() else {
-            return None;
-        };
         let approval = Signed::decode(approval).ok()?;
         let (approved, signer) = vault_state::verify_approval(&approval).ok()?;
         if current.role_of(&signer) != Some(OrgRole::Owner) {
@@ -1065,10 +1074,13 @@ impl Client {
         keys: &OrgKeys,
         next: Option<(&OrgKeys, Signed)>,
     ) -> Result<(), Error> {
-        self.write(vault_id, KEYS, |item| {
+        // Another item each time. A former owner can have filled the others.
+        let id = match &next {
+            Some(_) => vault_crypto::random()?,
+            None => KEYS,
+        };
+        self.write(vault_id, id, |item| {
             item.set_text("type", KEYS_TYPE)?;
-            // Two devices can store different ones at the same time. Each has a
-            // field of its own, so that none gets lost.
             for keys in std::iter::once(keys).chain(next.as_ref().map(|(next, _)| *next)) {
                 let hash = vault_crypto::blob_hash(&keys.to_bytes());
                 let name = format!("{ROOT}{}", api::Hash::from(hash));
@@ -1348,7 +1360,7 @@ impl Client {
         if replace_root {
             self.replace_organization_keys(id)?;
         }
-        self.maintain_organizations()
+        self.maintain_organizations().map(drop)
     }
 
     pub fn leave_organization(&mut self, id: &Hash) -> Result<(), Error> {
@@ -1418,7 +1430,7 @@ impl Client {
         });
         self.replacing = None;
         result?;
-        self.maintain_organizations()
+        self.maintain_organizations().map(drop)
     }
 
     /// Whether no former owner can have the key of the owners vault. The server
@@ -1489,6 +1501,10 @@ impl Client {
         let org = self.organization(id)?;
         let state = org.state.current();
         if !org.data.available || self.own_role(state) != Some(OrgRole::Owner) {
+            return Ok(());
+        }
+        // They could get lost with this device otherwise.
+        if self.vault(&state.owners_vault)?.has_changes() {
             return Ok(());
         }
         let (Some(next), Some(keys)) = (self.proposed_keys(&org.state), self.org_keys(id).ok())
@@ -1809,7 +1825,7 @@ impl Client {
         })?;
         self.forget_invitation(invitation_id)?;
         self.refresh_organization(id)?;
-        self.maintain_organizations()
+        self.maintain_organizations().map(drop)
     }
 
     // Confirmation service

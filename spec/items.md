@@ -150,7 +150,7 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 - A list with another version cannot be read either. A new version therefore needs a new version of the manifest first, which older clients refuse without such a consequence.
 - A client goes on without items whose blobs the server does not have, tells the user and tries again with every sync. Someone who may write can publish invented hashes. If the `vault_key` is replaced meanwhile, the entry keeps its old blob, which clients then try to open with the keys they have kept. This does not apply to a vault that never had other members, such as the home vault, because its records decide whom a client trusts. A missing blob never makes an older version count, see below.
 
-- If the encrypted list has more than 4 MiB, a client that replaces the `vault_key` only keeps the entries of items it can read. Nobody has that many items, but someone who may write can add entries until nobody else except managers can change anything. An old copy of a deleted item can come back in this case.
+- Clients never leave out entries, not even those that nobody can read. The device that did it might only miss a key or a blob that others have.
 
 ### Merging lists
 

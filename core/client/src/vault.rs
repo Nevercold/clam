@@ -25,8 +25,6 @@ pub(crate) const ABOUT: Id = [0; 16];
 /// Starts the names of fields of [`ABOUT`], one for each time that someone who
 /// is not a member has lost access. They stay forever.
 pub(crate) const REVOKED: &str = "key.revoked.";
-/// Lists above this size only keep what can be read when the key is replaced.
-const LARGE_LIST: usize = (4 << 20) + 1024;
 /// Stands for all of them that knew the current key.
 pub(crate) const KEY_REPLACED: &str = "key.replaced";
 /// The owner replaces a larger [`ABOUT`]. Otherwise someone who may write could
@@ -696,11 +694,11 @@ impl LocalVault {
         &self,
         store: &Store,
         key: &VaultKey,
-        theirs: Option<&Entry>,
+        (their_key, theirs): (&VaultKey, Option<&Entry>),
         list: &mut ItemList,
     ) -> Result<(), Error> {
         let open = |entry: &Entry| {
-            let mut keys = std::iter::once(key).chain(self.keys.values().rev());
+            let mut keys = [key, their_key].into_iter().chain(self.keys.values().rev());
             keys.find_map(|key| open_item(store, key, *self.id(), ABOUT, entry).ok())
         };
         let entry = list.entries.get(&ABOUT).copied();
@@ -921,7 +919,7 @@ impl LocalVault {
         .run(base, &self.working, &their_list)?;
         if self.owner().is_some() && role >= Some(Role::Write) {
             let theirs = their_list.entries.get(&ABOUT);
-            self.keep_revocations(store, &target, theirs, &mut merged)?;
+            self.keep_revocations(store, &target, (&their_key, theirs), &mut merged)?;
         }
 
         if !forked {
@@ -959,12 +957,21 @@ impl LocalVault {
     }
 
     /// Everything the published state needs, for the server to delete the rest.
-    /// In a vault that never had other members, there is nothing else.
-    pub fn kept(&self, own: &Hash) -> Option<api::KeepBlobs> {
-        let is_shared = self.state.members().number > 1;
+    /// In a vault that never had other members, there is nothing else. An item
+    /// that only this device cannot read may have attachments.
+    pub fn kept(&self, store: &Store, own: &Hash) -> Option<api::KeepBlobs> {
+        let members = self.state.members();
+        let is_shared = members.number > 1 || members.members.len() > 1;
+        let mut entries = self.published.entries.values();
+        let is_readable = entries.all(|entry| {
+            entry.is_purged()
+                || self.files.contains_key(&entry.blob)
+                || !store.has_blob(&entry.blob)
+        });
         let blobs = self.needed(&self.published);
         (self.available
             && is_shared
+            && is_readable
             && self.role(own) >= Some(Role::Manage)
             && blobs.len() <= api::MAX_KEPT)
             .then(|| api::KeepBlobs {
@@ -1002,12 +1009,6 @@ impl LocalVault {
 
         if change.new_key {
             key = next_key(epoch)?;
-            // Nobody has that many items. Someone has filled the list, so that
-            // people who may only write cannot change anything anymore.
-            if self.item_list.0.len() > LARGE_LIST {
-                list.entries
-                    .retain(|id, _| *id == ABOUT || self.items.contains_key(id));
-            }
             for (id, entry) in &mut list.entries {
                 // Unreadable items stay as they are.
                 let about = change.about.as_ref().filter(|_| *id == ABOUT);
@@ -1151,10 +1152,12 @@ impl LocalVault {
         grants: Vec<api::Grant>,
     ) -> Result<api::Push, Error> {
         let mut push = self.push(prepared, grants)?;
-        // The server has its own ones. All together could be too large.
-        let known: HashSet<&[u8]> = prepared.headers.iter().map(Vec::as_slice).collect();
-        push.headers = self.header_payloads();
-        push.headers.retain(|h| !known.contains(h.0.as_slice()));
+        let theirs = prepared.headers.iter();
+        let theirs =
+            theirs.map(|payload| Ok((hash(Kind::Manifest, payload), Manifest::decode(payload)?)));
+        let theirs: Vec<(Hash, Manifest)> = theirs.collect::<Result<_, Error>>()?;
+        let head = theirs.last().map(|(head, _)| *head);
+        push.headers = self.headers_since(head.as_ref(), &theirs);
         push.lists = self.lists.clone();
         for list in &prepared.lists {
             if decode_list(list)?.number > self.state.members().number {
@@ -1200,6 +1203,43 @@ impl LocalVault {
             grants,
             recovery: None,
         }
+    }
+
+    /// Our manifests without those that a server with this head has. All
+    /// together could be too large for a request.
+    fn headers_since(&self, head: Option<&Hash>, others: &[(Hash, Manifest)]) -> Vec<api::Bytes> {
+        let mut parents: HashMap<&Hash, &[Hash]> = HashMap::new();
+        for (hash, header) in self
+            .state
+            .headers()
+            .chain(others.iter().map(|(h, m)| (h, m)))
+        {
+            parents.insert(hash, &header.parents);
+        }
+        let mut known = HashSet::new();
+        let mut pending: Vec<Hash> = head.into_iter().copied().collect();
+        while let Some(hash) = pending.pop() {
+            if known.insert(hash) {
+                pending.extend(parents.get(&hash).copied().unwrap_or_default());
+            }
+        }
+        let ours = self
+            .state
+            .headers()
+            .filter(|(hash, _)| !known.contains(*hash));
+        ours.map(|(_, header)| header.encode().into()).collect()
+    }
+
+    /// What a server needs that has an earlier state of ours.
+    pub fn catch_up_push(
+        &self,
+        identity: &Identity,
+        head: &Hash,
+        grants: Vec<api::Grant>,
+    ) -> Result<api::Push, Error> {
+        let mut push = self.full_push(identity, grants)?;
+        push.headers = self.headers_since(Some(head), &[]);
+        Ok(push)
     }
 
     fn header_payloads(&self) -> Vec<api::Bytes> {

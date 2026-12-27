@@ -120,15 +120,22 @@ The server cannot read item lists, so it cannot check whether `blobs` and `relea
 It refuses these changes with `forbidden` if neither the user nor the signer of the manifest has the role `manage` or `owner`:
 
 - a higher `key_epoch`, see the [state model](state-model.md#5-manifest-manifest)
-- an item list of more than 8 MiB and 1 KiB, so that there is always room for the change that removes the author. In a vault with a larger one, only managers can make changes until it is smaller again. See [items](items.md#5-item-list) for how that happens.
+- an item list of more than 8 MiB and 1 KiB, so that there is always room for the change that removes the author. In a vault with a larger one, only managers can make changes until it is smaller again.
 
 ### Blobs
 
 Blobs are uploaded before the push that refers to them. Members who can only read may upload during the 7 days after a restore, to put back what the server has lost. Without such a push they are deleted after 30 days. A download contains at most 16 blobs.
 
-`vault/blobs/keep` contains the hash of the newest manifest and up to 500,000 hashes. The server keeps these blobs, and deletes all others of the vault after 30 days. If there is a newer manifest, the answer is `conflict`. Clients of managers call it once a day for each vault that has had other members, and after they have replaced the key. This also deletes what writers no longer use.
+`vault/blobs/keep` contains the hash of the newest manifest and up to 500,000 hashes. The server keeps these blobs, and deletes all others of the vault after 30 days. If there is a newer manifest, the answer is `conflict`. Clients of managers call it once a day for each vault that has had other members, and after they have replaced the key. This also deletes what writers no longer use. They leave it out as long as the vault has an item that they have loaded but cannot decrypt, because it may have attachments.
 
-Members who do not manage a vault can only fill three quarters of the storage of its owner, and nine tenths with uploads of at most 256 KiB. So there is always room to remove them, which needs all items encrypted with a new key.
+Members who do not manage a vault can only fill three quarters of the storage of its owner, and nine tenths with uploads of at most 256 KiB. Their uploads and references also fail if everything in use, plus everything stored, would be more than twice the limit. So there is always room to remove them, which needs all items encrypted with a new key.
+
+The right to write is still a matter of trust. Someone who has it can:
+
+- fill their part of the storage, the list of a vault or the space for manifests, so that other writers cannot change anything in the vaults of this owner. Managers still can.
+- add items that nobody can read. They stay in the list, and also keep unused blobs of the vault from being deleted.
+
+If that happens, the owner removes the person and copies the items to a new vault.
 
 ### Changes
 

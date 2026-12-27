@@ -193,6 +193,7 @@ fn is_allowed(limit: u64, is_manager: bool, before: Usage, after: Usage) -> bool
     if added == 0 && after.current <= before.current {
         return true;
     }
+    let whole = limit;
     let limit = match (is_manager, added <= SMALL) {
         (true, true) => limit.saturating_add(limit / 10),
         (true, false) => limit,
@@ -201,7 +202,10 @@ fn is_allowed(limit: u64, is_manager: bool, before: Usage, after: Usage) -> bool
     };
     // New blobs do not belong to the current ones before the push.
     let current = after.current.max(before.current.saturating_add(added));
-    current <= limit && after.total <= limit.saturating_mul(2)
+    // Whoever removes a writer has to encrypt everything again, which needs as
+    // much space as there is in use, before the old blobs are deleted.
+    let has_room = is_manager || after.total.saturating_add(current) <= whole.saturating_mul(2);
+    current <= limit && after.total <= limit.saturating_mul(2) && has_room
 }
 
 #[cfg(test)]
@@ -237,6 +241,10 @@ mod tests {
         assert!(!allowed(false, (0, 180 * MB), (0, 180 * MB + 1)));
         assert!(!allowed(false, (0, 180 * MB), (91 * MB, 180 * MB)));
         assert!(allowed(true, (90 * MB, 180 * MB), (90 * MB, 190 * MB)));
+        // Large items after leaving something behind.
+        assert!(allowed(false, (0, 149 * MB), (0, 150 * MB)));
+        assert!(!allowed(false, (0, 150 * MB), (51 * MB, 150 * MB)));
+        assert!(allowed(true, (50 * MB, 150 * MB), (50 * MB, 200 * MB)));
         // They can still save a password.
         assert!(allowed(
             false,

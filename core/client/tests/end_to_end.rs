@@ -3958,26 +3958,109 @@ fn publish_list(
     })
 }
 
-/// Entries of items that were deleted long ago.
-fn fill(list: &mut ItemList, entries: u128) {
-    for number in 1..entries {
-        let entry = vault_model::Entry {
-            revision: 1,
-            blob: [0; 32],
-            deleted_at: Some(1),
-        };
-        list.entries.insert(number.to_be_bytes(), entry);
-    }
-}
-
 #[test]
-fn writers_cannot_fill_a_list_for_good() {
+fn unreadable_items_keep_their_attachments() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
     let (mut ada, _) = register(&server, "ada@example.org");
-    let (mut cleo, _) = register(&server, "cleo@example.org");
     server.url = hostile.url.clone();
     let (mut ben, ben_kit) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    sync(&mut ada);
+    sync(&mut ben);
+
+    // An item with a key that Ada does not have, and a block that only the item
+    // could name.
+    let keys = own_keys(&hostile, "ben@example.org", &ben_kit);
+    let [item, block] = [vec![1; 5000], vec![2; 5000]];
+    let [item_hash, block_hash] = [&item, &block].map(|blob| vault_crypto::blob_hash(blob));
+    let upload = api::UploadBlobs {
+        vault_id: family.into(),
+        blobs: vec![item.into(), block.into()],
+    };
+    hostile.call(&upload).unwrap();
+    publish_list(&hostile, &family, &keys, 0, &|list| {
+        let entry = vault_model::Entry {
+            revision: 1,
+            blob: item_hash,
+            deleted_at: None,
+        };
+        list.entries.insert([7; 16], entry);
+    })
+    .unwrap();
+    let current: api::VaultState = serde_json::from_value(pull(&hostile, &family)).unwrap();
+    let push = api::Push {
+        manifest: current.manifest,
+        headers: Vec::new(),
+        lists: Vec::new(),
+        item_list: api::Bytes::default(),
+        blobs: vec![item_hash.into(), block_hash.into()],
+        released: Vec::new(),
+        grants: Vec::new(),
+        recovery: None,
+    };
+    let vault_id = family.into();
+    hostile.call(&api::PushVault { vault_id, push }).unwrap();
+
+    ada.sync().unwrap();
+    ada.remove_member(&family, &keys.0).unwrap();
+    ada.sync().unwrap();
+    let kept = "SELECT count(*) FROM blobs WHERE released_at IS NULL AND length(data) = 5000";
+    assert_eq!(server.count(kept), 2);
+}
+
+#[test]
+fn merges_only_send_what_is_new() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let home = ada.home().unwrap();
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let mut other = sign_in(&server, "ada@example.org", &kit.secret_key);
+    server.url = direct;
+    for number in 0..10 {
+        add_login(&mut ada, &home, &format!("Item {number}"), "x");
+        sync(&mut ada);
+    }
+    sync(&mut other);
+
+    let copies = ["a.db", "b.db"].map(|name| server.remember(name));
+    server.show(&copies[0]);
+    add_login(&mut other, &home, "Router", "x");
+    sync(&mut other);
+    server.show(&copies[1]);
+    add_login(&mut ada, &home, "Printer", "x");
+    sync(&mut ada);
+    let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = most.clone();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/push" {
+            let headers = request["push"]["headers"].as_array().unwrap().len();
+            seen.fetch_max(headers, Ordering::SeqCst);
+        }
+        forward(request)
+    });
+    sync(&mut other);
+    assert_eq!(titles(&other, &home).len(), 12);
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+    // A restored server is only a little behind.
+    server.show(&copies[1]);
+    sync(&mut other);
+    assert!((1..5).contains(&most.load(Ordering::SeqCst)));
+    hostile.behave();
+    sync(&mut ada);
+    assert_eq!(titles(&ada, &home).len(), 12);
+}
+
+#[test]
+fn simultaneous_changes_do_not_end_emergency_access() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut cleo, _) = register(&server, "cleo@example.org");
     introduce(&mut ada, &mut ben);
     introduce(&mut ada, &mut cleo);
     let family = ada.create_vault("Family").unwrap();
@@ -3985,22 +4068,74 @@ fn writers_cannot_fill_a_list_for_good() {
         let email = format!("{name}@example.org");
         ada.share_vault(&family, &email, Role::Write).unwrap();
     }
-    add_login(&mut ada, &family, "Router", "x");
-    sync(&mut ada);
-    sync(&mut cleo);
-    sync(&mut ben);
-    let keys = own_keys(&hostile, "ben@example.org", &ben_kit);
-    publish_list(&hostile, &family, &keys, 0, &|list| fill(list, 100_000)).unwrap();
-    let largest = "SELECT max(length(item_list)) FROM vaults";
-    assert!(server.count(largest) > 4 << 20);
+    let mut other = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let copies = ["a.db", "b.db"].map(|name| server.remember(name));
+    server.show(&copies[0]);
+    add_login(&mut other, &family, "Router", "x");
+    sync(&mut other);
+    server.show(&copies[1]);
+    let ben = ada.find_person("ben@example.org").unwrap().user_id;
+    // This gives the vault a new key.
+    ada.remove_member(&family, &ben).unwrap();
+    sync(&mut other);
+    let about = other.item(&family, &[0; 16]).unwrap();
+    assert!(about.names().all(|name| !name.starts_with("key.revoked.")));
+}
 
-    ada.remove_member(&family, &keys.0).unwrap();
-    assert!(server.count(largest) < 1 << 20);
-    sync(&mut cleo);
-    add_login(&mut cleo, &family, "Printer", "x");
-    sync(&mut cleo);
+#[test]
+fn owners_cannot_fill_the_place_of_new_root_keys() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, ada_kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Owner);
+    sync(&mut ben);
+    let owners = ben.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = owners.unwrap().id;
+    let mut left = 1 << 20;
+    while ben
+        .edit_item(&owners, &[1; 16], |item| {
+            item.set("junk", Value::Bytes(vec![0; left]))
+        })
+        .is_err()
+    {
+        left -= 100;
+    }
+    sync(&mut ben);
+    server.url = hostile.url.clone();
+    let _second = sign_in(&server, "ada@example.org", &ada_kit.secret_key);
+    let old = newest_state(&hostile, &id).root;
+    ada.remove_organization_member(&id, &own_id(&ben)).unwrap();
+    assert_ne!(newest_state(&hostile, &id).root, old);
+    ada.rename_organization(&id, "New").unwrap();
+}
+
+#[test]
+fn root_keys_are_stored_before_they_are_used() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let id = ada.create_organization("Example").unwrap();
     sync(&mut ada);
-    assert_eq!(titles(&ada, &family), ["Printer", "Router"]);
+    let owners = ada.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = serde_json::to_value(api::Hash::from(owners.unwrap().id)).unwrap();
+    let old = newest_state(&hostile, &id).root;
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/push" && request["vault_id"] == owners {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    assert!(ada.replace_organization_keys(&id).is_err());
+    ada.sync().ok();
+    ada.sync().ok();
+    assert_eq!(newest_state(&hostile, &id).root, old);
+    hostile.behave();
+    sync(&mut ada);
+    sync(&mut ada);
+    assert_ne!(newest_state(&hostile, &id).root, old);
 }
 
 #[test]
@@ -4185,6 +4320,7 @@ fn private_root_keys_do_not_get_lost() {
     let owners = owners.unwrap().id;
     let other = OrgKeys::generate().unwrap().to_bytes().to_vec();
     ada.edit_item(&owners, &[1; 16], |item| {
+        item.set("keys", Value::Bytes(other.clone()))?;
         item.set("next", Value::Array(vec![Value::Bytes(other)]))
     })
     .unwrap();
@@ -4230,7 +4366,8 @@ fn root_keys_are_not_written_for_former_owners() {
     });
     late.sync().ok();
     assert_eq!(organization(&late).members.len(), 1);
-    assert!(late.item(&owners, &[1; 16]).unwrap().get("next").is_none());
+    let vault = late.vaults().into_iter().find(|v| v.id == owners).unwrap();
+    assert!(!vault.has_changes);
 
     hostile.behave();
     sync(&mut late);
