@@ -32,6 +32,8 @@ pub const MAX_PAIRING_REQUEST: usize = 2 * MAX_PAIRING_MESSAGE;
 pub const MAX_CHANGES_REQUEST: usize = 512 << 10;
 /// Most hashes of blobs in one list.
 pub const MAX_HASHES: usize = 200_000;
+/// Most hashes in [`KeepBlobs`].
+pub const MAX_KEPT: usize = 500_000;
 /// Most handles in one request to a relay.
 pub const MAX_PUSH: usize = 100;
 /// Capability of servers that know [`DeleteAccount`].
@@ -81,6 +83,7 @@ calls! {
     FetchBlobs => Blobs, "vault/blobs/get", MAX_SMALL_REQUEST;
     FindMissingBlobs => MissingBlobs, "vault/blobs/missing";
     UploadBlobs => Empty, "vault/blobs/put";
+    KeepBlobs => Empty, "vault/blobs/keep";
     WaitForChanges => Changed, "changes", MAX_CHANGES_REQUEST;
     ListEmergency => Emergency, "emergency/list", MAX_SMALL_REQUEST;
     PutEmergency => Empty, "emergency/put", MAX_MEDIUM_REQUEST;
@@ -463,6 +466,15 @@ pub struct Blobs {
 pub struct UploadBlobs {
     pub vault_id: Hash,
     pub blobs: Vec<Bytes>,
+}
+
+/// Names all blobs that a vault needs. The others are deleted after 30 days.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeepBlobs {
+    pub vault_id: Hash,
+    /// The state that needs them. Nothing happens if there is a newer one.
+    pub manifest: Hash,
+    pub blobs: Vec<Hash>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

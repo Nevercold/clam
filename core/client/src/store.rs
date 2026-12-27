@@ -77,6 +77,10 @@ pub(crate) struct State {
     /// Whether the server may have lost something that this device has.
     #[serde(default)]
     pub offer_files: bool,
+    /// When this device last told the server which blobs a vault needs, and the
+    /// key epoch at that time.
+    #[serde(default)]
+    pub kept: BTreeMap<Hash, (u64, u64)>,
     #[serde(default)]
     pub organizations: BTreeMap<Hash, OrgData>,
 }

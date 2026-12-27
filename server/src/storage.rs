@@ -20,9 +20,12 @@ const SMALL: u64 = 256 * 1024;
 /// count towards the limit, so that a full account can still remove a device.
 /// Normal use stays far below this.
 const MAX_METADATA: u64 = 128 << 20;
-/// The part of it that people who do not manage a vault can fill. Whoever does
-/// has to be able to remove them.
-const WRITER_METADATA: u64 = MAX_METADATA / 4 * 3;
+
+/// The part of a limit that people who do not manage a vault can fill. Whoever
+/// does has to be able to remove them.
+fn for_writers(limit: u64) -> u64 {
+    limit / 4 * 3
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Usage {
@@ -148,15 +151,17 @@ pub(crate) fn limited_for<T>(
     let result = f()?;
     let after = usage(tx, payer)?;
     let accounts = payer.accounts(tx)?;
-    let max_metadata = if role >= Role::Manage {
+    let is_manager = role >= Role::Manage;
+    let max_metadata = if is_manager {
         MAX_METADATA
     } else {
-        WRITER_METADATA
+        for_writers(MAX_METADATA)
     };
+    let limit = limit.saturating_mul(accounts);
     let metadata_allowed = after.metadata <= before.metadata
         || after.metadata <= max_metadata.saturating_mul(accounts);
     ensure(
-        metadata_allowed && is_allowed(limit.saturating_mul(accounts), before, after),
+        metadata_allowed && is_allowed(limit, is_manager, before, after),
         ErrorCode::StorageFull,
     )?;
     Ok(result)
@@ -183,15 +188,16 @@ pub(crate) fn limited_metadata<T>(
     Ok(result)
 }
 
-fn is_allowed(limit: u64, before: Usage, after: Usage) -> bool {
+fn is_allowed(limit: u64, is_manager: bool, before: Usage, after: Usage) -> bool {
     let added = after.total.saturating_sub(before.total);
     if added == 0 && after.current <= before.current {
         return true;
     }
-    let limit = if added <= SMALL {
-        limit.saturating_add(limit / 10)
-    } else {
-        limit
+    let limit = match (is_manager, added <= SMALL) {
+        (true, true) => limit.saturating_add(limit / 10),
+        (true, false) => limit,
+        (false, true) => limit / 10 * 9,
+        (false, false) => for_writers(limit),
     };
     // New blobs do not belong to the current ones before the push.
     let current = after.current.max(before.current.saturating_add(added));
@@ -211,7 +217,32 @@ mod tests {
             total: total * MB,
             metadata: 0,
         };
-        is_allowed(100 * MB, usage(before), usage(after))
+        is_allowed(100 * MB, true, usage(before), usage(after))
+    }
+
+    #[test]
+    fn writers_leave_room_for_a_new_key() {
+        let usage = |current: u64, total: u64| Usage {
+            current,
+            total,
+            metadata: 0,
+        };
+        let allowed = |is_manager, before: (u64, u64), after: (u64, u64)| {
+            let (before, after) = (usage(before.0, before.1), usage(after.0, after.1));
+            is_allowed(100 * MB, is_manager, before, after)
+        };
+        // In large and in small parts, and by leaving things behind.
+        assert!(!allowed(false, (0, 0), (0, 76 * MB)));
+        assert!(!allowed(false, (90 * MB, 90 * MB), (90 * MB, 90 * MB + 1)));
+        assert!(!allowed(false, (0, 180 * MB), (0, 180 * MB + 1)));
+        assert!(!allowed(false, (0, 180 * MB), (91 * MB, 180 * MB)));
+        assert!(allowed(true, (90 * MB, 180 * MB), (90 * MB, 190 * MB)));
+        // They can still save a password.
+        assert!(allowed(
+            false,
+            (80 * MB, 80 * MB),
+            (80 * MB, 80 * MB + 5000)
+        ));
     }
 
     #[test]
@@ -260,7 +291,7 @@ mod tests {
                 Ok(())
             })
         };
-        put(Role::Write, 1, WRITER_METADATA).unwrap();
+        put(Role::Write, 1, for_writers(MAX_METADATA)).unwrap();
         assert!(put(Role::Write, 2, 1).is_err());
         put(Role::Manage, 3, 1000).unwrap();
     }
@@ -323,13 +354,14 @@ mod tests {
             total: full.total + 5000,
             ..full
         };
-        assert!(is_allowed(100 * MB, full, more));
+        assert!(is_allowed(100 * MB, true, full, more));
         let end = Usage {
             current: 110 * MB,
             ..full
         };
         assert!(!is_allowed(
             100 * MB,
+            true,
             end,
             Usage {
                 total: end.total + 5000,

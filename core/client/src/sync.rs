@@ -98,6 +98,9 @@ fn fetch_chunks(
     Ok(())
 }
 
+/// Much shorter than the time after which the server deletes blobs.
+const KEEP_INTERVAL: u64 = 24 * 60 * 60 * 1000;
+
 impl Client {
     /// Exchanges all changes with the server, including new passkeys from the
     /// AutoFill extension.
@@ -123,6 +126,7 @@ impl Client {
         if self.state.offer_files {
             self.offer_files()?;
         }
+        self.keep_blobs()?;
         // The contacts may be outdated if their vault has a problem.
         let home = self.home();
         if home.is_some() && report.problems.iter().all(|(id, _)| Some(*id) != home) {
@@ -326,9 +330,7 @@ impl Client {
     fn store_own_key(&self, vault: &LocalVault) -> Result<(), Error> {
         let (epoch, key) = vault.key()?;
         let grant = own_grant(&self.account_key, &self.user_id(), vault.id(), epoch, key)?;
-        let mut push = vault.full_push(&self.identity, vec![grant])?;
-        push.blobs.clear();
-        match self.send(vault.id(), push) {
+        match self.send(vault.id(), vault.grant_push(vec![grant])) {
             // Someone else was faster. The share stays usable until next time.
             Err(Error::Refused(ErrorCode::Conflict)) => Ok(()),
             other => other,
@@ -427,9 +429,7 @@ impl Client {
         if grants.is_empty() {
             return Ok(());
         }
-        let mut push = vault.full_push(&self.identity, grants)?;
-        push.blobs.clear();
-        self.send(id, push)
+        self.send(id, vault.grant_push(grants))
     }
 
     fn send(&self, id: &Hash, mut push: api::Push) -> Result<(), Error> {
@@ -482,6 +482,41 @@ impl Client {
         }
         self.state.offer_files = false;
         self.save()
+    }
+
+    /// Tells the server once a day, and after a new key, which blobs the shared
+    /// vaults need. Someone who may write can refer to any others, which would
+    /// take up the storage of the owner.
+    fn keep_blobs(&mut self) -> Result<(), Error> {
+        let own = self.fingerprint();
+        let time = now();
+        let vaults = &self.vaults;
+        self.state.kept.retain(|id, _| vaults.contains_key(&id.0));
+        let mut done = Vec::new();
+        for (id, vault) in &self.vaults {
+            let epoch = vault.key()?.0;
+            let last = self.state.kept.get(&(*id).into());
+            let is_recent = last.is_some_and(|(earlier, known)| {
+                *known == epoch && *earlier <= time && time - earlier < KEEP_INTERVAL
+            });
+            if is_recent {
+                continue;
+            }
+            let Some(request) = vault.kept(&own) else {
+                continue;
+            };
+            match self.call(&request) {
+                Ok(_) => done.push(((*id).into(), (time, epoch))),
+                Err(Error::Network(e)) => return Err(Error::Network(e)),
+                // The vault has just changed, or the server is older.
+                Err(_) => {}
+            }
+        }
+        if !done.is_empty() {
+            self.state.kept.extend(done);
+            self.save()?;
+        }
+        Ok(())
     }
 
     /// Publishes local changes. Fails with `Conflict` if the server has newer

@@ -150,6 +150,8 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 - A list with another version cannot be read either. A new version therefore needs a new version of the manifest first, which older clients refuse without such a consequence.
 - A client goes on without items whose blobs the server does not have, tells the user and tries again with every sync. Someone who may write can publish invented hashes. If the `vault_key` is replaced meanwhile, the entry keeps its old blob, which clients then try to open with the keys they have kept. This does not apply to a vault that never had other members, such as the home vault, because its records decide whom a client trusts. A missing blob never makes an older version count, see below.
 
+- If the encrypted list has more than 4 MiB, a client that replaces the `vault_key` only keeps the entries of items it can read. Nobody has that many items, but someone who may write can add entries until nobody else except managers can change anything. An old copy of a deleted item can come back in this case.
+
 ### Merging lists
 
 `base` is the last common state, if the client still has it. For each item:
@@ -162,11 +164,11 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 | both changed, one deleted | merge the items. The result is deleted, unless a field has a later write than the time of the deletion. |
 | both changed, both active | merge the items |
 | both deleted | the higher revision, then the larger hash |
-| both changed, and the server does not have the blob of theirs | their entry stays. Ours becomes another item without its attachments, unless one of them was deleted. The item with the id zero keeps our version. |
+| both changed, and the server does not have the blob of theirs | their entry stays. Ours becomes another item without its attachments, unless one of them was deleted. The item with the id zero keeps our version, with one more `key.revoked.<id>`. |
 
 A time of deletion more than 24 hours ahead of the local time does not count for this, and is replaced by the local time with the next change. Whoever restores an item writes one of its fields again with a clock after the deletion.
 
-A server that holds back blobs could otherwise undo changes for all members, because the merge is signed by someone they trust. The item with the id zero is different, since someone who may write could otherwise keep the owner from ending access with an invented hash.
+A server that holds back blobs could otherwise undo changes for all members, because the merge is signed by someone they trust. The item with the id zero is different, since someone who may write could otherwise keep the owner from ending access with an invented hash. The hidden version may have ended emergency access, so the new field ends all of it.
 
 Without `base`, everything counts as changed. A server that shows an old list to a device can therefore not bring deleted items back. A merged item gets the higher revision plus one. Revisions do not tell which side is newer, because a new `vault_key` increases them too.
 

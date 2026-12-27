@@ -139,6 +139,9 @@ fn router(app: Arc<App>) -> Router {
     r = private::<api::UploadBlobs>(r, |app, tx, s, c| {
         vaults::upload(tx, app.config.storage_limit, &s.user_id, c)
     });
+    r = private::<api::KeepBlobs>(r, |app, tx, s, c| {
+        vaults::keep(tx, app.config.storage_limit, &s.user_id, c)
+    });
     r = private::<api::ListMembers>(r, |_, tx, s, c| vaults::members(tx, &s.user_id, c));
 
     r = private::<api::ListEmergency>(r, |_, tx, s, _| emergency::list(tx, &s.user_id));

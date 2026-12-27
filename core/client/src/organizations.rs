@@ -34,6 +34,8 @@ const INVITATION_TYPE: &str = "organization-invitation";
 const STATE: &str = "state";
 /// Starts the names of the fields with the newest state of each device.
 const DEVICE_STATE: &str = "state.";
+/// Starts the names of the fields of [`KEYS`] with one pair of keys each.
+const ROOT: &str = "root.";
 
 /// Start of a link. It opens the app and not a page of the server, which could
 /// read the secret.
@@ -978,11 +980,41 @@ impl Client {
     /// The private keys that belong to the newest state.
     fn org_keys(&self, id: &Hash) -> Result<OrgKeys, Error> {
         let state = self.organization(id)?.state.current();
-        ["keys", "next"]
-            .into_iter()
-            .filter_map(|field| self.stored_keys(state, field))
-            .find(|keys| keys.root() == state.root)
-            .ok_or(Error::NotPermitted)
+        let mut keys = self.all_keys(state).into_iter();
+        let is_current = |keys: &OrgKeys| {
+            keys.root() == state.root
+                && keys.recovery_key().ok().as_ref() == Some(&state.recovery_key)
+        };
+        keys.find(is_current).ok_or(Error::NotPermitted)
+    }
+
+    /// All private keys in the owners vault, also those of a change that never
+    /// happened. An item that could not be merged leaves a copy.
+    fn all_keys(&self, state: &OrgState) -> Vec<OrgKeys> {
+        let vault = self.vaults.get(&state.owners_vault);
+        let items = vault.into_iter().flat_map(LocalVault::items);
+        let items = items.filter(|(_, item, _)| item.text("type") == Some(KEYS_TYPE));
+        let mut found = BTreeMap::new();
+        for (_, item, _) in items {
+            for (name, value) in item.fields() {
+                let values = match value {
+                    // Behind the keys, there is the approval.
+                    Value::Array(values) if name == "next" => values.get(..1).unwrap_or_default(),
+                    Value::Array(values) => values,
+                    value => std::slice::from_ref(value),
+                };
+                for value in values {
+                    if let Value::Bytes(bytes) = value
+                        && let Ok(keys) = OrgKeys::from_bytes(bytes)
+                    {
+                        // An owner can have combined a known root key with
+                        // another recovery key, which must not hide the right one.
+                        found.insert(bytes.clone(), keys);
+                    }
+                }
+            }
+        }
+        found.into_values().collect()
     }
 
     fn stored_keys(&self, state: &OrgState, field: &str) -> Option<OrgKeys> {
@@ -1035,37 +1067,31 @@ impl Client {
     ) -> Result<(), Error> {
         self.write(vault_id, KEYS, |item| {
             item.set_text("type", KEYS_TYPE)?;
+            // Two devices can store different ones at the same time. Each has a
+            // field of its own, so that none gets lost.
+            for keys in std::iter::once(keys).chain(next.as_ref().map(|(next, _)| *next)) {
+                let hash = vault_crypto::blob_hash(&keys.to_bytes());
+                let name = format!("{ROOT}{}", api::Hash::from(hash));
+                if item.item().get(&name).is_none() {
+                    item.set(&name, Value::Bytes(keys.to_bytes().to_vec()))?;
+                }
+            }
             item.set("keys", Value::Bytes(keys.to_bytes().to_vec()))?;
             let Some((next, approval)) = next else {
                 return Ok(());
             };
-            // Vaults without a manager may still need the old recovery key.
-            let old = Value::Bytes(keys.to_bytes().to_vec());
-            let mut previous = match item.item().get("previous") {
-                Some(Value::Array(previous)) => previous.clone(),
-                _ => Vec::new(),
-            };
-            if !previous.contains(&old) {
-                previous.push(old);
-            }
-            item.set("previous", Value::Array(previous))?;
             let next = [next.to_bytes().to_vec(), approval.encode()];
             item.set("next", Value::Array(next.map(Value::Bytes).to_vec()))
         })
     }
 
-    /// The current keys, followed by those they have replaced.
+    /// The current keys, followed by all others. Vaults without a manager may
+    /// still need an old recovery key.
     fn recovery_keys(&self, id: &Hash) -> Result<Vec<OrgKeys>, Error> {
         let mut keys = vec![self.org_keys(id)?];
         let state = self.organization(id)?.state.current();
-        let item = self.vault(&state.owners_vault)?.item(&KEYS);
-        if let Some(Value::Array(previous)) = item.and_then(|item| item.get("previous")) {
-            let previous = previous.iter().rev().filter_map(|value| match value {
-                Value::Bytes(bytes) => OrgKeys::from_bytes(bytes).ok(),
-                _ => None,
-            });
-            keys.extend(previous);
-        }
+        let others = self.all_keys(state).into_iter();
+        keys.extend(others.filter(|keys| keys.root() != state.root));
         Ok(keys)
     }
 
@@ -1198,6 +1224,7 @@ impl Client {
         let (old, new) = (owners(org.state.current()), owners(advanced.current()));
         let advanced = Arc::new(advanced);
         let vault_id = advanced.current().owners_vault;
+        let is_known = !self.is_new_enough(&advanced);
 
         let mut pushes = Vec::new();
         let mut changed_vault = None;
@@ -1208,7 +1235,7 @@ impl Client {
             let keys = self.org_bundles(id, &new)?;
             let change = Change {
                 about: None,
-                new_key: old.iter().any(|owner| !new.contains(owner)),
+                new_key: is_known,
                 members: Some(new),
                 root: None,
             };
@@ -1394,9 +1421,25 @@ impl Client {
         self.maintain_organizations()
     }
 
+    /// Whether no former owner can have the key of the owners vault. The server
+    /// can hide the change that has replaced it.
+    fn is_new_enough(&self, organization: &Organization) -> bool {
+        let current = organization.current();
+        let Some(vault) = self.vaults.get(&current.owners_vault) else {
+            return false;
+        };
+        let list = vault.state.members();
+        let known = list.organization.map_or(0, |(number, _)| number);
+        let mut states = organization.states().filter(|s| s.number >= known);
+        states.all(|state| !has_former_owner(state, current))
+    }
+
     /// Creates new root and recovery keys. They are used as soon as more than
     /// half of the owners have approved them.
     fn replace_root(&mut self, id: &Hash) -> Result<(), Error> {
+        if !self.is_new_enough(&self.organization(id)?.state) {
+            return Err(vault_state::Error::Unconfirmed.into());
+        }
         let keys = self.org_keys(id)?;
         let state = self.organization(id)?.state.current();
         let (vault_id, next) = (state.owners_vault, OrgKeys::generate()?);
@@ -1414,21 +1457,32 @@ impl Client {
     /// owner still knows the current ones.
     fn continue_replacement(&mut self, id: &Hash) -> Result<(), Error> {
         self.require_one_history(id)?;
+        if self.needs_new_root(id)? {
+            // Another device may have done it since the last sync.
+            self.refresh_organization(id)?;
+            let vault_id = self.organization(id)?.state.current().owners_vault;
+            self.sync_vault(&vault_id)?;
+            self.require_one_history(id)?;
+            if self.needs_new_root(id)? {
+                return self.replace_root(id);
+            }
+        }
+        self.approve_replacement(id)
+    }
+
+    /// Whether a former owner knows the root key, and nobody has chosen others.
+    fn needs_new_root(&self, id: &Hash) -> Result<bool, Error> {
         let org = self.organization(id)?;
         let state = org.state.current();
         let is_known = org
             .state
             .states()
             .any(|earlier| earlier.root == state.root && has_former_owner(earlier, state));
-        if is_known
+        Ok(is_known
             && org.data.available
             && self.own_role(state) == Some(OrgRole::Owner)
             && self.proposed_keys(&org.state).is_none()
-            && self.org_keys(id).is_ok()
-        {
-            return self.replace_root(id);
-        }
-        self.approve_replacement(id)
+            && self.is_new_enough(&org.state))
     }
 
     fn approve_replacement(&mut self, id: &Hash) -> Result<(), Error> {

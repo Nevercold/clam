@@ -18,7 +18,7 @@ cargo test --workspace --locked
 "$tools/llvm-profdata" merge -sparse "$target"/profiles/*.profraw -o "$target/all.profdata"
 jq -r 'select(.executable != null) | "--object=" + .executable' "$target.json" | sort -u |
     xargs "$tools/llvm-cov" export --summary-only --instr-profile="$target/all.profdata" \
-        --ignore-filename-regex='(/tests/|/\.cargo/|/\.toolchain/|/rustc/)' > "$target/summary.json"
+        --ignore-filename-regex='(/tests/|/examples/|/\.cargo/|/\.toolchain/|/rustc/)' > "$target/summary.json"
 
 jq -r --arg root "$PWD/" --argjson minimum "$minimum" '
     def percent: 10000 * .covered / .count | floor / 100;

@@ -319,8 +319,10 @@ fn accept(
         Outcome::Unchanged => {
             // Nobody signed the references, so they need the right to write.
             // Others may send them, but they have no effect.
-            if role >= Role::Write {
+            if role >= Role::Manage {
                 release_blobs(tx, &vault_id, &push.released)?;
+            }
+            if role >= Role::Write {
                 refer_to_blobs(tx, &vault_id, &push.blobs)?;
             }
             let epoch = vault.manifest().ok_or(ErrorCode::Invalid)?.key_epoch;
@@ -390,8 +392,9 @@ fn store(
         store_members(tx, vault_id, vault.members())?;
     }
 
-    // Released first, so that a blob in both lists is kept.
-    if role >= Role::Write {
+    // Released first, so that a blob in both lists is kept. Someone who may
+    // only write could release what others need, and nobody would notice.
+    if role >= Role::Manage {
         release_blobs(tx, vault_id, &push.released)?;
     }
     refer_to_blobs(tx, vault_id, &push.blobs)?;
@@ -645,7 +648,8 @@ pub(crate) fn upload(
     request: api::UploadBlobs,
 ) -> Result<api::Empty, Error> {
     let vault_id = request.vault_id.0;
-    let may_write = role(tx, &vault_id, user_id)? >= Role::Write;
+    let role = role(tx, &vault_id, user_id)?;
+    let may_write = role >= Role::Write;
     ensure(may_write || db::is_catching_up(tx)?, ErrorCode::Forbidden)?;
     // Whoever only repairs something refers to it right away. The rest must
     // not take up the storage of the owner for long.
@@ -654,7 +658,8 @@ pub(crate) fn upload(
     } else {
         now() - RETENTION + 24 * 60 * 60
     };
-    storage::limited(tx, limit, &storage::payer(tx, &vault_id)?, || {
+    let payer = storage::payer(tx, &vault_id)?;
+    storage::limited_for(tx, limit, &payer, role, || {
         for blob in &request.blobs {
             ensure(blob.0.len() <= api::MAX_BLOB, ErrorCode::Invalid)?;
             // Members who only read cannot delay the deletion of old blobs.
@@ -664,6 +669,43 @@ pub(crate) fn upload(
                  WHERE released_at IS NOT NULL AND ?5",
                 params![vault_id, blob_hash(&blob.0), blob.0, released_at, may_write],
             )?;
+        }
+        Ok(api::Empty {})
+    })
+}
+
+/// Sets right what writers have referred to or left behind. The server cannot
+/// read the lists, so it needs a manager for this.
+pub(crate) fn keep(
+    tx: &Transaction,
+    limit: u64,
+    user_id: &Id,
+    request: api::KeepBlobs,
+) -> Result<api::Empty, Error> {
+    let vault_id = request.vault_id.0;
+    let role = role(tx, &vault_id, user_id)?;
+    ensure(role >= Role::Manage, ErrorCode::Forbidden)?;
+    ensure(request.blobs.len() <= api::MAX_KEPT, ErrorCode::Invalid)?;
+    let head: Hash = tx.query_row("SELECT head FROM vaults WHERE id = ?1", [vault_id], |row| {
+        row.get(0)
+    })?;
+    ensure(head == request.manifest.0, ErrorCode::Conflict)?;
+    let needed: HashSet<Hash> = request.blobs.iter().map(|hash| hash.0).collect();
+    let mut query =
+        tx.prepare("SELECT hash, released_at IS NULL FROM blobs WHERE vault_id = ?1")?;
+    let known: Vec<(Hash, bool)> = query
+        .query_map([vault_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let payer = storage::payer(tx, &vault_id)?;
+    storage::limited_for(tx, limit, &payer, role, || {
+        let mut update =
+            tx.prepare("UPDATE blobs SET released_at = ?3 WHERE vault_id = ?1 AND hash = ?2")?;
+        for (hash, is_kept) in known {
+            let is_needed = needed.contains(&hash);
+            if is_needed != is_kept {
+                let released_at = (!is_needed).then(now);
+                update.execute(params![vault_id, hash, released_at])?;
+            }
         }
         Ok(api::Empty {})
     })

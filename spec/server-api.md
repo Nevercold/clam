@@ -91,6 +91,7 @@ The server stores the SHA-256 of the token.
 | `vault/delete` | S | Only for the owner, or in organizations for those with the role `manage` |
 | `vault/members` | S | Key bundles of all members, without their addresses, and statements of those who have deleted their account |
 | `vault/blobs/put`, `vault/blobs/get`, `vault/blobs/missing` | S | Upload, download, check |
+| `vault/blobs/keep` | S | Names all blobs that a vault needs, for managers |
 | `changes` | S | Waits until something differs from the client's state |
 
 The member lists of a vault come in parts of about 4 MiB. If `more` is true, there are further ones, and nothing but `genesis` and `lists` is set. The client calls `vault/pull` again with the number of the last list as `list_number`, and only uses the answer when it has all of them. The same applies to the states in `organization/get` and `organization/preview` with `known`. A client stops with an error if a part with `more` is empty, or after 200 parts.
@@ -109,21 +110,25 @@ Any member may push. What counts is who signed the manifest. This way a member w
 
 - `item_list` MUST match the hash in the manifest.
 - `blobs` names uploaded blobs that the new list refers to. All of them MUST exist.
-- `released` names blobs that are no longer used. The server deletes them after 30 days. It ignores the field if the user may not write.
+- `released` names blobs that are no longer used. The server deletes them after 30 days. It ignores the field if the user does not have the role `manage` or `owner`, because someone who may only write could otherwise release what others need.
 - Items can name any number of blocks that do not exist, so clients send at most 100,000 hashes in each field. They leave out further `released` ones, and send further `blobs` with the same manifest afterwards.
 - A user may store grants for themselves. Grants for others need the role `manage`, and never replace one that a user has made for their own devices. Grants for users who are not members are dropped.
 - Grants have at most 8 KiB. Those of older key epochs are deleted, and new ones for another epoch than the one of the manifest are dropped.
 
-The server cannot read item lists, so it cannot check whether `blobs` and `released` are complete. A wrong value by a writer only harms a vault they could overwrite anyway.
+The server cannot read item lists, so it cannot check whether `blobs` and `released` are complete. Someone who may write can refer to blobs that nothing in the vault uses. Managers set this right with `vault/blobs/keep`, see below.
 
 It refuses these changes with `forbidden` if neither the user nor the signer of the manifest has the role `manage` or `owner`:
 
 - a higher `key_epoch`, see the [state model](state-model.md#5-manifest-manifest)
-- an item list of more than 8 MiB and 1 KiB, so that there is always room for the change that removes the author. In a vault with a larger one, only managers can make changes until it is smaller again.
+- an item list of more than 8 MiB and 1 KiB, so that there is always room for the change that removes the author. In a vault with a larger one, only managers can make changes until it is smaller again. See [items](items.md#5-item-list) for how that happens.
 
 ### Blobs
 
 Blobs are uploaded before the push that refers to them. Members who can only read may upload during the 7 days after a restore, to put back what the server has lost. Without such a push they are deleted after 30 days. A download contains at most 16 blobs.
+
+`vault/blobs/keep` contains the hash of the newest manifest and up to 500,000 hashes. The server keeps these blobs, and deletes all others of the vault after 30 days. If there is a newer manifest, the answer is `conflict`. Clients of managers call it once a day for each vault that has had other members, and after they have replaced the key. This also deletes what writers no longer use.
+
+Members who do not manage a vault can only fill three quarters of the storage of its owner, and nine tenths with uploads of at most 256 KiB. So there is always room to remove them, which needs all items encrypted with a new key.
 
 ### Changes
 
