@@ -146,15 +146,19 @@ fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-fn lock_path(directory: &Path) -> PathBuf {
-    if cfg!(target_os = "ios") {
+fn lock_path(directory: &Path) -> Result<PathBuf, Error> {
+    Ok(if cfg!(target_os = "ios") {
         // The directory is shared with the AutoFill extension, and iOS ends
         // apps that hold a lock there while they are suspended. The extension
         // only reads, so a lock inside of the app is enough.
-        std::env::temp_dir().join("vault.lock")
+        let directory = directory.canonicalize()?;
+        let name = hex(&vault_crypto::blob_hash(
+            directory.as_os_str().as_encoded_bytes(),
+        ));
+        std::env::temp_dir().join(format!("vault-{name}.lock"))
     } else {
         directory.join("lock")
-    }
+    })
 }
 
 fn hex(hash: &vault_state::Hash) -> String {
@@ -168,7 +172,7 @@ impl Store {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.recursive(true).create(directory.join("blobs"))?;
         let lock = private(OpenOptions::new().write(true).create(true).truncate(false))
-            .open(lock_path(directory))?;
+            .open(lock_path(directory)?)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Error::InUse),
