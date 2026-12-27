@@ -149,7 +149,10 @@ enum CodeScanner {
                     }
                 }
             }
-            .task { isAllowed = await AVCaptureDevice.requestAccess(for: .video) }
+            .task {
+                guard DataScannerViewController.isSupported else { return }
+                isAllowed = await AVCaptureDevice.requestAccess(for: .video)
+            }
         }
     }
 

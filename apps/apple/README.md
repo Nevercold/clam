@@ -20,16 +20,17 @@ The encrypted data is in the container of the app group, under `Library/Applicat
 
 On iPhone and iPad, AutoFill only unlocks with Face ID or Touch ID. Extensions get about 120 MB of memory there, and stretching the master password takes 256 MB. We did not want to weaken it for that.
 
-`UITests/` creates an account and an organization in the simulator. It needs a local server:
+The tests run in the simulator. `AppTests/` checks the model of the app and `AutoFillTests/` the extension, both without a user. `UITests/` uses the app like a person and creates an account and an organization. They need local servers, which the first command runs:
 
 ```
-export VAULT_LISTEN=127.0.0.1:18081 VAULT_REGISTRATION=open VAULT_PUSH_RELAY=http://127.0.0.1:18070
-cargo run -p vault-server -- serve
+cargo run -p vault-client --example app-tests
 xcodebuild test -project Vault.xcodeproj -scheme Vault -destination 'platform=iOS Simulator,name=iPhone 17' VAULT_PUSH_RELAY=127.0.0.1:18070
 ```
 
-It removes the account that is in the simulator. The screenshots are in the result bundle.
+They remove the account that is in the simulator. The screenshots are in the result bundle. The faces, notifications and browser in the tests are simulated, and the camera is not used at all. All of them have to be tested on a device. Some simulators cannot read QR codes from pictures either, and that test is then skipped.
 
 Notifications need a [relay](../../relay/README.md). To use your own, your app ID needs the capability Push Notifications, and `Local.xcconfig` the address of your relay. The app only offers notifications if the server uses the same relay.
+
+AutoFill suggests logins above the keyboard. The system decides for which websites, and may offer a login on other hosts of the same domain, even if it is set to This Host. The list in the extension only shows logins at the top that belong to the website.
 
 Not there yet: an icon.

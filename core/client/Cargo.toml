@@ -32,7 +32,7 @@ axum = { version = "0.8", features = ["http2"] }
 base64 = "0.23"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
-tokio = { version = "1.55", features = ["net", "rt-multi-thread"] }
+tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal"] }
 vault-key-server = { path = "../../key-server" }
 vault-relay = { path = "../../relay" }
 vault-server = { path = "../../server" }

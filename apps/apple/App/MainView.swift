@@ -85,8 +85,8 @@ struct MainView: View {
     private func read(_ result: Result<URL, any Error>) {
         do {
             let url = try result.get()
-            guard url.startAccessingSecurityScopedResource() else { return }
-            defer { url.stopAccessingSecurityScopedResource() }
+            let isScoped = url.startAccessingSecurityScopedResource()
+            defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
             importItems(try Data(contentsOf: url), password: nil)
         } catch {
             model.errorMessage = error.userMessage
@@ -319,7 +319,7 @@ private struct JoinNotice: View {
             let request = organization.requests.first
         {
             SettingsNotice(
-                text: "\(request.email) wants to join “\(organization.name)”",
+                text: "\(request.name) wants to join “\(organization.name)”",
                 symbol: "person.badge.plus",
                 target: .organizations
             )
@@ -370,8 +370,14 @@ private struct SyncStatus: View {
 
     var body: some View {
         switch model.syncState {
-        case .idle where model.report.problems.isEmpty, .syncing:
+        case .syncing:
             EmptyView()
+        case .idle where model.report.problems.isEmpty:
+            if !model.report.incomplete.isEmpty {
+                let vaults = model.report.incomplete.compactMap { model.vault($0)?.name }
+                row("Items are missing on the server", symbol: "exclamationmark.icloud")
+                    .help("Vaults: \(vaults.formatted())")
+            }
         case .idle:
             row("Some vaults can’t be synced", symbol: "exclamationmark.icloud")
                 .help(model.report.problems.map(\.message).joined(separator: "\n"))

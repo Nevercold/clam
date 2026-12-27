@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,6 +26,7 @@ struct State {
     user: Mutex<(String, String)>,
     /// Parameters of the logins, by code.
     logins: Mutex<HashMap<String, HashMap<String, String>>>,
+    count: AtomicUsize,
     announces_issuer: AtomicBool,
 }
 
@@ -36,13 +37,18 @@ pub struct IdentityProvider {
 
 impl IdentityProvider {
     pub fn start() -> IdentityProvider {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::start_at("127.0.0.1:0")
+    }
+
+    pub fn start_at(address: &str) -> IdentityProvider {
+        let listener = TcpListener::bind(address).unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(State {
             issuer: issuer.clone(),
             key: EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap(),
             user: Mutex::default(),
             logins: Mutex::default(),
+            count: AtomicUsize::default(),
             announces_issuer: AtomicBool::default(),
         });
         let shared = state.clone();
@@ -67,17 +73,22 @@ impl IdentityProvider {
     pub fn browse(&self, url: &str) -> String {
         let url = Url::parse(url).unwrap();
         assert_eq!(url.path(), "/authorize");
-        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
-        let mut logins = self.state.logins.lock().unwrap();
-        let code = format!("code{}", logins.len());
-        let (target, state) = (&query["redirect_uri"], &query["state"]);
-        let callback = format!("{target}?code={code}&state={state}");
-        logins.insert(code, query);
-        callback
+        self.state.log_in(&url)
     }
 }
 
 impl State {
+    /// `user` in the address is the person who logs in, for tests in another
+    /// process.
+    fn log_in(&self, url: &Url) -> String {
+        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let code = format!("code{}", self.count.fetch_add(1, Ordering::SeqCst));
+        let (target, state) = (&query["redirect_uri"], &query["state"]);
+        let callback = format!("{target}?code={code}&state={state}");
+        self.logins.lock().unwrap().insert(code, query);
+        callback
+    }
+
     fn answer(&self, mut stream: TcpStream) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
@@ -96,7 +107,21 @@ impl State {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        let response = match line.split(' ').nth(1) {
+        let path = line.split(' ').nth(1);
+        if let Some(path) = path.filter(|path| path.starts_with("/authorize?")) {
+            let url = Url::parse(&format!("{}{path}", self.issuer)).unwrap();
+            let callback = self.log_in(&url);
+            let head = "HTTP/1.1 200 OK\r\nConnection: close";
+            let length = callback.len();
+            // Not a redirect, because only a browser could follow it.
+            write!(
+                stream,
+                "{head}\r\nContent-Length: {length}\r\n\r\n{callback}"
+            )
+            .unwrap();
+            return;
+        }
+        let response = match path {
             Some("/.well-known/openid-configuration") => Some(self.configuration()),
             Some("/keys") => Some(self.keys()),
             Some("/token") => self.token(&body),
@@ -144,7 +169,10 @@ impl State {
             return None;
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let (subject, email) = self.user.lock().unwrap().clone();
+        let (subject, email) = match login.get("user") {
+            Some(user) => (user.clone(), user.clone()),
+            None => self.user.lock().unwrap().clone(),
+        };
         let mut payload = json!({
             "iss": self.issuer, "sub": subject, "aud": login["client_id"],
             "iat": now.as_secs(), "exp": now.as_secs() + 300,

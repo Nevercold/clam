@@ -25,6 +25,20 @@
 			remoteGlobalIDString = A50000000000000000000001;
 			remoteInfo = Vault;
 		};
+		A90000000000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000001;
+			remoteInfo = Vault;
+		};
+		A90000000000000000000007 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000001;
+			remoteInfo = Vault;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -54,6 +68,8 @@
 		A1000000000000000000000B /* AutoFill-iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "AutoFill-iOS.entitlements"; sourceTree = "<group>"; };
 		A10000000000000000000009 /* AutoFill-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "AutoFill-Info.plist"; sourceTree = "<group>"; };
 		A1000000000000000000000C /* UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000000D /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000000E /* AutoFillTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AutoFillTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -62,6 +78,9 @@
 		A20000000000000000000003 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
 		A20000000000000000000004 /* AutoFill */ = {isa = PBXFileSystemSynchronizedRootGroup; path = AutoFill; sourceTree = "<group>"; };
 		A20000000000000000000005 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+		A20000000000000000000006 /* AppTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = AppTests; sourceTree = "<group>"; };
+		A20000000000000000000007 /* AutoFillTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = AutoFillTests; sourceTree = "<group>"; };
+		A20000000000000000000008 /* TestSupport */ = {isa = PBXFileSystemSynchronizedRootGroup; path = TestSupport; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -90,6 +109,9 @@
 				A20000000000000000000003 /* Shared */,
 				A20000000000000000000002 /* Core/Sources */,
 				A20000000000000000000005 /* UITests */,
+				A20000000000000000000006 /* AppTests */,
+				A20000000000000000000007 /* AutoFillTests */,
+				A20000000000000000000008 /* TestSupport */,
 				A10000000000000000000008 /* Vault-Info.plist */,
 				A10000000000000000000002 /* Vault.entitlements */,
 				A10000000000000000000005 /* Vault-Team.entitlements */,
@@ -109,6 +131,8 @@
 				A10000000000000000000001 /* Vault.app */,
 				A10000000000000000000004 /* AutoFill.appex */,
 				A1000000000000000000000C /* UITests.xctest */,
+				A1000000000000000000000D /* AppTests.xctest */,
+				A1000000000000000000000E /* AutoFillTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -181,6 +205,50 @@
 			productReference = A1000000000000000000000C /* UITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		A50000000000000000000004 /* AppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000005 /* Build configuration list for PBXNativeTarget "AppTests" */;
+			buildPhases = (
+				A30000000000000000000009 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A90000000000000000000006 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A20000000000000000000006 /* AppTests */,
+				A20000000000000000000008 /* TestSupport */,
+			);
+			name = AppTests;
+			productName = AppTests;
+			productReference = A1000000000000000000000D /* AppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A50000000000000000000005 /* AutoFillTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000006 /* Build configuration list for PBXNativeTarget "AutoFillTests" */;
+			buildPhases = (
+				A3000000000000000000000A /* Sources */,
+				A3000000000000000000000B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A90000000000000000000008 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A20000000000000000000002 /* Core/Sources */,
+				A20000000000000000000003 /* Shared */,
+				A20000000000000000000004 /* AutoFill */,
+				A20000000000000000000007 /* AutoFillTests */,
+				A20000000000000000000008 /* TestSupport */,
+			);
+			name = AutoFillTests;
+			productName = AutoFillTests;
+			productReference = A1000000000000000000000E /* AutoFillTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -191,6 +259,12 @@
 				LastUpgradeCheck = 2730;
 				TargetAttributes = {
 					A50000000000000000000003 = {
+						TestTargetID = A50000000000000000000001;
+					};
+					A50000000000000000000004 = {
+						TestTargetID = A50000000000000000000001;
+					};
+					A50000000000000000000005 = {
 						TestTargetID = A50000000000000000000001;
 					};
 				};
@@ -212,6 +286,8 @@
 				A50000000000000000000001 /* Vault */,
 				A50000000000000000000002 /* AutoFill */,
 				A50000000000000000000003 /* UITests */,
+				A50000000000000000000004 /* AppTests */,
+				A50000000000000000000005 /* AutoFillTests */,
 			);
 		};
 /* End PBXProject section */
@@ -225,6 +301,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A30000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A3000000000000000000000B /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -255,6 +338,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000009 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A3000000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -267,6 +364,16 @@
 			isa = PBXTargetDependency;
 			target = A50000000000000000000001 /* Vault */;
 			targetProxy = A90000000000000000000003 /* PBXContainerItemProxy */;
+		};
+		A90000000000000000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000001 /* Vault */;
+			targetProxy = A90000000000000000000005 /* PBXContainerItemProxy */;
+		};
+		A90000000000000000000008 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000001 /* Vault */;
+			targetProxy = A90000000000000000000007 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -437,6 +544,54 @@
 			};
 			name = Release;
 		};
+		A60000000000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				OTHER_LDFLAGS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.apptests;
+				PRODUCT_NAME = AppTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+			};
+			name = Debug;
+		};
+		A6000000000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				OTHER_LDFLAGS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.apptests;
+				PRODUCT_NAME = AppTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+			};
+			name = Release;
+		};
+		A6000000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.autofilltests;
+				PRODUCT_NAME = AutoFillTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+			};
+			name = Debug;
+		};
+		A6000000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.autofilltests;
+				PRODUCT_NAME = AutoFillTests;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -472,6 +627,24 @@
 			buildConfigurations = (
 				A60000000000000000000007 /* Debug */,
 				A60000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000005 /* Build configuration list for PBXNativeTarget "AppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000009 /* Debug */,
+				A6000000000000000000000A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000006 /* Build configuration list for PBXNativeTarget "AutoFillTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A6000000000000000000000B /* Debug */,
+				A6000000000000000000000C /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

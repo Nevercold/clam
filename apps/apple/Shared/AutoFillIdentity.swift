@@ -10,8 +10,22 @@ enum AutoFillIdentity {
         try? await store.replaceCredentialIdentities(items.flatMap(identities))
     }
 
+    /// Waits for a moment, because the extension may end right afterwards. The
+    /// system does not always answer, and the app adds it later in any case.
     static func add(_ passkey: Passkey) async {
-        try? await ASCredentialIdentityStore.shared.saveCredentialIdentities([identity(of: passkey, record: nil)])
+        let (answers, answer) = AsyncStream.makeStream(of: Never.self)
+        Task {
+            let store = ASCredentialIdentityStore.shared
+            if await store.state().isEnabled {
+                try? await store.saveCredentialIdentities([identity(of: passkey, record: nil)])
+            }
+            answer.finish()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            answer.finish()
+        }
+        for await _ in answers {}
     }
 
     /// Doesn't wait, because the system may never answer while AutoFill is off.
@@ -35,7 +49,7 @@ enum AutoFillIdentity {
         )
     }
 
-    private static func identities(of item: VaultItem) -> [any ASCredentialIdentity] {
+    static func identities(of item: VaultItem) -> [any ASCredentialIdentity] {
         guard item.deletedAt == nil else { return [] }
         let record = recordIdentifier(of: item)
         let passkeys = item.passkeys.map { identity(of: $0, record: record) }
@@ -59,11 +73,15 @@ enum AutoFillIdentity {
         }
     }
 
-    private static func service(_ text: String, _ rule: UrlRule) -> ASCredentialServiceIdentifier? {
+    /// The system stores this without encryption, and the rest of an address can
+    /// contain secrets.
+    static func service(_ text: String, _ rule: UrlRule) -> ASCredentialServiceIdentifier? {
         let text = text.contains("://") ? text : "https://\(text)"
-        guard let host = URL(string: text)?.host() else { return nil }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), let host = url.host(),
+            ["http", "https"].contains(scheme)
+        else { return nil }
         return switch rule {
-        case .exactHost: ASCredentialServiceIdentifier(identifier: text, type: .URL)
+        case .exactHost: ASCredentialServiceIdentifier(identifier: "\(scheme)://\(host)", type: .URL)
         case .domain: ASCredentialServiceIdentifier(identifier: host, type: .domain)
         case .regex: nil
         }

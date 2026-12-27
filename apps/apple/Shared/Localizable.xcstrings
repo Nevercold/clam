@@ -6318,12 +6318,12 @@
         }
       }
     },
-    "Has deleted the account" : {
+    "Deleted the account on %@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hat den Account gelöscht"
+            "value" : "Hat den Account am %@ gelöscht"
           }
         }
       }
@@ -6334,6 +6334,196 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wer die Einladung verwendet hat, tritt mit derselben Rolle an die Stelle dieses Mitglieds. Vergleiche vorher den neuen Fingerabdruck mit der Person:\n%@"
+          }
+        }
+      }
+    },
+    "The server shows an address like the one of a contact, but this is someone else" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server zeigt eine Adresse wie die eines Kontakts, aber das ist jemand anderes"
+          }
+        }
+      }
+    },
+    "Your account is deleted" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Account ist gelöscht"
+          }
+        }
+      }
+    },
+    "The key server of your organization still has your keys. Ask your administrator to delete them. Until then, you can’t set up a new account there." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Key-Server deiner Organisation hat deine Schlüssel noch. Bitte deinen Administrator, sie zu löschen. Bis dahin kannst du dort keinen neuen Account einrichten."
+          }
+        }
+      }
+    },
+    "Another device is changing the keys of this account. Wait 15 minutes, then try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein anderes Gerät ändert gerade die Schlüssel dieses Accounts. Warte 15 Minuten und versuche es dann noch einmal."
+          }
+        }
+      }
+    },
+    "The server was restored from a backup, and this person has not connected since. Ask the admin of the server to release their account." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server wurde aus einem Backup wiederhergestellt, und diese Person hat sich seitdem nicht verbunden. Bitte den Administrator des Servers, ihren Account freizugeben."
+          }
+        }
+      }
+    },
+    "Deleted the account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hat den Account gelöscht"
+          }
+        }
+      }
+    },
+    "The server has not confirmed that your account is deleted. It may still do that later. You have already left your organizations. To delete the account, try again. To keep it, replace all keys in the settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat nicht bestätigt, dass dein Account gelöscht ist. Er kann das noch später tun. Deine Organisationen hast du schon verlassen. Versuche es noch einmal, um den Account zu löschen. Wenn du ihn behalten willst, ersetze in den Einstellungen alle Schlüssel."
+          }
+        }
+      }
+    },
+    "Not active. The access may have been removed or changed on another device. Save it again only if you still want it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht aktiv. Der Zugriff wurde vielleicht auf einem anderen Gerät entfernt oder geändert. Speichere ihn nur dann noch einmal, wenn du ihn weiterhin willst."
+          }
+        }
+      }
+    },
+    "The server contradicts what this device knows. If this stays, ask an admin for help." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server widerspricht dem, was dieses Gerät weiß. Wenn das so bleibt, bitte einen Admin um Hilfe."
+          }
+        }
+      }
+    },
+    "This ends their emergency access. You can add them again afterwards." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das beendet den Notfallzugriff dieser Person. Du kannst sie danach wieder hinzufügen."
+          }
+        }
+      }
+    },
+    "Remove %@ from this device?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ von diesem Gerät entfernen?"
+          }
+        }
+      }
+    },
+    "Do this on the device that was deceived. It then starts again with what your other devices know, without changes that are not synced yet. If this is your only device, you need a new invitation to get back in." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mach das auf dem Gerät, das getäuscht wurde. Es fängt dann mit dem Stand deiner anderen Geräte neu an, ohne Änderungen, die noch nicht synchronisiert sind. Wenn das dein einziges Gerät ist, brauchst du eine neue Einladung, um wieder hineinzukommen."
+          }
+        }
+      }
+    },
+    "Replace the keys of “%@”?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel von „%@“ ersetzen?"
+          }
+        }
+      }
+    },
+    "All owners in this list get the new keys, and more than half of them have to do this. Only continue if the list is right." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Eigentümer in dieser Liste bekommen die neuen Schlüssel, und mehr als die Hälfte von ihnen muss das tun. Mach nur weiter, wenn die Liste stimmt."
+          }
+        }
+      }
+    },
+    "The server contradicts what this device knows. Someone may have signed a different history. Remove everyone who shouldn’t be in this list." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server widerspricht dem, was dieses Gerät weiß. Vielleicht hat jemand einen anderen Verlauf unterschrieben. Entferne alle, die nicht in diese Liste gehören."
+          }
+        }
+      }
+    },
+    "Replace Keys…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel ersetzen …"
+          }
+        }
+      }
+    },
+    "This helps if someone has used the keys of the owners." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das hilft, wenn jemand die Schlüssel der Eigentümer benutzt hat."
+          }
+        }
+      }
+    },
+    "Items are missing on the server" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem Server fehlen Einträge"
+          }
+        }
+      }
+    },
+    "Vaults: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tresore: %@"
           }
         }
       }

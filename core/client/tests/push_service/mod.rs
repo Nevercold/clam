@@ -92,6 +92,10 @@ impl PushService {
 
     /// Returns the address of a relay that uses this service.
     pub fn start_relay(&self, runtime: &Runtime) -> String {
+        self.start_relay_at(runtime, "127.0.0.1:0")
+    }
+
+    pub fn start_relay_at(&self, runtime: &Runtime, address: &str) -> String {
         let config = vault_relay::Config {
             credentials: vault_relay::Credentials {
                 key: self.key.clone(),
@@ -103,7 +107,7 @@ impl PushService {
             apns_address: Some(self.address.clone()),
         };
         let app = vault_relay::App::new(StorageKey::from_bytes([7; 32]), config).unwrap();
-        let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"));
+        let listener = runtime.block_on(tokio::net::TcpListener::bind(address));
         let listener = listener.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         runtime.spawn(vault_relay::serve(app, listener));

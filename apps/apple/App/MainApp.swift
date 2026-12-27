@@ -38,10 +38,20 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        switch model.phase {
-        case .welcome: WelcomeView()
-        case .locked: UnlockView()
-        case .unlocked: MainView()
+        @Bindable var model = model
+        Group {
+            switch model.phase {
+            case .welcome: WelcomeView()
+            case .locked: UnlockView()
+            case .unlocked: MainView()
+            }
+        }
+        .alert("Your account is deleted", isPresented: $model.hasKeysLeft) {
+            Button("OK") {}
+        } message: {
+            Text(
+                "The key server of your organization still has your keys. Ask your administrator to delete them. Until then, you can’t set up a new account there."
+            )
         }
     }
 }

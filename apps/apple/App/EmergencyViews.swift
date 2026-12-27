@@ -93,6 +93,11 @@ struct EmergencySettingsView: View {
                 .foregroundStyle(.red)
             } else if contact.isActive {
                 Text("Waiting period: \(EmergencyContactForm.title(days: contact.days))")
+            } else if contact.needsConfirmation {
+                Text(
+                    "Not active. The access may have been removed or changed on another device. Save it again only if you still want it."
+                )
+                .foregroundStyle(.red)
             } else {
                 Text("Not set up yet. Sync, or check the fingerprint of this contact.")
             }
@@ -109,7 +114,12 @@ struct EmergencySettingsView: View {
                 Button("Ask for Access") { run { try $0.requestEmergencyAccess(userId: offer.userId) } }
             }
         } label: {
-            Text(offer.email)
+            if offer.email.isEmpty {
+                Text("Unknown Person")
+                Text("The server shows an address like the one of a contact, but this is someone else")
+            } else {
+                Text(offer.email)
+            }
             if let date = offer.availableAt.map(Date.init(seconds:)), date > .now {
                 Text("Access from \(date.formatted(date: .abbreviated, time: .shortened))")
             } else if offer.availableAt == nil {

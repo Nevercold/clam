@@ -117,7 +117,7 @@ private struct KitContents: View {
 }
 
 /// The kit on paper, with room for the password.
-private struct KitPage: View {
+struct KitPage: View {
     let kit: EmergencyKit
     let account: Account
     let kind: PasswordKind

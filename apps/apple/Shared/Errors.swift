@@ -32,6 +32,18 @@ extension Error {
             )
         case .KeyServerLogin:
             String(localized: "Your login has expired. Try again.")
+        case .KeysChanging:
+            String(localized: "Another device is changing the keys of this account. Wait 15 minutes, then try again.")
+        case .OwnerNotBack:
+            String(
+                localized:
+                    "The server was restored from a backup, and this person has not connected since. Ask the admin of the server to release their account."
+            )
+        case .DeletionUnconfirmed:
+            String(
+                localized:
+                    "The server has not confirmed that your account is deleted. It may still do that later. You have already left your organizations. To delete the account, try again. To keep it, replace all keys in the settings."
+            )
         case .NoKeyServer:
             String(
                 localized:

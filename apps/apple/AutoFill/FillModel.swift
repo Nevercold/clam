@@ -162,7 +162,10 @@ final class FillModel {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         switch kind {
         case .password, .oneTimeCode:
-            if let record, let item = logins.first(where: { AutoFillIdentity.recordIdentifier(of: $0) == record }) {
+            // The suggestions of the system can be older than the item.
+            if let record, let item = logins.first(where: { AutoFillIdentity.recordIdentifier(of: $0) == record }),
+                belongsHere(item)
+            {
                 fill(item)
                 return
             }

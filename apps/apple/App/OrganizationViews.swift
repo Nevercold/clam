@@ -20,6 +20,16 @@ extension OrganizationMember {
     }
 }
 
+extension OrganizationVault {
+    /// Admins could leave out the name.
+    var title: String { name.isEmpty ? String(localized: "Unreadable Vault") : name }
+}
+
+extension JoinRequest {
+    /// The address stays hidden if it could be mistaken for a contact.
+    var name: String { email ?? String(localized: "Unknown Person") }
+}
+
 extension OrganizationRole {
     var title: LocalizedStringKey {
         switch self {
@@ -37,6 +47,7 @@ struct OrganizationSettingsView: View {
     @State private var isCreating = false
     @State private var isJoining = false
     @State private var opened: Organization?
+    @State private var forgotten: Organization?
     @State private var message: String?
     @Environment(\.webAuthenticationSession) private var browser
 
@@ -56,11 +67,33 @@ struct OrganizationSettingsView: View {
         .sheet(isPresented: $isCreating) { OrganizationNameView(organization: nil) }
         .sheet(isPresented: $isJoining) { JoinOrganizationView() }
         .sheet(item: $opened) { OrganizationView(id: $0.id) }
+        .alert(
+            "Remove \(forgotten?.name ?? "") from this device?",
+            isPresented: Binding { forgotten != nil } set: { if !$0 { forgotten = nil } }
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                if let forgotten { startAgain(forgotten.id) }
+            }
+        } message: {
+            Text(
+                "Do this on the device that was deceived. It then starts again with what your other devices know, without changes that are not synced yet. If this is your only device, you need a new invitation to get back in."
+            )
+        }
     }
 
     private func row(for organization: Organization) -> some View {
         LabeledContent {
-            if organization.isAvailable, organization.role != nil {
+            if organization.isDiverged {
+                if organization.role == .owner || organization.role == .admin {
+                    Button("Manage…") { opened = organization }
+                        .accessibilityLabel("Manage \(organization.name)")
+                        .buttonsInRow()
+                }
+                Button("Remove…") { forgotten = organization }
+                    .accessibilityLabel("Remove \(organization.name)")
+                    .buttonsInRow()
+            } else if organization.isAvailable, organization.role != nil {
                 if organization.loginRequired {
                     Button("Log In…") { logIn(to: organization) }
                         .accessibilityLabel("Log in to \(organization.name)")
@@ -75,7 +108,10 @@ struct OrganizationSettingsView: View {
             }
         } label: {
             Text(organization.name)
-            if !organization.isAvailable {
+            if organization.isDiverged {
+                Text("The server contradicts what this device knows. If this stays, ask an admin for help.")
+                .foregroundStyle(.red)
+            } else if !organization.isAvailable {
                 Text("You are no longer a member")
             } else if organization.loginRequired {
                 Text("Log in to sync its vaults")
@@ -109,10 +145,18 @@ struct OrganizationSettingsView: View {
     }
 
     private func forget(_ id: String) {
+        run { try $0.forgetOrganization(id: id) }
+    }
+
+    private func startAgain(_ id: String) {
+        run { try $0.leaveOrganization(id: id) }
+    }
+
+    private func run(_ work: @escaping @Sendable (Session) throws -> Void) {
         message = nil
         Task {
             do {
-                try await model.perform { try $0.forgetOrganization(id: id) }
+                try await model.perform(work)
                 model.sync()
             } catch {
                 message = error.userMessage
@@ -165,6 +209,7 @@ struct OrganizationView: View {
     @State private var isRenaming = false
     @State private var isDeleting = false
     @State private var isLeaving = false
+    @State private var isReplacingKeys = false
     @State private var isEditingProvider = false
     @State private var isEditingPeople = false
     @State private var removed: OrganizationMember?
@@ -183,7 +228,9 @@ struct OrganizationView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let organization {
+                if let organization, organization.isDiverged {
+                    contradiction(organization)
+                } else if let organization {
                     if !organization.requests.isEmpty { requests(organization) }
                     members(organization)
                     if organization.isAdmin { invitations(organization) }
@@ -266,7 +313,7 @@ struct OrganizationView: View {
             if let newAdmin { newAdmin.fingerprintWarning }
         }
         .alert(
-            "Make \(newService?.email ?? "") a confirmation service?",
+            "Make \(newService?.name ?? "") a confirmation service?",
             isPresented: Binding { newService != nil } set: { if !$0 { newService = nil } }
         ) {
             Button("Cancel", role: .cancel) {}
@@ -279,7 +326,7 @@ struct OrganizationView: View {
             Text("It can add anyone as a member after their login, without asking you. It gets no access to vaults.")
         }
         .alert(
-            "Replace the keys of \(replaced?.email ?? "")?",
+            "Replace the keys of \(replaced?.name ?? "")?",
             isPresented: Binding { replaced != nil } set: { if !$0 { replaced = nil } }
         ) {
             Button("Cancel", role: .cancel) {}
@@ -288,6 +335,14 @@ struct OrganizationView: View {
             }
         } message: {
             Text("Whoever has used the invitation takes the place of this member, with the same role. Compare the new fingerprint with them first:\n\(replaced?.fingerprint ?? "")")
+        }
+        .alert("Replace the keys of “\(organization?.name ?? "")”?", isPresented: $isReplacingKeys) {
+            Button("Cancel", role: .cancel) {}
+            Button("Replace Keys") {
+                run { [id] in try $0.replaceOrganizationKeys(id: id) }
+            }
+        } message: {
+            Text("All owners in this list get the new keys, and more than half of them have to do this. Only continue if the list is right.")
         }
         .alert("Leave “\(organization?.name ?? "")”?", isPresented: $isLeaving) {
             Button("Cancel", role: .cancel) {}
@@ -298,7 +353,7 @@ struct OrganizationView: View {
             Text("You lose access to its vaults. You need a new invitation to come back.")
         }
         .alert(
-            "Get access to “\(opened?.name ?? "")”?",
+            "Get access to “\(opened?.title ?? "")”?",
             isPresented: Binding { opened != nil } set: { if !$0 { opened = nil } }
         ) {
             Button("Cancel", role: .cancel) {}
@@ -319,26 +374,30 @@ struct OrganizationView: View {
                     Button("Decline") {
                         run { [id] in try $0.cancelInvitation(id: id, invitationId: request.invitationId) }
                     }
-                    .accessibilityLabel("Decline \(request.email)")
+                    .accessibilityLabel("Decline \(request.name)")
                     if !request.isExpected {
                         EmptyView()
                     } else if organization.identityProvider == nil || request.login != nil {
                         Button(request.replaces == nil ? "Accept" : "Accept…") {
                             if request.replaces == nil { accept(request.invitationId) } else { replaced = request }
                         }
-                        .accessibilityLabel("Accept \(request.email)")
+                        .accessibilityLabel("Accept \(request.name)")
                     } else if organization.isOwner {
                         Button("Accept as Service…") { newService = request }
-                            .accessibilityLabel("Accept \(request.email) as a service")
+                            .accessibilityLabel("Accept \(request.name) as a service")
                     }
                 } label: {
-                    Text(request.email)
+                    Text(request.name)
+                    if request.email == nil {
+                        Text("The server shows an address like the one of a contact, but this is someone else")
+                    }
                     if let login = request.login {
                         Text("Logged in as \(login)")
                     } else if organization.identityProvider != nil {
                         Text("Login could not be verified")
                     }
                     if !request.note.isEmpty { Text("Invitation for \(request.note)") }
+                    Text(request.fingerprint).monospaced().textSelection(.enabled)
                     if !request.isExpected {
                         Text("This invitation can’t be used for an existing member")
                     } else if request.replaces != nil {
@@ -352,6 +411,39 @@ struct OrganizationView: View {
         } footer: {
             Text("Check that these are the people you sent an invitation to.")
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// What is possible until it is clear who belongs to the organization.
+    @ViewBuilder
+    private func contradiction(_ organization: Organization) -> some View {
+        Section {
+            ForEach(organization.members, id: \.userId) { member in
+                LabeledContent {
+                    Text(member.role.title)
+                    if !member.isSelf, organization.role == .owner || member.role == .member {
+                        Button("Remove \(member.name)", systemImage: "minus.circle") { removed = member }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Remove from this organization")
+                    }
+                } label: {
+                    Text(member.name)
+                }
+            }
+        } header: {
+            Text("Members")
+        } footer: {
+            Text("The server contradicts what this device knows. Someone may have signed a different history. Remove everyone who shouldn’t be in this list.")
+                .foregroundStyle(.secondary)
+        }
+        if organization.role == .owner {
+            Section {
+                Button("Replace Keys…") { isReplacingKeys = true }
+            } footer: {
+                Text("This helps if someone has used the keys of the owners.")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -403,7 +495,12 @@ struct OrganizationView: View {
             Text(member.name)
             if member.isContact { Text("Fingerprint compared") }
             if member.isDeactivated { Text("Deactivated by the identity provider") }
-            if member.isDeleted { Text("Has deleted the account") }
+            if let deletedAt = member.deletedAt {
+                let date = Date(timeIntervalSince1970: TimeInterval(deletedAt))
+                Text("Deleted the account on \(date.formatted(date: .abbreviated, time: .omitted))")
+            } else if member.isDeleted {
+                Text("Deleted the account")
+            }
             if member.hasNewKeys, !member.isSelf {
                 Text(member.role == .owner ? "Has new keys. Remove and invite this person." : "Has new keys")
             }
@@ -438,17 +535,13 @@ struct OrganizationView: View {
         Section {
             ForEach(vaults, id: \.id) { vault in
                 LabeledContent {
-                    if !vault.isMember, !vault.name.isEmpty {
+                    if !vault.isMember {
                         Button("Get Access…") { opened = vault }
-                            .accessibilityLabel("Get access to \(vault.name)")
+                            .accessibilityLabel("Get access to \(vault.title)")
                     }
                 } label: {
-                    if vault.name.isEmpty {
-                        Text("Unreadable Vault")
-                    } else {
-                        Text(vault.name)
-                        if !vault.isManaged { Text("No one manages this vault") }
-                    }
+                    Text(vault.title)
+                    if !vault.name.isEmpty, !vault.isManaged { Text("No one manages this vault") }
                 }
             }
         } header: {

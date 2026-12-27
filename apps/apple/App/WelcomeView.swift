@@ -164,6 +164,7 @@ struct AccountForm: View {
                         )
                         .lineLimit(3...5)
                         .literalInput(.key)
+                        .accessibilityLabel("Recovery Key")
                     }
                 } footer: {
                     if step == .signIn {

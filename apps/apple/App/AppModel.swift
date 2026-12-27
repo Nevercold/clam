@@ -15,7 +15,7 @@ extension Snapshot {
 }
 
 extension SyncReport {
-    static let empty = SyncReport(invitations: [], changedContacts: [], problems: [])
+    static let empty = SyncReport(invitations: [], changedContacts: [], problems: [], incomplete: [])
 }
 
 extension VaultItem {
@@ -79,9 +79,9 @@ final class AppModel {
     }
 
     private(set) var phase: Phase
-    private(set) var snapshot = Snapshot.empty
+    var snapshot = Snapshot.empty
     private(set) var syncState = SyncState.idle
-    private(set) var report = SyncReport.empty
+    var report = SyncReport.empty
 
     var place: Place? = .all
     var selection: String?
@@ -91,6 +91,8 @@ final class AppModel {
     var vaultToDelete: Vault?
     var vaultToForget: Vault?
     var errorMessage: String?
+    /// The account is gone, but not its keys at the organization.
+    var hasKeysLeft = false
 
     /// Waits until the account is unlocked and no other sheet is open.
     @ObservationIgnored var linkedSheet: Sheet?
@@ -241,8 +243,9 @@ final class AppModel {
         guard let session else { return }
         watchTask?.cancel()
         await syncTask?.value
+        let isComplete: Bool
         do {
-            try await inBackground { try session.deleteAccount(password: password) }
+            isComplete = try await inBackground { try session.deleteAccount(password: password) }
         } catch {
             sync()
             throw error
@@ -250,6 +253,7 @@ final class AppModel {
         forgetAccount()
         lock()
         phase = .welcome
+        hasKeysLeft = !isComplete
     }
 
     /// For a forgotten password. The recovery key works on the welcome screen.

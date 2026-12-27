@@ -292,6 +292,9 @@ struct AddContactView: View {
                     Text(
                         "This person has replaced their keys, or someone is pretending to be them. Only confirm if they told you about it themselves."
                     )
+                    if model.snapshot.emergencyContacts.contains(where: { $0.userId == contact.userId }) {
+                        Text("This ends their emergency access. You can add them again afterwards.")
+                    }
                 }
                 Section {
                     fingerprint(contact.email, contact.fingerprint)
