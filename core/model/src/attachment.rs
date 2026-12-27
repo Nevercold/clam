@@ -6,8 +6,6 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::padding::{MAX_BLOCK, PREFIX, pad, unpad};
 
-const PREFIX_NAME: &str = "attachment.";
-
 /// A file that belongs to an item. Its contents are stored as separate
 /// encrypted blocks.
 #[derive(Debug, Clone)]
@@ -22,16 +20,18 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    /// Starts the names of the fields.
+    pub const PREFIX: &str = "attachment.";
     /// Bytes of the file in each block except for the last one.
     pub const BLOCK: usize = MAX_BLOCK - PREFIX;
 
     pub fn field_name(id: &Id) -> String {
         let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{PREFIX_NAME}{id}")
+        format!("{}{id}", Self::PREFIX)
     }
 
     pub fn is_field(name: &str) -> bool {
-        name.starts_with(PREFIX_NAME)
+        name.starts_with(Self::PREFIX)
     }
 
     pub fn to_value(&self) -> Value {
@@ -47,7 +47,7 @@ impl Attachment {
     /// Reads a field. Returns `None` if it is not an attachment, or one of an
     /// unknown format.
     pub fn from_field(name: &str, value: &Value) -> Option<Attachment> {
-        let id = u128::from_str_radix(name.strip_prefix(PREFIX_NAME)?, 16).ok()?;
+        let id = u128::from_str_radix(name.strip_prefix(Self::PREFIX)?, 16).ok()?;
         let id = id.to_be_bytes();
         let [Value::Text(file), Value::Uint(size), key, blocks] = value.clone().fields().ok()?
         else {

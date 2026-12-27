@@ -144,6 +144,11 @@ impl AccountChain {
         &self.current
     }
 
+    /// Ids of all devices that were part of the account before.
+    pub fn removed(&self) -> &BTreeSet<Id> {
+        &self.removed
+    }
+
     /// Adopts all of `states` or none of them.
     pub fn advance(&mut self, states: &[Signed]) -> Result<(), Error> {
         let mut chain = self.clone();

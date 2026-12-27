@@ -110,6 +110,7 @@ Any member may push. What counts is who signed the manifest. This way a member w
 - `item_list` MUST match the hash in the manifest.
 - `blobs` names uploaded blobs that the new list refers to. All of them MUST exist.
 - `released` names blobs that are no longer used. The server deletes them after 30 days. It ignores the field if the user may not write.
+- Items can name any number of blocks that do not exist, so clients send at most 100,000 hashes in each field. They leave out further `released` ones, and send further `blobs` with the same manifest afterwards.
 - A user may store grants for themselves. Grants for others need the role `manage`, and never replace one that a user has made for their own devices. Grants for users who are not members are dropped.
 - Grants have at most 8 KiB. Those of older key epochs are deleted, and new ones for another epoch than the one of the manifest are dropped.
 
@@ -118,7 +119,7 @@ The server cannot read item lists, so it cannot check whether `blobs` and `relea
 It refuses these changes with `forbidden` if neither the user nor the signer of the manifest has the role `manage` or `owner`:
 
 - a higher `key_epoch`, see the [state model](state-model.md#5-manifest-manifest)
-- an item list of more than 8 MiB and 1 KiB that is larger than the current one, so that there is always room for the change that removes the author
+- an item list of more than 8 MiB and 1 KiB, so that there is always room for the change that removes the author. In a vault with a larger one, only managers can make changes until it is smaller again.
 
 ### Blobs
 
@@ -210,7 +211,7 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 | Time for the headers of a request | 60 seconds |
 | Time for a body | 30 seconds, and one more for each 16 KiB that have arrived, but at most one for each 64 KiB that the call allows |
 | Time that a client can let the server wait while it takes an answer | 60 seconds, and one more for each 8 KiB it has taken |
-| States, member lists, manifests, grants, approvals and emergency access per account | 128 MiB |
+| States, member lists, manifests, grants, approvals and emergency access per account | 128 MiB. Pushes by members who do not manage a vault can only fill three quarters |
 
 IPv6 addresses count as the same client if their first 64 bits are the same, and as the same network if their first 48 bits are. An IPv4 address is a network of its own.
 

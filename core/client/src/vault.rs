@@ -4,7 +4,7 @@ use std::sync::Arc;
 use vault_crypto::{
     AccountKey, Identity, ItemRef, KeyBundle, OrgKeys, OrgRecovery, SealedItem, Share, VaultKey,
 };
-use vault_model::{Entry, Item, ItemList, Resolution, is_plausible, resolve};
+use vault_model::{Attachment, Entry, Item, ItemList, Resolution, is_plausible, resolve};
 use vault_protocol as api;
 use vault_state::cbor::Value;
 use vault_state::{
@@ -16,6 +16,7 @@ use crate::Error;
 use crate::attachments::attachments;
 use crate::client::now;
 use crate::store::{Store, VaultData};
+use crate::sync::PUSH_HASHES;
 
 /// The item that describes the vault itself.
 pub(crate) const ABOUT: Id = [0; 16];
@@ -697,9 +698,10 @@ impl LocalVault {
             return Ok(());
         };
         let entry = list.entries.get(&ABOUT).copied();
-        let theirs = entry
-            .filter(|entry| !entry.is_purged())
-            .and_then(|entry| open_item(store, key, *self.id(), ABOUT, &entry).ok());
+        let theirs = entry.filter(|entry| !entry.is_purged()).and_then(|entry| {
+            let mut keys = std::iter::once(key).chain(self.keys.values().rev());
+            keys.find_map(|key| open_item(store, key, *self.id(), ABOUT, &entry).ok())
+        });
         let mut about = match theirs {
             Some(theirs) => {
                 let known: HashSet<&str> = theirs.names().collect();
@@ -892,6 +894,7 @@ impl LocalVault {
             ours: our_key,
             theirs: &their_key,
             target: &target,
+            older: &self.keys,
             dropped: is_replaced.then_some(&self.published),
             now: now(),
         }
@@ -913,6 +916,8 @@ impl LocalVault {
             return Ok(Received::Updated);
         }
 
+        // For items of theirs that the server did not have.
+        self.keys.entry(their_epoch).or_insert(their_key);
         let other = Other {
             head: hash(Kind::Manifest, payload),
             seq: theirs.seq,
@@ -1052,7 +1057,13 @@ impl LocalVault {
             new_key: false,
             members,
             headers,
-            released: old.difference(&new).map(|h| (*h).into()).collect(),
+            // Someone who may write can name any number of blocks. The rest
+            // only takes up space.
+            released: old
+                .difference(&new)
+                .take(PUSH_HASHES)
+                .map(|h| (*h).into())
+                .collect(),
             blobs: new.difference(&old).copied().collect(),
             needed: new,
             list,
@@ -1313,6 +1324,8 @@ struct Merge<'a> {
     theirs: &'a VaultKey,
     /// The key of the result.
     target: &'a VaultKey,
+    /// For items whose blob was missing when the key was replaced.
+    older: &'a BTreeMap<u64, VaultKey>,
     /// A list with changes that do not count. Only what is new since then is
     /// taken over from our side.
     dropped: Option<&'a ItemList>,
@@ -1327,6 +1340,7 @@ impl Merge<'_> {
         theirs: &ItemList,
     ) -> Result<ItemList, Error> {
         let mut result = ItemList::default();
+        let mut copies = Vec::new();
         for (id, resolution) in resolve(base, ours, theirs) {
             let entry = match resolution {
                 Resolution::Remove => continue,
@@ -1334,15 +1348,34 @@ impl Merge<'_> {
                     self.keep(id, entry, self.theirs)?
                 }
                 Resolution::Keep(entry) => self.keep(id, entry, self.ours)?,
-                Resolution::Merge { ours, theirs } => self.merge(id, ours, theirs)?,
+                Resolution::Merge { ours, theirs } => self.merge(id, ours, theirs, &mut copies)?,
             };
             result.entries.insert(id, entry);
         }
+        result.entries.extend(copies);
         Ok(result)
     }
 
     fn open(&self, id: Id, entry: &Entry, key: &VaultKey) -> Result<Item, Error> {
-        open_item(self.store, key, self.vault_id, id, entry)
+        let open = |key| open_item(self.store, key, self.vault_id, id, entry);
+        open(key).or_else(|error| {
+            let mut older = self.older.values().rev();
+            older.find_map(|key| open(key).ok()).ok_or(error)
+        })
+    }
+
+    /// Whether the server does not have what the other side has written. The
+    /// entry stays then. Ours would undo the change for everyone.
+    fn is_missing(&self, id: Id, theirs: &Entry) -> bool {
+        id != ABOUT && !theirs.is_purged() && !self.store.has_blob(&theirs.blob)
+    }
+
+    /// Another item with the same fields. Attachments belong to the item they
+    /// were added to.
+    fn copy(&self, item: Item) -> Result<(Id, Entry), Error> {
+        let files = item.with_prefix(Attachment::PREFIX);
+        let id = vault_crypto::random()?;
+        Ok((id, self.seal(id, &item.without(&files), 1, None)?))
     }
 
     fn seal(
@@ -1377,7 +1410,14 @@ impl Merge<'_> {
         }
     }
 
-    fn merge(&self, id: Id, ours: Entry, theirs: Entry) -> Result<Entry, Error> {
+    /// Adds what can only be kept as another item to `copies`.
+    fn merge(
+        &self,
+        id: Id,
+        ours: Entry,
+        theirs: Entry,
+        copies: &mut Vec<(Id, Entry)>,
+    ) -> Result<Entry, Error> {
         let our_item = self.open(id, &ours, self.ours);
         let dropped = self.dropped.and_then(|list| {
             let entry = list.entries.get(&id)?;
@@ -1414,6 +1454,15 @@ impl Merge<'_> {
                 return self.keep(id, ours, self.ours);
             }
             (Err(_), _) => return self.keep(id, theirs, self.theirs),
+            (ours, Err(_)) if deleted_at.is_none() && self.is_missing(id, &theirs) => {
+                if let Ok(item) = ours {
+                    copies.push(self.copy(item)?);
+                }
+                return Ok(Entry {
+                    deleted_at: None,
+                    ..theirs
+                });
+            }
             (_, Err(_)) => return self.keep(id, ours, self.ours),
         };
         let mut merged = our_item.clone();
@@ -1596,6 +1645,7 @@ mod tests {
             ours: &key,
             theirs: &key,
             target: &key,
+            older: &BTreeMap::new(),
             dropped: None,
             now,
         };

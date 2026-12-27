@@ -281,7 +281,9 @@ pub(crate) fn push(
 ) -> Result<api::Empty, Error> {
     let role = role(tx, &request.vault_id.0, user_id)?;
     let payer = storage::payer(tx, &request.vault_id.0)?;
-    storage::limited(tx, limit, &payer, || accept(tx, user_id, role, request))
+    storage::limited_for(tx, limit, &payer, role, || {
+        accept(tx, user_id, role, request)
+    })
 }
 
 fn accept(
@@ -310,7 +312,7 @@ fn accept(
             // restored server can have missed a new key.
             let (_, signer) = manifest.verify(Kind::Manifest)?;
             if role < Role::Manage && vault.members().role_of(&signer) < Some(Role::Manage) {
-                check_writer(tx, &vault, known_epoch, &push)?;
+                check_writer(&vault, known_epoch, &push)?;
             }
             store(tx, user_id, role, &vault_id, &vault, known_list, push)
         }
@@ -331,21 +333,10 @@ fn accept(
 
 /// Nobody else could go on, and remove the author, after a change with a key
 /// that they do not have or with a list that is too large.
-fn check_writer(
-    tx: &Transaction,
-    vault: &Vault,
-    known_epoch: u64,
-    push: &api::Push,
-) -> Result<(), Error> {
+fn check_writer(vault: &Vault, known_epoch: u64, push: &api::Push) -> Result<(), Error> {
     let epoch = vault.manifest().ok_or(ErrorCode::Invalid)?.key_epoch;
-    let size: i64 = tx.query_row(
-        "SELECT length(item_list) FROM vaults WHERE id = ?1",
-        [vault.members().vault_id],
-        |row| row.get(0),
-    )?;
-    let max_size = MAX_WRITER_LIST.max(size as usize);
     ensure(
-        epoch == known_epoch && push.item_list.0.len() <= max_size,
+        epoch == known_epoch && push.item_list.0.len() <= MAX_WRITER_LIST,
         ErrorCode::Forbidden,
     )
 }

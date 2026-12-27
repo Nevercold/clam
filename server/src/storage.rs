@@ -20,6 +20,9 @@ const SMALL: u64 = 256 * 1024;
 /// count towards the limit, so that a full account can still remove a device.
 /// Normal use stays far below this.
 const MAX_METADATA: u64 = 128 << 20;
+/// The part of it that people who do not manage a vault can fill. Whoever does
+/// has to be able to remove them.
+const WRITER_METADATA: u64 = MAX_METADATA / 4 * 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Usage {
@@ -127,6 +130,17 @@ pub(crate) fn limited<T>(
     payer: &Payer,
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
+    limited_for(tx, limit, payer, Role::Owner, f)
+}
+
+/// Like [`limited`], for someone with this role in a vault.
+pub(crate) fn limited_for<T>(
+    tx: &Transaction,
+    limit: u64,
+    payer: &Payer,
+    role: Role,
+    f: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
     if limit == 0 {
         return f();
     }
@@ -134,8 +148,13 @@ pub(crate) fn limited<T>(
     let result = f()?;
     let after = usage(tx, payer)?;
     let accounts = payer.accounts(tx)?;
+    let max_metadata = if role >= Role::Manage {
+        MAX_METADATA
+    } else {
+        WRITER_METADATA
+    };
     let metadata_allowed = after.metadata <= before.metadata
-        || after.metadata <= MAX_METADATA.saturating_mul(accounts);
+        || after.metadata <= max_metadata.saturating_mul(accounts);
     ensure(
         metadata_allowed && is_allowed(limit.saturating_mul(accounts), before, after),
         ErrorCode::StorageFull,
@@ -220,6 +239,30 @@ mod tests {
         assert_eq!(usage(&tx, &Payer::User(contact)).unwrap().metadata, 0);
         let full = put(MAX_METADATA as usize + 1);
         assert!(matches!(full, Err(Error::Rejected(ErrorCode::StorageFull))));
+    }
+
+    #[test]
+    fn writers_leave_room_for_their_removal() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let mut connection = crate::Database::open(&directory.path().join("vault.db"))
+            .unwrap()
+            .0;
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        let put = |role, contact: u8, size: u64| {
+            limited_for(&tx, 1, &Payer::User([1; 16]), role, || {
+                tx.execute(
+                    "INSERT INTO emergency VALUES (?1, ?2, 7, zeroblob(?3), NULL)",
+                    params![[1u8; 16], [contact; 16], size as i64],
+                )?;
+                Ok(())
+            })
+        };
+        put(Role::Write, 1, WRITER_METADATA).unwrap();
+        assert!(put(Role::Write, 2, 1).is_err());
+        put(Role::Manage, 3, 1000).unwrap();
     }
 
     #[test]

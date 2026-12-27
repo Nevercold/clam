@@ -23,12 +23,17 @@ use vault_client::{
 };
 use vault_crypto::opaque::{Credential, Login};
 use vault_crypto::{
-    AccountKey, Identity, KeyBundle, Level, PasswordInput, Share, VaultKey, WrapKind,
+    AccountKey, Identity, KeyBundle, Level, OrgKeys, PasswordInput, SealedItem, Share, VaultKey,
+    WrapKind,
 };
-use vault_model::ItemList;
+use vault_model::{Item, ItemList};
 use vault_protocol as api;
 use vault_server::{App, Config, Database, backup};
-use vault_state::{AccountState, Kind, Manifest, Member, MemberList, Signed, account_deletion};
+use vault_state::cbor::{Value, record};
+use vault_state::{
+    AccountState, Kind, Manifest, Member, MemberList, OrgState, Signed, account_deletion,
+    root_approval,
+};
 
 const PASSWORD: &str = "correct horse battery staple";
 const NEW_PASSWORD: &str = "seven purple lamps in winter";
@@ -4106,6 +4111,14 @@ fn new_root_keys_end_a_contradiction() {
     };
     deceive(&mut ada, &mut cleo, invent(&known));
 
+    // Only this device starts again.
+    sync(&mut first);
+    ada.leave_organization(&id).unwrap();
+    sync(&mut ada);
+    sync(&mut first);
+    assert!(organization(&first).available && organization(&ada).available);
+    deceive(&mut ada, &mut cleo, invent(&known));
+
     // New keys need more than half of the owners.
     ada.replace_organization_keys(&id).unwrap();
     assert!(organization(&ada).diverged);
@@ -4131,6 +4144,221 @@ fn new_root_keys_end_a_contradiction() {
     assert!(!organization(&ada).diverged);
     hostile.behave();
     sync(&mut ada);
+}
+
+/// Newest state of an organization for whoever has used the hostile server last.
+fn newest_state(hostile: &HostileServer, id: &Hash) -> OrgState {
+    let call = api::GetOrganization {
+        org_id: (*id).into(),
+        known: 0,
+        invitation: None,
+    };
+    let states = hostile.call(&call).unwrap().states;
+    let state = Signed::decode(&states.last().unwrap().0).unwrap();
+    OrgState::decode(state.verify(Kind::OrgState).unwrap().0).unwrap()
+}
+
+#[test]
+fn former_owners_do_not_choose_the_new_root_key() {
+    for is_approved in [false, true] {
+        let mut server = Server::new(RegistrationMode::Open);
+        let hostile = HostileServer::start(&server.url);
+        let (mut ada, ada_kit) = register(&server, "ada@example.org");
+        let (mut ben, ben_kit) = register(&server, "ben@example.org");
+        let id = ada.create_organization("Example").unwrap();
+        admit(&mut ada, &mut ben, OrgRole::Owner);
+        sync(&mut ben);
+        server.url = hostile.url.clone();
+        let _second = sign_in(&server, "ben@example.org", &ben_kit.secret_key);
+        let (user_id, _, identity) = own_keys(&hostile, "ben@example.org", &ben_kit);
+
+        // An owner prepares keys for the time after their removal.
+        let chosen = OrgKeys::generate().unwrap();
+        let state = newest_state(&hostile, &id);
+        let mut without = state.clone();
+        without.members.retain(|m| m.user_id != user_id);
+        (without.number, without.previous) = (state.number + 1, Some(state.hash()));
+        let next = OrgState {
+            number: without.number + 1,
+            previous: Some(without.hash()),
+            root: chosen.root(),
+            recovery_key: chosen.recovery_key().unwrap(),
+            ..without
+        };
+        let approval = identity.sign(Kind::OrgRootApproval, root_approval(&next.hash()));
+        let keys = Value::Bytes(chosen.to_bytes().to_vec());
+        let value = if is_approved {
+            Value::Array(vec![keys, Value::Bytes(approval.encode())])
+        } else {
+            keys
+        };
+        let owners = ben.vaults().into_iter().find(|v| v.name == "Example");
+        let owners = owners.unwrap().id;
+        ben.edit_item(&owners, &[1; 16], |item| item.set("next", value))
+            .unwrap();
+        sync(&mut ben);
+        ada.remove_organization_member(&id, &user_id).unwrap();
+
+        let _third = sign_in(&server, "ada@example.org", &ada_kit.secret_key);
+        let newest = newest_state(&hostile, &id);
+        assert!(newest.root != state.root && newest.root != chosen.root());
+        ada.rename_organization(&id, "New").unwrap();
+    }
+}
+
+#[test]
+fn root_keys_are_replaced_after_an_interruption() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut first, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let id = first.create_organization("Example").unwrap();
+    admit(&mut first, &mut ben, OrgRole::Owner);
+    sync(&mut first);
+    server.url = hostile.url.clone();
+    let mut ada = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let old = newest_state(&hostile, &id).root;
+    let is_done = AtomicBool::new(false);
+    hostile.handle(move |name, request, forward| {
+        if is_done.load(Ordering::SeqCst) {
+            return serde_json::Value::Null;
+        }
+        is_done.store(name == "organization/update", Ordering::SeqCst);
+        forward(request)
+    });
+    assert!(ada.remove_organization_member(&id, &own_id(&ben)).is_err());
+    hostile.behave();
+    assert_eq!(newest_state(&hostile, &id).root, old);
+    sync(&mut first);
+    assert_ne!(newest_state(&hostile, &id).root, old);
+    sync(&mut ada);
+    ada.rename_organization(&id, "New").unwrap();
+}
+
+#[test]
+fn unknown_devices_count_for_the_history_of_an_organization() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    ada.create_organization("Example").unwrap();
+    sync(&mut ada);
+
+    // The server may hide the account state with a device that knows more.
+    let (_, account_key, _) = own_keys(&hostile, "ada@example.org", &kit);
+    let home = ada.home().unwrap();
+    let state: api::VaultState = serde_json::from_value(pull(&hostile, &home)).unwrap();
+    let head = Signed::decode(&state.manifest.0).unwrap();
+    let head = Manifest::decode(head.verify(Kind::Manifest).unwrap().0).unwrap();
+    let grant = &state.grants[0];
+    let key = VaultKey::unwrap(&grant.data.0, &account_key, &home, head.key_epoch).unwrap();
+    let list = &state.item_list.0;
+    let list = ItemList::open(list, &head.items_root, &key, &home, head.seq).unwrap();
+    let membership = list.entries.iter().find(|(id, entry)| {
+        let call = api::FetchBlobs {
+            vault_id: home.into(),
+            hashes: vec![entry.blob.into()],
+        };
+        let blob = hostile.call(&call).unwrap().blobs.remove(0);
+        let position = vault_crypto::ItemRef {
+            vault_id: home,
+            item_id: **id,
+            revision: entry.revision,
+        };
+        let item = Item::open(&SealedItem::decode(&blob.0).unwrap(), &key, &position);
+        item.unwrap().text("type") == Some("organization")
+    });
+    let membership = *membership.unwrap().0;
+    let field = format!("state.{}", api::Id::from([9; 16]));
+    ada.edit_item(&home, &membership, |item| {
+        item.set(&field, Value::Bytes(vec![9; 32]))
+    })
+    .unwrap();
+    ada.sync().unwrap();
+    assert!(!ada.sync().unwrap().problems.is_empty());
+    assert!(organization(&ada).diverged);
+}
+
+#[test]
+fn servers_cannot_undo_changes_by_hiding_items() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    let mail = add_login(&mut ada, &family, "Mail", "leaked");
+    sync(&mut ada);
+    sync(&mut ben);
+
+    // Ada's change only reaches a server that the others do not see.
+    let copies = ["a.db", "b.db"].map(|name| server.remember(name));
+    server.show(&copies[0]);
+    add_login(&mut ada, &family, "Router", "x");
+    sync(&mut ada);
+    server.show(&copies[1]);
+    set(&mut ben, &family, &mail, "password", "new");
+    sync(&mut ben);
+    let blobs = rusqlite::Connection::open(&server.database).unwrap();
+    blobs
+        .execute_batch("CREATE TABLE lost AS SELECT * FROM blobs; DELETE FROM blobs")
+        .unwrap();
+    assert_eq!(ada.sync().unwrap().incomplete, [family]);
+    // What she had is still there, as another item.
+    assert_eq!(titles(&ada, &family), ["Mail", "Router"]);
+    blobs
+        .execute_batch("INSERT OR IGNORE INTO blobs SELECT * FROM lost; DROP TABLE lost")
+        .unwrap();
+    for client in [&mut ben, &mut ada] {
+        sync(client);
+        let item = client.item(&family, &mail).unwrap();
+        assert_eq!(item.text("password"), Some("new"));
+        assert_eq!(titles(client, &family), ["Mail", "Mail", "Router"]);
+    }
+}
+
+#[test]
+fn attachments_cannot_name_too_many_blocks() {
+    const BLOCKS: u64 = 28_000;
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    sync(&mut ben);
+    let field = format!("attachment.{:032x}", 1);
+    let mut items = Vec::new();
+    for number in 0..8 {
+        let blocks = (0..BLOCKS).map(|block| {
+            let mut hash = [number; 32];
+            hash[..8].copy_from_slice(&block.to_be_bytes());
+            Value::Bytes(hash.to_vec())
+        });
+        let file = record([
+            Value::Text("file".into()),
+            Value::Uint(BLOCKS * Attachment::BLOCK as u64),
+            Value::Bytes(vec![1; 32]),
+            Value::Array(blocks.collect()),
+        ]);
+        let item = ben.create_item(&family, |item| item.set(&field, file));
+        items.push(item.unwrap());
+    }
+    sync(&mut ben);
+    sync(&mut ada);
+
+    // Everything is offered again after a login.
+    ada.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ada);
+    for item in &items {
+        ada.edit_item(&family, item, |item| item.remove(&field))
+            .unwrap();
+    }
+    sync(&mut ada);
+    let ben = ada.find_person("ben@example.org").unwrap().user_id;
+    ada.remove_member(&family, &ben).unwrap();
 }
 
 #[test]

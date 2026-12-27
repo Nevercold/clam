@@ -17,6 +17,8 @@ use crate::{Client, Error, Person};
 const ATTEMPTS: usize = 5;
 /// Size of a batch of blobs in one request.
 const BATCH: usize = 8 << 20;
+/// Hashes in one push, so that there is room for the largest list of items.
+pub(crate) const PUSH_HASHES: usize = 100_000;
 
 /// Result of a sync. Problems with one vault do not affect the others.
 #[derive(Debug, Default)]
@@ -430,11 +432,29 @@ impl Client {
         self.send(id, push)
     }
 
-    fn send(&self, id: &Hash, push: api::Push) -> Result<(), Error> {
+    fn send(&self, id: &Hash, mut push: api::Push) -> Result<(), Error> {
+        let more = push.blobs.split_off(PUSH_HASHES.min(push.blobs.len()));
+        let manifest = push.manifest.clone();
         self.call(&api::PushVault {
             vault_id: (*id).into(),
             push,
         })?;
+        // The server has the manifest now, and only adds the rest.
+        for blobs in more.chunks(PUSH_HASHES) {
+            self.call(&api::PushVault {
+                vault_id: (*id).into(),
+                push: api::Push {
+                    manifest: manifest.clone(),
+                    headers: Vec::new(),
+                    lists: Vec::new(),
+                    item_list: api::Bytes::default(),
+                    blobs: blobs.to_vec(),
+                    released: Vec::new(),
+                    grants: Vec::new(),
+                    recovery: None,
+                },
+            })?;
+        }
         Ok(())
     }
 
@@ -571,15 +591,20 @@ impl Client {
         if push.blobs.is_empty() {
             return Ok(());
         }
-        let missing = self.call(&api::FindMissingBlobs {
-            vault_id: (*vault_id).into(),
-            hashes: push.blobs.clone(),
-        })?;
-        let (ours, lost): (Vec<Hash>, Vec<Hash>) = missing
-            .hashes
-            .iter()
-            .map(|h| h.0)
-            .partition(|h| self.store.has_blob(h));
+        let (mut ours, mut lost) = (Vec::new(), HashSet::new());
+        for hashes in push.blobs.chunks(MAX_HASHES) {
+            let missing = self.call(&api::FindMissingBlobs {
+                vault_id: (*vault_id).into(),
+                hashes: hashes.to_vec(),
+            })?;
+            for hash in missing.hashes {
+                if self.store.has_blob(&hash.0) {
+                    ours.push(hash.0);
+                } else {
+                    lost.insert(hash.0);
+                }
+            }
+        }
         push.blobs.retain(|h| !lost.contains(&h.0));
         self.upload(vault_id, &ours)
     }

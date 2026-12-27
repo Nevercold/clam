@@ -69,7 +69,7 @@ Clients and the server keep all states. A client MUST reject an answer whose sta
 
 After each update, a client stores the hash of the newest state it has verified in the home vault, unless one of the devices has already done that. The item of the organization has the field `state` with the hash from the invitation, which never changes, and a field `state.<device_id>` for each device. A device only writes its own field, and only if its history contains the states in all of them. A client only accepts a history that contains all these states. A server can therefore not lead a new device into a history that a removed admin has continued, unless it also hides the newest home vault. A device that was deceived cannot choose the history for the others either.
 
-If the fields contradict each other, all devices stop, because none of them can tell which one is right. The user then removes the organization from the device that was deceived. It deletes its own field and starts again with the states that the other devices know. Fields of devices that are no longer in the [account state](state-model.md) do not count.
+If the fields contradict each other, all devices stop, because none of them can tell which one is right. The user then removes the organization from the device that was deceived. It deletes its own field and starts again with the states that the other devices know. Fields of devices that an earlier [account state](state-model.md) has and the current one does not have do not count. Those of unknown devices do, because the server can hide the newest account states from a new device.
 
 This has a price. A server that has two valid successors of a state, for example because two admins made a change at the same time, can show them to different devices of a user and stop all of them until the user has removed one. The alternative would be a device that cannot tell that someone was removed.
 
@@ -95,8 +95,10 @@ The recovery key is replaced in the same state, and the managers replace the key
 An owner who removes another one, or takes this role from them, proceeds as follows:
 
 1. Publish the state without that owner, together with a new key and member list of the owners vault.
-2. Store new root and recovery keys in the owners vault, as field `next`. Field `keys` has the current ones and `previous` all earlier ones.
+2. Store new root and recovery keys in the owners vault, as field `next`. Field `keys` has the current ones and `previous` all earlier ones. `next` is an array of the keys and the approval of the state that would follow with them.
 3. Publish the state with the new keys.
+
+The new keys are always created after the removal. A client only uses `next` if the approval in it is from a current owner, and if it is for the successor of a known state with the same root key since which nobody has lost the role `owner`. Otherwise someone could leave keys behind that they know. If a state with the current root key has an owner who is none anymore, and there are no such keys, for example because the client was interrupted after step 1, the next owner who syncs creates some.
 
 Clients of the other owners approve that state without asking, if it contains the keys from `next` and nothing else has changed. They ask the user first as long as there is a contradiction, because the new keys go to everyone who is an owner in the history they know. Only current owners can write to the owners vault. Earlier recovery keys are kept for vaults that have no manager who could replace their key.
 
