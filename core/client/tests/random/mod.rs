@@ -66,6 +66,28 @@ struct World {
     waiting: BTreeSet<(usize, usize, Hash)>,
 }
 
+/// Without the details, because errors can come from code that handles secrets.
+fn name(error: &Error) -> &'static str {
+    match error {
+        Error::AccountFork => "AccountFork",
+        Error::VaultFork(_) => "VaultFork",
+        Error::State(_) => "State",
+        Error::Crypto(_) => "Crypto",
+        Error::IdentityReplaced => "IdentityReplaced",
+        Error::NotPermitted => "NotPermitted",
+        Error::NotFound => "NotFound",
+        Error::MembersOutdated => "MembersOutdated",
+        Error::NotReleased(_) => "NotReleased",
+        Error::WrongPassword => "WrongPassword",
+        Error::DeviceRemoved => "DeviceRemoved",
+        Error::Refused(_) => "Refused",
+        Error::Network(_) => "Network",
+        Error::Response => "Response",
+        Error::Busy => "Busy",
+        _ => "another error",
+    }
+}
+
 /// Errors that say that the server has lied, which it never does here.
 fn is_accusation(error: &Error) -> bool {
     matches!(
@@ -149,8 +171,8 @@ impl World {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
-                self.log(format!("  {what}: {error:?}"));
-                assert!(!is_accusation(&error), "{what}: {error:?}");
+                self.log(format!("  {what}: {}", name(&error)));
+                assert!(!is_accusation(&error), "{what}: {}", name(&error));
                 None
             }
         }
@@ -220,14 +242,14 @@ impl World {
                 self.waiting.insert((person, device, *id));
                 continue;
             }
-            self.log(format!("  problem {person}.{device}: {error:?}"));
+            self.log(format!("  problem {person}.{device}: {}", name(error)));
             // Without an answer about the organization, nobody can check them.
             let is_unknown = matches!(
                 error,
                 Error::State(vault_state::Error::MissingOrganizationState)
             );
             let is_allowed = self.faults && is_unknown;
-            assert!(is_allowed || !is_accusation(error), "{error:?}");
+            assert!(is_allowed || !is_accusation(error), "{}", name(error));
         }
         let synced: Vec<Hash> = self.devices[person][device]
             .vaults()
@@ -480,7 +502,7 @@ impl World {
                 result,
                 Ok(()) | Err(Error::AccountFork | Error::DeviceRemoved | Error::WrongPassword)
             );
-            assert!(is_expected, "{result:?}");
+            assert!(is_expected, "{:?}", result.as_ref().map_err(name));
             if result.is_err() {
                 assert_eq!(contents(&device), before);
             }
