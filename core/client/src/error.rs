@@ -38,6 +38,9 @@ pub enum Error {
     /// [`crate::Client::replace_identity`].
     #[error("the server has not confirmed that the account is deleted")]
     DeletionUnconfirmed,
+    /// The admin has to accept this device, whose code is in the error.
+    #[error("the server was restored, and its admin has to release this device: {0}")]
+    NotReleased(String),
     #[error("the server was restored and has not heard from the owner since")]
     OwnerNotBack,
     #[error("the home vault cannot be shared or deleted")]

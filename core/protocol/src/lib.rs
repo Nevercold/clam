@@ -261,9 +261,6 @@ pub struct Account {
     pub email: String,
     pub credentials: Credentials,
     pub states: Vec<Bytes>,
-    /// After a restore, the account cannot be deleted for a while.
-    #[serde(default)]
-    pub unsettled: bool,
 }
 
 /// Deletes the account and all vaults the user owns. Not possible for owners of

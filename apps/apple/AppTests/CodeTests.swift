@@ -92,6 +92,7 @@ final class CodeTests: XCTestCase {
         XCTAssertEqual(Set(messages).count, errors.count)
         XCTAssertTrue(messages.allSatisfy { $0.hasSuffix(".") && !$0.contains("raw") }, "\(messages)")
         XCTAssertTrue(VaultError.LoginFailed(message: "x").userMessage.hasSuffix(": x"))
+        XCTAssertTrue(VaultError.NotReleased(message: "0123-4567").userMessage.hasSuffix("\n0123-4567"))
         XCTAssertEqual(VaultError.Other(message: "x").userMessage, "x")
         XCTAssertEqual(QuickUnlock.Failure(status: errSecParam).userMessage.isEmpty, false)
         XCTAssertTrue(

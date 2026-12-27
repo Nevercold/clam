@@ -19,7 +19,7 @@ mod text;
 
 pub use aead::{ItemRef, SealedItem, WrapKind, blob_hash, open_list, seal_list};
 pub use attachment::BlockRef;
-pub use device::{DeviceKey, DeviceLogin, DeviceSession};
+pub use device::{DeviceKey, DeviceLogin, DeviceSession, device_code};
 pub use emergency::EmergencyAccess;
 pub use error::Error;
 pub use identity::{Identity, KeyBundle};

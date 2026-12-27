@@ -250,17 +250,22 @@ Lists of members that others have signed still name a user who has deleted the a
 
 | Account status | Allowed |
 | --- | --- |
-| `pending` | Challenges to existing devices and uploads of newer states. No password or recovery login. |
+| `pending` | Nothing until the admin releases it |
 | `reconciled` | Everything |
-| `blocked` | Nothing until the admin decides |
+| `blocked` | Like `pending`. The server could not verify the account in the backup. |
 
-- `pending` to `reconciled`: a device answers the challenge (`server-challenge`: server ID, nonce, `user_id`, `device_id`), its account state is equal to or descends from the server's, and the OPAQUE records match the hashes in it or have been registered again.
-- `reconciled` to `pending` or `reconciled`: within 7 days after the restore, a device answers the challenge with a state that continues the one of the server. Another device was faster, but did not know the newest state. It may even be one that was removed after the backup. The server ends the sessions of all devices that are not in the new state. It refuses a state that is older than its own.
-- `pending` to `blocked`, and `reconciled` to `blocked` within 7 days after the restore: a device presents a state where neither it nor the server's is an ancestor of the other. The server cannot know which one is right. A device that was stolen and removed after the backup may have been faster than the others. It may also be the one that causes the block, but then nothing is lost, and the admin can decide.
-- If a device has continued the history of the server, the account cannot be deleted for 7 days, and its identity key cannot be replaced, unless the admin has released it. These are the changes that the right device could not object to anymore.
+The server cannot know which devices a user has removed since the backup, or which of two histories is right. The admin therefore releases each account after verifying the person, in one of two ways:
+
+- With the code of a device. Only this device can answer the challenge (`server-challenge`: server ID, nonce, `user_id`, `device_id`) after that, and only once. Its account state replaces the one of the server, even if they differ. If its state is only older than the one of the server, the newer one counts, as long as the device is still in it. The account is `reconciled` as soon as the OPAQUE records match the hashes in the state or have been registered again. The server ends the sessions of all devices that are not in it.
+- Without a code, if the user has no device left. The account is `reconciled` with the state and the password from the backup.
+
+The code is the first 8 bytes of SHA-256("vault/v1/device-code" || public key of the device), as four groups of four lowercase hexadecimal digits with hyphens between them. The app shows it when the server refuses the device. It does not depend on the `device_id`, because someone with a removed device could add another one with any id.
+
+- The admin can choose another device later, also for an account that is `reconciled`. This is the remedy if it was the wrong one.
 - After the challenge alone, a session does not count as fresh, unless the credentials have to be registered again. Clients log in with the password right after it.
-- A device whose identity key is not the one the server knows is rejected and the account stays `pending`. The key may have been replaced after the backup or before it. Only the admin can tell.
-- The admin can move `pending` and `blocked` accounts to `reconciled` after verifying the person. The devices of the account are not told. If the account was `blocked` or a device had continued its history, the server accepts no other history for it after that.
+- A device whose identity key is not the one the server knows is rejected. The key may have been replaced after the backup or before it.
+
+The server can also have lost shares that members have not fetched. After a new login, clients therefore send the current `vault_key` again to everyone who may have it, for all vaults the user manages.
 
 Restore mode protects against stale credentials after an honest restore. Only sections 4 to 9 protect against a malicious server.
 

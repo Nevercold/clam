@@ -86,8 +86,8 @@ fn router(app: Arc<App>) -> Router {
         app.login_start(tx, address, c).map(Ok)
     });
     r = public::<api::LoginFinish>(r, |app, tx, _, c| app.login_finish(tx, c).map(Ok));
-    r = public::<api::ReconcileStart>(r, |app, tx, _, c| app.reconcile_start(tx, c).map(Ok));
-    r = public::<api::ReconcileFinish>(r, |app, tx, _, c| app.reconcile_finish(tx, c));
+    r = public::<api::ReconcileStart>(r, |app, _, _, c| app.reconcile_start(c).map(Ok));
+    r = public::<api::ReconcileFinish>(r, |app, tx, _, c| app.reconcile_finish(tx, c).map(Ok));
 
     r = public::<api::SendPairing>(r, |app, _, _, c| {
         app.pairings.send(&c.pairing_id.0, c.step, c.message)?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use vault_crypto::opaque::{Credential, Login, Registration, session_token};
 use vault_crypto::{
     AccountKey, DeviceKey, DeviceLogin, DeviceSession, Identity, Kek, KeyBundle, Level,
-    PasswordInput, QuickKey, RecoveryKey, SecretKey, WrapKind, blob_hash,
+    PasswordInput, QuickKey, RecoveryKey, SecretKey, WrapKind, blob_hash, device_code,
 };
 use vault_model::ClockSource;
 use vault_protocol as api;
@@ -358,7 +358,6 @@ impl Client {
                     email: email.to_owned(),
                     credentials,
                     states,
-                    unsettled: false,
                 },
                 vaults: BTreeMap::new(),
                 emergency: api::Emergency::default(),
@@ -817,6 +816,11 @@ impl Client {
         })
     }
 
+    /// For the admin of a restored server.
+    pub fn device_code(&self) -> Result<String, Error> {
+        Ok(device_code(&self.device_key()?.public_key()))
+    }
+
     /// Proves to a restored server which state is the newest.
     fn reconcile(&mut self, password: &str, login_password: &str) -> Result<(), Error> {
         let user_id = self.profile.user_id;
@@ -848,7 +852,13 @@ impl Client {
                 device_proof: Some(self.device_key()?.prove(&device_login).into()),
                 states: self.state.account.states.clone(),
             },
-        )?;
+        );
+        let reconciled = match reconciled {
+            Err(Error::Refused(ErrorCode::ReconcileRequired)) => {
+                return Err(Error::NotReleased(self.device_code()?));
+            }
+            other => other?,
+        };
         self.state.token = Some(reconciled.token);
         if reconciled.credentials_outdated {
             // Vaults first, so that their keys can be wrapped again.
@@ -1090,9 +1100,6 @@ impl Client {
         }
         // Before anything is given up.
         self.check_key_ticket()?;
-        if self.call(&api::GetAccount {})?.unsettled {
-            return Err(Error::Refused(ErrorCode::AccountBlocked));
-        }
         for organization in organizations {
             // Lets the others replace the keys right away. If it does not work,
             // an admin does it because of the statement.

@@ -272,7 +272,7 @@ Backups are tested in three ways:
 2. Once a day it reads all stored backups back and compares their hashes.
 3. The admin runs `vault-server verify` with the private key on their own machine.
 
-After a restore the server is older than its clients. Clients cannot tell this apart from a rollback attack, so they never accept the older state. They upload their newer signed state. Password and recovery logins stay blocked for an account until one of its devices has reconciled it or the admin has released it.
+After a restore the server is older than its clients. Clients cannot tell this apart from a rollback attack, so they never accept the older state. They upload their newer signed state. The server cannot tell which devices were removed since the backup, so nobody can use an account until the admin has released it for one device, whose code the person reads to them.
 
 Users can export all items into a file encrypted with a separate password. It is a regular age file containing JSON in the format of Bitwarden, so other tools can open it. CXF will follow for direct transfers between apps. An export without encryption shows a warning first. Attachments are not part of it and have to be saved separately.
 

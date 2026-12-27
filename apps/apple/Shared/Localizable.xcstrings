@@ -5431,12 +5431,22 @@
         }
       }
     },
-    "The server was restored from a backup, and your devices may know different things about this account. Ask the person who runs the server to check it." : {
+    "The server was restored from a backup and has to accept this device first. Give this code to the person who runs the server, then sign in again:\n%@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Server wurde aus einem Backup wiederhergestellt, und deine Geräte kennen diesen Account vielleicht in verschiedenen Ständen. Bitte die Person, die den Server betreibt, das zu prüfen."
+            "value" : "Der Server wurde aus einem Backup wiederhergestellt und muss dieses Gerät erst annehmen. Gib diesen Code der Person, die den Server betreibt, und melde dich danach noch einmal an:\n%@"
+          }
+        }
+      }
+    },
+    "The server was restored from a backup, and this account has not been released since. Contact the person who runs the server." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server wurde aus einem Backup wiederhergestellt, und dieser Account wurde seitdem nicht freigegeben. Wende dich an die Person, die den Server betreibt."
           }
         }
       }

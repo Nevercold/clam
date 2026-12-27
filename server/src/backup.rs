@@ -492,7 +492,7 @@ pub fn restore(
         )?;
         restored.0.execute_batch(
             "UPDATE users SET status = 'pending' WHERE status = 'active';
-             UPDATE users SET continued_at = NULL;
+             UPDATE users SET released_device = NULL;
              DELETE FROM sessions;
              -- What was refused or replaced after the backup must not be valid
              -- again. Contacts have to ask again, and people have to log in at

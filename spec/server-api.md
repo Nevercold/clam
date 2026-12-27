@@ -61,7 +61,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, if the list names the identity that has signed it, and `organization/get` does the same for admins. The capability `account-deletion-2` in `/api/info` says that the server knows this call and version 2 of the statement. Every answer but success leaves open whether the server has kept the statement, so clients tell the user that the deletion is not confirmed.
 - For unknown email addresses `login/start` returns a stable fake `user_id` and the current level. The login then fails in the second step like one with a wrong password.
 - `register/start` does not reveal whether a `user_id` is taken. The call then works with another id, so nobody can test the password of an account with it.
-- `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`. For 7 days after a restore, it gives everyone a nonce, and `reconcile/finish` answers `forbidden`.
+- `reconcile/start` gives everyone a nonce. `reconcile/finish` answers `forbidden` for unknown ids and other identity keys.
 - `register/finish` does reveal whether an address is registered. Servers in the invite mode check the invite first.
 
 Sessions last 30 days. In `login/finish` and `reconcile/finish`, a device proves that it is the one in the account state. `device_proof` is an ECDSA signature with its key, P-256 and SHA-256 as 64 bytes, over this CBOR array:
@@ -245,9 +245,9 @@ The server takes the client address from `X-Forwarded-For` only if it is configu
 
 ## 9. Restore
 
-Restoring a backup sets all accounts to `pending` and deletes all sessions. Logins fail with `reconcile_required` until a device has shown the newest account state.
+Restoring a backup sets all accounts to `pending` and deletes all sessions. Logins fail with `reconcile_required` until the admin has released the account, see the [state model](state-model.md#10-restore-mode).
 
-An account that was deleted after the backup comes back as `pending`. Nobody can use it unless one of its devices still has the account and shows its state.
+An account that was deleted after the backup comes back as `pending`. The admin should not release it.
 
 A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, and lets contacts wait for at least 7 days until the owner has set the access again. Nobody gets emergency access to an account that is `pending` or `blocked`, and `emergency/request` fails with `forbidden`. The owner may have deleted the account after the backup, and then nobody could refuse. It forgets tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
 
@@ -274,10 +274,10 @@ The call also needs the `device_proof` from section 2.
 | The device's chain | Result |
 | --- | --- |
 | equals or continues the server's | stored, new session |
-| is shorter than the server's | `conflict`, another device has to do it |
-| differs | the account is blocked |
+| is shorter than the server's | the server's counts, new session, or `conflict` if the device is not in it anymore |
+| differs | stored in place of the server's, new session |
 
-If another device has already done this, the account is active. For 7 days after the restore, a device can still present a longer chain. That happens if the first one had an older state, for example because it was removed after the backup. The server ends the sessions of all devices that are not in the new state. If the chain is not longer, the answer is `forbidden`. If it differs, the account is blocked. For 7 days after a device has presented a longer chain, `account/delete` and the replacement of the identity fail with `account_blocked`, unless the admin has released the account. `account/get` says so in `unsettled`. Clients MUST check this before they leave organizations or sign the statement for a deletion.
+This only works for the device whose code the admin has released, and only once. For any other device, the call fails with `reconcile_required` if the account is `pending`, with `account_blocked` if it is `blocked`, and otherwise with `forbidden`. The server ends the sessions of all devices that are not in the new state.
 
 If the stored OPAQUE records do not match the newest state, the response has `credentials_outdated`. The device then uploads the current ones with `account/credentials/finish`. Until that is done, nobody can log in.
 

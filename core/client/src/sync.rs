@@ -553,19 +553,32 @@ impl Client {
         self.send(id, push)
     }
 
-    /// Uploads attachments that the server has lost.
+    /// Uploads what a restored server can have lost: attachments, and the keys
+    /// for members who have not fetched them yet.
     fn offer_files(&mut self) -> Result<(), Error> {
+        let mut is_complete = true;
         for (id, vault) in &self.vaults {
-            if !vault.available || !vault.has_attachments() {
+            if !vault.available {
                 continue;
             }
-            // Other errors mean that the vault has a problem that the report
-            // mentions, or that it has just changed.
-            if let Err(Error::Network(e)) = self.catch_up(id, vault.state.head()) {
-                return Err(Error::Network(e));
+            let mut results = Vec::new();
+            if vault.has_attachments() {
+                results.push(self.catch_up(id, vault.state.head()));
+            }
+            if self.may_rotate(vault) && vault.state.members().members.len() > 1 {
+                results.push(self.share_again(id));
+            }
+            for result in results {
+                match result {
+                    Err(Error::Network(e)) => return Err(Error::Network(e)),
+                    Err(Error::Response) => is_complete = false,
+                    // The vault has a problem that the report mentions, or it
+                    // has just changed.
+                    _ => {}
+                }
             }
         }
-        self.state.offer_files = false;
+        self.state.offer_files = !is_complete;
         self.save()
     }
 

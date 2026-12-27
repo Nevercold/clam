@@ -52,7 +52,12 @@ extension Error {
         case .AccountBlocked:
             String(
                 localized:
-                    "The server was restored from a backup, and your devices may know different things about this account. Ask the person who runs the server to check it."
+                    "The server was restored from a backup, and this account has not been released since. Contact the person who runs the server."
+            )
+        case .NotReleased(let code):
+            String(
+                localized:
+                    "The server was restored from a backup and has to accept this device first. Give this code to the person who runs the server, then sign in again:\n\(code)"
             )
         case .MembersOutdated:
             String(

@@ -5,6 +5,7 @@
 mod hostile_server;
 mod identity_provider;
 mod push_service;
+mod random;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -162,6 +163,15 @@ impl Server {
         );
         self.runtime = Some(runtime);
         self.app = app;
+    }
+}
+
+impl Server {
+    /// What the admin does after a restore, when the person has read the code.
+    fn release(&self, client: &Client) {
+        let code = client.device_code().unwrap();
+        let database = Database::open(&self.database).unwrap();
+        assert!(database.release(client.email(), Some(&code)).unwrap());
     }
 }
 
@@ -988,6 +998,7 @@ fn restored_servers_get_attachments_back() {
 
     // B knows about the file, but does not have it.
     server.restore(&backup);
+    server.release(&b);
     b.reconnect(PASSWORD, None).unwrap();
     sync(&mut b);
     assert!(matches!(
@@ -1217,6 +1228,7 @@ fn restored_servers_catch_up() {
     ));
 
     assert!(a.sync().is_err());
+    server.release(&a);
     a.reconnect(PASSWORD, None).unwrap();
     sync(&mut a);
     // B has seen more than A.
@@ -1285,6 +1297,7 @@ fn damaged_entries_do_not_prevent_a_restore() {
     let blocked = "SELECT count(*) FROM users WHERE status = 'blocked'";
     assert_eq!(server.count(blocked), 1);
     for client in [&mut ada, &mut ben] {
+        server.release(client);
         client.reconnect(PASSWORD, None).unwrap();
         sync(client);
     }
@@ -1355,9 +1368,11 @@ fn former_managers_learn_nothing_after_a_restore() {
 
     // Ben is a manager again and comes first.
     server.restore(&backup);
+    server.release(&ben);
     ben.reconnect(PASSWORD, None).unwrap();
     set(&mut ben, &family, &id, "username", "ben");
     ben.sync().unwrap();
+    server.release(&ada);
     ada.reconnect(PASSWORD, None).unwrap();
     set(&mut ada, &family, &id, "password", "newer");
     sync(&mut ada);
@@ -1408,6 +1423,7 @@ fn restored_servers_accept_newer_credentials() {
     a.change_password(PASSWORD, NEW_PASSWORD, &new_kit).unwrap();
 
     server.restore(&backup);
+    server.release(&a);
     a.reconnect(NEW_PASSWORD, None).unwrap();
     sync(&mut a);
 
@@ -1447,6 +1463,7 @@ fn diverged_histories_are_merged() {
     set(&mut a, &home, &id, "username", "from a");
     sync(&mut a);
     server.restore(&backup);
+    server.release(&b);
     b.reconnect(PASSWORD, None).unwrap();
     set(&mut b, &home, &id, "notes", "from b");
     sync(&mut b);
@@ -2627,6 +2644,7 @@ fn organizations_survive_a_restored_server() {
 
     server.restore(&backup);
     for client in [&mut owner, &mut member] {
+        server.release(client);
         client.reconnect(PASSWORD, None).unwrap();
         client.sync().unwrap();
     }
@@ -6071,8 +6089,7 @@ fn passwords_can_only_be_tested_by_logging_in() {
 
     // Neither does the call for restored servers tell them apart.
     for user_id in [user_id, unknown] {
-        let result = hostile.call(&api::ReconcileStart { user_id });
-        assert_eq!(result.err(), Some(ErrorCode::Forbidden));
+        hostile.call(&api::ReconcileStart { user_id }).unwrap();
     }
 }
 
@@ -6277,6 +6294,7 @@ fn restored_servers_forget_requests_for_emergency_access() {
     a.refuse_emergency_access(&bob).unwrap();
 
     server.restore(&backup);
+    server.release(&b);
     b.reconnect(PASSWORD, None).unwrap();
     sync(&mut b);
     assert!(matches!(
@@ -6285,7 +6303,7 @@ fn restored_servers_forget_requests_for_emergency_access() {
     ));
     // The owner may have taken it back since, so there is time to notice.
     let accounts = Database::open(&server.database).unwrap();
-    assert!(accounts.release("ada@example.org").unwrap());
+    assert!(accounts.release("ada@example.org", None).unwrap());
     b.request_emergency_access(&ada).unwrap();
     assert!(matches!(
         b.use_emergency_access(&ada),
@@ -6314,6 +6332,7 @@ fn emergency_access_that_was_taken_back_does_not_return() {
     a.set_emergency_access(&bob, None).unwrap();
 
     server.restore(&backup);
+    server.release(&b);
     b.reconnect(PASSWORD, None).unwrap();
     sync(&mut b);
     // Nobody can refuse before the owner is back.
@@ -6321,6 +6340,7 @@ fn emergency_access_that_was_taken_back_does_not_return() {
         b.request_emergency_access(&ada),
         Err(Error::OwnerNotBack)
     ));
+    server.release(&a);
     a.reconnect(PASSWORD, None).unwrap();
     sync(&mut a);
     sync(&mut b);
@@ -6352,6 +6372,7 @@ fn deleted_accounts_give_no_emergency_access_after_a_restore() {
     a.delete_account(PASSWORD).unwrap();
 
     server.restore(&backup);
+    server.release(&b);
     b.reconnect(PASSWORD, None).unwrap();
     assert!(matches!(
         b.request_emergency_access(&ada),
@@ -6365,7 +6386,7 @@ fn deleted_accounts_give_no_emergency_access_after_a_restore() {
 
     // The admin knows that the owner cannot come back.
     let database = Database::open(&server.database).unwrap();
-    assert!(database.release("ada@example.org").unwrap());
+    assert!(database.release("ada@example.org", None).unwrap());
     b.use_emergency_access(&ada).unwrap();
 }
 
@@ -6860,90 +6881,142 @@ fn removed_devices_do_not_win_after_a_restore() {
     let kit = Kit::generate().unwrap();
     ada.remove_devices(&[device], PASSWORD, &kit).unwrap();
 
-    // The server does not know yet that it was removed.
+    // The server does not know yet that it was removed. Only the device that
+    // the admin has chosen gets in.
     server.restore(&backup);
-    lost.reconnect(PASSWORD, None).unwrap();
-    sync(&mut lost);
+    server.release(&ada);
+    let result = lost.reconnect(PASSWORD, None);
+    assert!(
+        matches!(&result, Err(Error::NotReleased(code)) if *code == lost.device_code().unwrap()),
+        "{result:?}"
+    );
     ada.reconnect(PASSWORD, None).unwrap();
     sync(&mut ada);
     assert!(lost.sync().is_err());
-    assert!(lost.reconnect(PASSWORD, None).is_err());
+    assert!(matches!(
+        lost.reconnect(PASSWORD, None),
+        Err(Error::WrongPassword)
+    ));
     assert_eq!(
         server.count("SELECT count(DISTINCT device_id) FROM sessions"),
         1
     );
 
-    // It cannot get the account blocked either.
+    // It cannot lock the account either.
     let status = "SELECT count(*) FROM users WHERE status = 'active'";
     assert_eq!(server.count(status), 1);
     sync(&mut ada);
     assert_eq!(ada.devices().len(), 1);
     sign_in(&server, "ada@example.org", &kit.secret_key);
-
-    // After some time, only the password counts again.
-    let database = rusqlite::Connection::open(&server.database).unwrap();
-    let query = "UPDATE meta SET value = x'0000000000000000' WHERE key = 'restored_at'";
-    assert_eq!(database.execute(query, []).unwrap(), 1);
-    assert!(matches!(
-        lost.reconnect(PASSWORD, None),
-        Err(Error::WrongPassword)
-    ));
-}
-
-fn assert_blocked(result: Result<(), Error>) {
-    assert!(
-        matches!(result, Err(Error::Refused(ErrorCode::AccountBlocked))),
-        "{result:?}"
-    );
 }
 
 #[test]
-fn nobody_wins_a_race_after_a_restore() {
+fn members_get_keys_that_a_restored_server_has_lost() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let [mut ada, mut ben, mut cleo] = team(&server);
+    let id = organization(&ada).id;
+    let vault = ada.create_organization_vault(&id, "Servers").unwrap();
+    for person in [own_id(&ben), own_id(&cleo)] {
+        ada.share_organization_vault(&vault, &person, Role::Write)
+            .unwrap();
+    }
+    sync(&mut ben);
+    sync(&mut cleo);
+    let backup = server.back_up();
+    // Ben has not fetched the new key when the server loses it.
+    ada.remove_member(&vault, &own_id(&cleo)).unwrap();
+    add_login(&mut ada, &vault, "Router", "x");
+    sync(&mut ada);
+
+    server.restore(&backup);
+    for client in [&mut ada, &mut ben] {
+        server.release(client);
+        client.reconnect(PASSWORD, None).unwrap();
+        client.sync().unwrap();
+    }
+    sync(&mut ben);
+    assert_eq!(titles(&ben, &vault), ["Router"]);
+}
+
+#[test]
+fn restored_servers_accept_devices_that_know_less() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    sync(&mut ada);
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let backup = server.back_up();
+    server.restore(&backup);
+    // Ada's first device has not heard of the second one.
+    server.release(&ada);
+    ada.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ada);
+    assert_eq!(ada.devices().len(), 2);
+    second.reconnect(PASSWORD, None).unwrap();
+    sync(&mut second);
+}
+
+#[test]
+fn admins_can_correct_the_choice_of_a_device() {
     let mut server = Server::new(RegistrationMode::Open);
     let (mut ada, kit) = register(&server, "ada@example.org");
     let mut stolen = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let home = ada.home().unwrap();
+    add_login(&mut ada, &home, "Mail", "x");
     sync(&mut ada);
     let backup = server.back_up();
     let device = other_device(&ada);
     let new_kit = Kit::generate().unwrap();
     ada.remove_devices(&[device], PASSWORD, &new_kit).unwrap();
 
-    // The stolen device is faster and removes the right one.
+    // The admin believes the wrong person, whose device removes the right one.
     server.restore(&backup);
+    server.release(&stolen);
     stolen.reconnect(PASSWORD, None).unwrap();
     let device = other_device(&stolen);
     stolen
         .remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
         .unwrap();
-    assert_blocked(ada.reconnect(PASSWORD, None));
-    // Nobody can do anything until the admin has decided.
+    assert!(ada.reconnect(PASSWORD, None).is_err());
+    server.release(&ada);
+    ada.reconnect(PASSWORD, None).unwrap();
     assert!(stolen.sync().is_err());
-    assert!(stolen.delete_account(PASSWORD).is_err());
-    let status = "SELECT count(*) FROM users WHERE status = 'blocked'";
-    assert_eq!(server.count(status), 1);
+    assert!(stolen.reconnect(PASSWORD, None).is_err());
+    assert_eq!(ada.devices().len(), 1);
+    // The keys that the wrong device has replaced are lost, but nothing else.
+    assert_eq!(ada.sync().unwrap().problems.len(), 1);
+    let kit = Kit::generate().unwrap();
+    ada.replace_identity(PASSWORD, NEW_PASSWORD, &kit).unwrap();
+    sync(&mut ada);
+    let new = Client::sign_in(
+        TempDir::new().unwrap().path(),
+        &server.url,
+        "ada@example.org",
+        NEW_PASSWORD,
+        &kit.secret_key,
+    );
+    assert_eq!(titles(&new.unwrap(), &ada.home().unwrap()), ["Mail"]);
+    // The choice is only valid once.
+    let released = "SELECT count(*) FROM users WHERE released_device IS NOT NULL";
+    assert_eq!(server.count(released), 0);
 }
 
 #[test]
-fn nobody_destroys_an_account_right_after_a_restore() {
+fn people_without_a_device_use_the_password_from_the_backup() {
     let mut server = Server::new(RegistrationMode::Open);
-    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let home = ada.home().unwrap();
+    add_login(&mut ada, &home, "Mail", "x");
     sync(&mut ada);
     let backup = server.back_up();
     ada.change_password(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
         .unwrap();
 
-    // Other devices first get the chance to object.
     server.restore(&backup);
-    ada.reconnect(NEW_PASSWORD, None).unwrap();
-    sync(&mut ada);
-    assert_blocked(ada.delete_account(NEW_PASSWORD).map(drop));
-    let kit = Kit::generate().unwrap();
-    assert_blocked(ada.replace_identity(NEW_PASSWORD, PASSWORD, &kit));
     let database = vault_server::Database::open(&server.database).unwrap();
-    assert!(database.release("ada@example.org").unwrap());
-    assert!(!database.release("ada@example.org").unwrap());
-    ada.reconnect(NEW_PASSWORD, None).unwrap();
-    ada.delete_account(NEW_PASSWORD).unwrap();
+    assert!(database.release("ada@example.org", None).unwrap());
+    assert!(!database.release("ada@example.org", None).unwrap());
+    let new = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert_eq!(titles(&new, &home), ["Mail"]);
 }
 
 #[test]
@@ -7097,9 +7170,11 @@ fn merges_do_not_reach_people_who_have_left() {
     add_login(&mut ben, &vault, "Switch", "x");
     sync(&mut ben);
     server.restore(&backup);
+    server.release(&ada);
     ada.reconnect(PASSWORD, None).unwrap();
     add_login(&mut ada, &vault, "Printer", "x");
     sync(&mut ada);
+    server.release(&cleo);
     cleo.reconnect(PASSWORD, None).unwrap();
     cleo.leave_organization(&id).unwrap();
 
@@ -7107,6 +7182,7 @@ fn merges_do_not_reach_people_who_have_left() {
     let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
     let changes = format!("SELECT count(*) FROM headers WHERE vault_id = x'{hex}'");
     let before = server.count(&changes);
+    server.release(&ben);
     ben.reconnect(PASSWORD, None).unwrap();
     let problems = ben.sync().unwrap().problems;
     assert!(
@@ -7319,10 +7395,12 @@ fn managers_can_be_back_before_the_owners_after_a_restore() {
     sync(&mut ben);
 
     server.restore(&backup);
+    server.release(&ben);
     ben.reconnect(PASSWORD, None).unwrap();
     for _ in 0..2 {
         ben.sync().unwrap();
     }
+    server.release(&ada);
     ada.reconnect(PASSWORD, None).unwrap();
     ada.sync().unwrap();
     ben.sync().unwrap();

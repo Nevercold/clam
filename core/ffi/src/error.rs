@@ -82,10 +82,12 @@ pub enum VaultError {
     /// the account has to replace the identity.
     #[error("the server has not confirmed that the account is deleted")]
     DeletionUnconfirmed,
-    /// After a restore, the devices of the user know different histories, or
-    /// might. The admin has to release the account.
-    #[error("the server has to check this account after a restore")]
+    /// After a restore, the admin has to release the account.
+    #[error("the server was restored, and its admin has to release this account")]
     AccountBlocked,
+    /// The same, with the code of this device as the message.
+    #[error("{0}")]
+    NotReleased(String),
     /// After a restore, the owner has to connect or the admin has to release
     /// the account.
     #[error("the server was restored and has not heard from the owner since")]
@@ -135,6 +137,7 @@ impl From<Error> for VaultError {
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::MembersOutdated => VaultError::MembersOutdated,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
+            Error::NotReleased(code) => VaultError::NotReleased(code),
             Error::AccountFork
             | Error::VaultFork(_)
             | Error::State(_)
@@ -144,9 +147,8 @@ impl From<Error> for VaultError {
             Error::Crypto(vault_crypto::Error::KeyText) => VaultError::InvalidKey,
             Error::Crypto(vault_crypto::Error::UnsupportedSuite) => VaultError::OtherVersion,
             Error::Refused(code) => match code {
-                ErrorCode::Unauthorized
-                | ErrorCode::FreshLoginRequired
-                | ErrorCode::ReconcileRequired => VaultError::SignedOut,
+                ErrorCode::Unauthorized | ErrorCode::FreshLoginRequired => VaultError::SignedOut,
+                ErrorCode::ReconcileRequired => VaultError::AccountBlocked,
                 ErrorCode::Taken => VaultError::EmailTaken,
                 ErrorCode::RegistrationClosed => VaultError::RegistrationClosed,
                 ErrorCode::TooManyRequests => VaultError::TooManyRequests,
@@ -235,7 +237,8 @@ mod tests {
         check! {
             Error::Refused(ErrorCode::Unauthorized) => VaultError::SignedOut,
             Error::Refused(ErrorCode::FreshLoginRequired) => VaultError::SignedOut,
-            Error::Refused(ErrorCode::ReconcileRequired) => VaultError::SignedOut,
+            Error::Refused(ErrorCode::ReconcileRequired) => VaultError::AccountBlocked,
+            Error::NotReleased("x".into()) => VaultError::NotReleased(_),
             Error::Refused(ErrorCode::AccountBlocked) => VaultError::AccountBlocked,
             Error::Refused(ErrorCode::Taken) => VaultError::EmailTaken,
             Error::Refused(ErrorCode::RegistrationClosed) => VaultError::RegistrationClosed,

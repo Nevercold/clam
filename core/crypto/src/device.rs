@@ -6,8 +6,8 @@ use vault_state::cbor::Value;
 use vault_state::{Hash, Id};
 use zeroize::Zeroizing;
 
-use crate::Error;
 use crate::keys::random;
+use crate::{Error, blob_hash};
 
 /// Key pair of a device. Its public key is in the account state.
 pub struct DeviceKey(SigningKey);
@@ -53,6 +53,18 @@ impl fmt::Debug for DeviceKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("DeviceKey(..)")
     }
+}
+
+/// What a person reads to the admin of a restored server, so that it accepts
+/// this device. Long enough that nobody finds another key with the same code.
+pub fn device_code(public_key: &[u8]) -> String {
+    let hash = blob_hash(&[b"vault/v1/device-code", public_key].concat());
+    let groups: Vec<String> = hash
+        .chunks(2)
+        .take(4)
+        .map(|pair| pair.iter().map(|byte| format!("{byte:02x}")).collect())
+        .collect();
+    groups.join("-")
 }
 
 /// What a device signs when it logs in.
@@ -111,6 +123,14 @@ impl DeviceLogin {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_belong_to_one_key() {
+        let code = device_code(&[1; 65]);
+        assert_eq!(code, device_code(&[1; 65]));
+        assert_ne!(code, device_code(&[2; 65]));
+        assert_eq!(code.split('-').map(str::len).collect::<Vec<_>>(), [4; 4]);
+    }
 
     #[test]
     fn proofs_belong_to_one_login_of_one_device() {

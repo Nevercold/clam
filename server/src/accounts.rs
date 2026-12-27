@@ -4,7 +4,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::{Server as Opaque, Slot, session_token};
-use vault_crypto::{DeviceLogin, DeviceSession, KeyBundle, Level};
+use vault_crypto::{DeviceLogin, DeviceSession, KeyBundle, Level, device_code};
 use vault_http::site;
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
@@ -15,7 +15,7 @@ use vault_state::{
 
 use crate::app::{App, LoginAttempt, ensure, now, random};
 use crate::organizations;
-use crate::{Error, backup, db, push, vaults};
+use crate::{Error, backup, push, vaults};
 
 const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
 /// How long a login counts as fresh, in seconds. Devices that are not in the
@@ -124,22 +124,6 @@ impl Session {
     pub(crate) fn require_fresh(&self) -> Result<(), Error> {
         ensure(self.fresh, ErrorCode::FreshLoginRequired)
     }
-
-    /// For what no other device could undo. After a restore, a device can go on
-    /// with the history of the account without the password. If it was the wrong
-    /// one, the right one still has to get the chance to object.
-    fn require_settled(&self, tx: &Transaction) -> Result<(), Error> {
-        ensure(self.is_settled(tx)?, ErrorCode::AccountBlocked)
-    }
-
-    fn is_settled(&self, tx: &Transaction) -> Result<bool, Error> {
-        let continued_at: Option<i64> = tx.query_row(
-            "SELECT continued_at FROM users WHERE id = ?1",
-            [self.user_id],
-            |row| row.get(0),
-        )?;
-        Ok(continued_at.is_none_or(|time| now() >= time + db::CATCHING_UP))
-    }
 }
 
 fn sha256(data: impl AsRef<[u8]>) -> Hash {
@@ -163,29 +147,6 @@ fn status(tx: &Transaction, user_id: &Id) -> Result<String, Error> {
     })
     .optional()?
     .ok_or(ErrorCode::NotFound.into())
-}
-
-/// Unknown accounts look like those that are not pending.
-fn is_pending(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status = 'pending')",
-        [user_id],
-        |row| row.get(0),
-    )?)
-}
-
-/// Whether other devices may still know a newer history than the server. The
-/// admin can settle that.
-fn may_be_outdated(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
-    if !db::is_catching_up(tx)? {
-        return Ok(false);
-    }
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status = 'active'
-                        AND COALESCE(continued_at, 1) != 0)",
-        [user_id],
-        |row| row.get(0),
-    )?)
 }
 
 /// Ends the sessions of devices that are not in the account state.
@@ -260,6 +221,11 @@ fn replace_states(
     states: &[api::Bytes],
 ) -> Result<AccountState, Error> {
     let chain = AccountChain::open(user_id, fingerprint, &decode_all(states)?)?;
+    store_states(tx, user_id, states)?;
+    Ok(chain.current().clone())
+}
+
+fn store_states(tx: &Transaction, user_id: &Id, states: &[api::Bytes]) -> Result<(), Error> {
     tx.execute("DELETE FROM account_states WHERE user_id = ?1", [user_id])?;
     for (number, state) in (1i64..).zip(states) {
         tx.execute(
@@ -267,7 +233,7 @@ fn replace_states(
             params![user_id, number, state.0],
         )?;
     }
-    Ok(chain.current().clone())
+    Ok(())
 }
 
 /// Checks that each account belongs to its fingerprint, for a backup.
@@ -564,16 +530,9 @@ impl App {
 
     pub(crate) fn reconcile_start(
         &self,
-        tx: &Transaction,
         request: api::ReconcileStart,
     ) -> Result<api::ReconcileStarted, Error> {
         let user_id = request.user_id.0;
-        // After a restore, the answer does not depend on the account, because
-        // active ones may have to do this as well.
-        ensure(
-            is_pending(tx, &user_id)? || db::is_catching_up(tx)?,
-            ErrorCode::Forbidden,
-        )?;
         let nonce: Hash = random()?;
         self.challenges.insert(nonce, user_id);
         Ok(api::ReconcileStarted {
@@ -582,22 +541,15 @@ impl App {
         })
     }
 
-    /// The inner error is reported to the client while the account stays
-    /// blocked.
+    /// Brings an account up to date after a restore. Only the device that the
+    /// admin has chosen can do that, because any other one may have been removed
+    /// since the backup.
     pub(crate) fn reconcile_finish(
         &self,
         tx: &Transaction,
         request: api::ReconcileFinish,
-    ) -> Result<Result<api::Reconciled, ErrorCode>, Error> {
+    ) -> Result<api::Reconciled, Error> {
         let user_id = request.user_id.0;
-        // Another device may have been faster, but with an older state. It can
-        // even have been removed since.
-        let is_pending = is_pending(tx, &user_id)?;
-        ensure(
-            is_pending || may_be_outdated(tx, &user_id)?,
-            ErrorCode::Forbidden,
-        )?;
-
         let signed = Signed::decode(&request.challenge.0)?;
         let (payload, signer) = signed.verify(Kind::ServerChallenge)?;
         let [version, server_id, nonce, subject, device_id] = Value::decode(payload)?.fields()?;
@@ -610,34 +562,20 @@ impl App {
                 && self.challenges.take(&nonce) == Some(user_id),
             ErrorCode::Unauthorized,
         )?;
+        let account: Option<(String, Hash, Option<String>)> = tx
+            .query_row(
+                "SELECT status, fingerprint, released_device FROM users WHERE id = ?1",
+                [user_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (status, fingerprint, released) = account.ok_or(ErrorCode::Forbidden)?;
         // A replaced identity key cannot be told apart from an attacker's.
         // Rejecting it leaves the decision to the admin.
-        let fingerprint = fingerprint(tx, &user_id)?;
-        ensure(signer == fingerprint, ErrorCode::Unauthorized)?;
+        ensure(signer == fingerprint, ErrorCode::Forbidden)?;
 
-        let stored = stored_states(tx, &user_id)?;
-        if !starts_with(&request.states, &stored)? {
-            // The device may simply have an older state than the server.
-            if starts_with(&stored, &request.states)? {
-                let code = if is_pending {
-                    ErrorCode::Conflict
-                } else {
-                    ErrorCode::Forbidden
-                };
-                return Err(code.into());
-            }
-            // Only a valid chain of the account proves that there are two. The
-            // server cannot know which one is right, also if one was faster.
-            AccountChain::open(&user_id, &fingerprint, &decode_all(&request.states)?)?;
-            tx.execute(
-                "UPDATE users SET status = 'blocked' WHERE id = ?1",
-                [user_id],
-            )?;
-            return Ok(Err(ErrorCode::AccountBlocked));
-        }
-        let has_more = request.states.len() > stored.len();
-        ensure(is_pending || has_more, ErrorCode::Forbidden)?;
-        let state = replace_states(tx, &user_id, &fingerprint, &request.states)?;
+        let chain = AccountChain::open(&user_id, &fingerprint, &decode_all(&request.states)?)?;
+        let state = chain.current();
         let login = DeviceLogin {
             user_id,
             device_id,
@@ -652,26 +590,49 @@ impl App {
             .zip(proof.as_ref())
             .is_some_and(|(device, proof)| login.is_proven(&device.public_key, &proof.0));
         ensure(is_proven, ErrorCode::Unauthorized)?;
+        let code = device.map(|device| device_code(&device.public_key));
+        if released.is_none() || code != released {
+            return Err(match status.as_str() {
+                "active" => ErrorCode::Forbidden,
+                "pending" => ErrorCode::ReconcileRequired,
+                _ => ErrorCode::AccountBlocked,
+            }
+            .into());
+        }
+        // A history that differs replaces the one here, because the admin has
+        // decided. If the device only knows less, the newer state counts.
+        let stored = stored_states(tx, &user_id)?;
+        let is_older =
+            request.states.len() < stored.len() && starts_with(&stored, &request.states)?;
+        let newest = if is_older {
+            AccountChain::open(&user_id, &fingerprint, &decode_all(&stored)?)?
+        } else {
+            store_states(tx, &user_id, &request.states)?;
+            chain.clone()
+        };
+        let state = newest.current();
+        let is_listed = device.is_some_and(|device| state.devices.contains(device));
+        ensure(is_listed, ErrorCode::Conflict)?;
         let (opaque_record, recovery_record) = records(tx, &user_id)?;
-        let current = records_match(&state, &opaque_record, &recovery_record);
+        let current = records_match(state, &opaque_record, &recovery_record);
         // Nobody can log in with old credentials until the new ones are there.
+        // Until then, the device can try again.
         tx.execute(
-            "UPDATE users SET status = ?2, continued_at = COALESCE(?3, continued_at)
-             WHERE id = ?1",
+            "UPDATE users SET status = ?2, released_device = ?3 WHERE id = ?1",
             params![
                 user_id,
                 if current { "active" } else { "pending" },
-                has_more.then(now)
+                released.filter(|_| !current)
             ],
         )?;
-        end_sessions(tx, &state)?;
+        end_sessions(tx, state)?;
         let token: Hash = random()?;
         // With the right credentials there, the device can use the password.
         Session::create(tx, &token, &login, proof, !current)?;
-        Ok(Ok(api::Reconciled {
+        Ok(api::Reconciled {
             token: token.into(),
             credentials_outdated: !current,
-        }))
+        })
     }
 }
 
@@ -700,7 +661,6 @@ pub(crate) fn logout(tx: &Transaction, session: &Session) -> Result<api::Empty, 
 
 pub(crate) fn get(tx: &Transaction, session: &Session) -> Result<api::Account, Error> {
     let states = stored_states(tx, &session.user_id)?;
-    let unsettled = !session.is_settled(tx)?;
     Ok(tx.query_row(
         "SELECT email, level, password_record, password_wrap, recovery_record, recovery_wrap,
             identity, key_bundle
@@ -720,7 +680,6 @@ pub(crate) fn get(tx: &Transaction, session: &Session) -> Result<api::Account, E
                     key_bundle: api::Bytes(row.get(7)?),
                 },
                 states,
-                unsettled,
             })
         },
     )?)
@@ -734,7 +693,6 @@ pub(crate) fn delete(
     request: api::DeleteAccount,
 ) -> Result<api::Empty, Error> {
     session.require_fresh()?;
-    session.require_settled(tx)?;
     let user_id = session.user_id;
     let statement = verify_account_deletion(&Signed::decode(&request.statement.0)?)?;
     ensure(
@@ -860,7 +818,8 @@ fn store_credentials(
 ) -> Result<(), Error> {
     tx.execute(
         "UPDATE users SET
-            status = CASE status WHEN 'pending' THEN 'active' ELSE status END, level = ?2, password_record = ?3,
+            status = CASE status WHEN 'pending' THEN 'active' ELSE status END,
+            released_device = NULL, level = ?2, password_record = ?3,
             password_wrap = ?4, recovery_record = ?5, recovery_wrap = ?6, identity = ?7,
             key_bundle = ?8, fingerprint = ?9
          WHERE id = ?1",
@@ -904,7 +863,6 @@ pub(crate) fn replace_identity(
     request: api::ReplaceIdentity,
 ) -> Result<api::Empty, Error> {
     session.require_fresh()?;
-    session.require_settled(tx)?;
     let new = request.credentials;
     let user_id = session.user_id;
     let new_fingerprint = check_credentials(&user_id, &new)?;

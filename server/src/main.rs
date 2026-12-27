@@ -46,7 +46,12 @@ enum Command {
     Restore(StoredBackup),
     /// Allow logins for an account again after a restore. Verify the person
     /// first.
-    Release { email: String },
+    Release {
+        email: String,
+        /// The code that the app shows on the device to trust. Leave it out if
+        /// the person has no device left.
+        device: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -182,12 +187,19 @@ fn run(arguments: Arguments) -> Result<(), Error> {
         Command::Restore(stored) => {
             create_directory()?;
             let signer = backup::restore(&stored.backup, &stored.identity, &stored.trust(), &path)?;
-            println!("Restored. Accounts are locked until one of their devices has connected.");
+            println!("Restored. Accounts are locked until you release each of them.");
             println!("New backups are signed by {signer}. Note it next to the old one.");
             Ok(())
         }
-        Command::Release { email } => {
-            if !open()?.release(&email)? {
+        Command::Release { email, device } => {
+            let is_code = |code: &str| {
+                let is_group = |g: &str| g.len() == 4 && g.bytes().all(|b| b.is_ascii_hexdigit());
+                code.split('-').count() == 4 && code.split('-').all(is_group)
+            };
+            if device.as_deref().is_some_and(|code| !is_code(code.trim())) {
+                return Err(Error::Internal("this is not the code of a device".into()));
+            }
+            if !open()?.release(&email, device.as_deref())? {
                 return Err(Error::Internal("no locked account with this email".into()));
             }
             println!("Released.");

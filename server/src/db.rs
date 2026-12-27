@@ -48,7 +48,7 @@ macro_rules! versioned_users {
 }
 
 /// How long clients have to bring a restored server up to date, in seconds.
-pub(crate) const CATCHING_UP: i64 = 7 * 24 * 60 * 60;
+const CATCHING_UP: i64 = 7 * 24 * 60 * 60;
 
 /// Each entry upgrades the schema by one version.
 const MIGRATIONS: &[&str] = &[
@@ -333,6 +333,12 @@ const MIGRATIONS: &[&str] = &[
     -- When a device went on with the history of the account after a restore, 0
     -- once the admin has decided about it.
     ALTER TABLE users ADD COLUMN continued_at INTEGER;
+    ",
+    "
+    ALTER TABLE users DROP COLUMN continued_at;
+    -- The code of the only device that may bring the account up to date after a
+    -- restore.
+    ALTER TABLE users ADD COLUMN released_device TEXT;
 ",
 ];
 
@@ -369,13 +375,21 @@ impl Database {
     }
 
     /// Unlocks an account after a restore. Returns whether there was one.
-    pub fn release(&self, email: &str) -> Result<bool, Error> {
-        let changed = self.0.execute(
-            "UPDATE users SET status = 'active',
-                 continued_at = CASE status WHEN 'pending' THEN continued_at ELSE 0 END
-             WHERE email = ?1 AND (status != 'active' OR continued_at > 0)",
-            [email.trim().to_lowercase()],
-        )?;
+    pub fn release(&self, email: &str, device: Option<&str>) -> Result<bool, Error> {
+        let email = email.trim().to_lowercase();
+        let changed = match device {
+            Some(code) => self.0.execute(
+                "UPDATE users SET released_device = ?2,
+                     status = CASE status WHEN 'active' THEN status ELSE 'pending' END
+                 WHERE email = ?1",
+                [email, code.trim().to_lowercase()],
+            )?,
+            None => self.0.execute(
+                "UPDATE users SET status = 'active', released_device = NULL
+                 WHERE email = ?1 AND status != 'active'",
+                [email],
+            )?,
+        };
         Ok(changed == 1)
     }
 }

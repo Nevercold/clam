@@ -94,6 +94,11 @@ fn backups_can_be_verified_and_restored() {
     assert!(new_signer != signer && output.contains(new_signer.trim()));
     let (success, output) = run(server(&new).args(["release", "ada@example.org"]));
     assert!(!success && output.contains("no locked account"), "{output}");
+    let (success, output) = run(server(&new).args(["release", "ada@example.org", "x"]));
+    assert!(!success && output.contains("not the code"), "{output}");
+    let release = ["release", "ada@example.org", "0123-4567-89ab-cdef"];
+    let (success, output) = run(server(&new).args(release));
+    assert!(!success && output.contains("no locked account"), "{output}");
 }
 
 #[test]
