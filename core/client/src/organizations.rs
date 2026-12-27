@@ -1,7 +1,7 @@
 //! Organizations: members, invitations and vaults that do not belong to a
 //! single person. Implements `spec/organizations.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use vault_crypto::{JoinRequest, KeyBundle, OrgKeys, OrgRecovery, login_nonce};
@@ -30,6 +30,10 @@ const KEYS_TYPE: &str = "organization-keys";
 /// Items in the home vault.
 const MEMBERSHIP_TYPE: &str = "organization";
 const INVITATION_TYPE: &str = "organization-invitation";
+/// Field of a membership with the hash of the state from the invitation.
+const STATE: &str = "state";
+/// Starts the names of the fields with the newest state of each device.
+const DEVICE_STATE: &str = "state.";
 
 /// Start of a link. It opens the app and not a page of the server, which could
 /// read the secret.
@@ -59,10 +63,14 @@ pub(crate) struct Org {
 }
 
 impl Org {
+    fn has_two_histories(&self) -> bool {
+        self.data.diverged || !self.data.contradictions.is_empty()
+    }
+
     /// Nobody can tell which of two histories is the right one. As long as the
     /// server does not have ours, nothing is changed.
     fn require_one_history(&self) -> Result<(), Error> {
-        if self.data.diverged {
+        if self.has_two_histories() {
             return Err(vault_state::Error::DivergedOrganization.into());
         }
         Ok(())
@@ -161,6 +169,21 @@ pub struct OrgRequest {
     /// False if the invitation was not made for this. Members can only be
     /// replaced with [`Client::invite_again`].
     pub is_expected: bool,
+}
+
+/// An organization the user has joined, as all their devices know it.
+struct Membership {
+    items: Vec<Id>,
+    name: String,
+    /// Hashes of the state from the invitation, and of the newest one that each
+    /// device has verified, by the names of their fields.
+    states: Vec<(String, Hash)>,
+}
+
+impl Membership {
+    fn hashes(&self) -> Vec<Hash> {
+        self.states.iter().map(|(_, hash)| *hash).collect()
+    }
 }
 
 /// What the user has stored about an invitation.
@@ -291,19 +314,67 @@ pub(crate) fn current_members(list: &MemberList, organization: &Organization) ->
     members.collect()
 }
 
+fn has_all(organization: &Organization, hashes: &[Hash]) -> bool {
+    let known: BTreeSet<Hash> = organization.states().map(OrgState::hash).collect();
+    hashes.iter().all(|hash| known.contains(hash))
+}
+
+/// Those of the states that the organization still does not have, from people
+/// who still are admins.
+fn still_contradicting(
+    contradictions: &[(api::Hash, api::Hash)],
+    organization: &Organization,
+) -> Vec<(api::Hash, api::Hash)> {
+    let mut contradictions = contradictions.to_vec();
+    contradictions.retain(|(state, signer)| {
+        organization.current().may_manage(&signer.0) && !has_all(organization, &[state.0])
+    });
+    contradictions
+}
+
+/// Whether a change only removes members or gives them a lower role.
+fn takes_away(current: &OrgState, next: &OrgState) -> bool {
+    let is_lower = |member: &OrgMember| {
+        let old = current.member(&member.user_id);
+        old.is_some_and(|old| old.fingerprint == member.fingerprint && old.role >= member.role)
+    };
+    let unchanged = OrgState {
+        members: current.members.clone(),
+        ..next.clone()
+    };
+    unchanged == *current && next.members.iter().all(is_lower)
+}
+
 impl Client {
     // Stored records
 
-    /// Organizations the user has joined, with the hash of a state that they
-    /// got from someone they trust. All devices share them.
-    fn memberships(&self) -> BTreeMap<Hash, (Id, Hash, String)> {
-        self.records(MEMBERSHIP_TYPE)
-            .filter_map(|(id, item)| {
-                let title = item.text("title").unwrap_or_default().to_owned();
-                let org_id = bytes(item, "organization")?;
-                Some((org_id, (*id, bytes(item, "state")?, title)))
-            })
-            .collect()
+    /// Organizations the user has joined. All devices share them. Two devices
+    /// can have joined the same one.
+    fn memberships(&self) -> BTreeMap<Hash, Membership> {
+        let mut memberships = BTreeMap::new();
+        for (id, item) in self.records(MEMBERSHIP_TYPE) {
+            let Some(org_id) = bytes(item, "organization") else {
+                continue;
+            };
+            let fields = item.fields().map(|(name, _)| name);
+            let states = fields.filter(|name| *name == STATE || name.starts_with(DEVICE_STATE));
+            let states = states.filter_map(|name| Some((name.to_owned(), bytes(item, name)?)));
+            let membership = memberships.entry(org_id).or_insert_with(|| Membership {
+                items: Vec::new(),
+                name: item.text("title").unwrap_or_default().to_owned(),
+                states: Vec::new(),
+            });
+            membership.items.push(*id);
+            membership.states.extend(states);
+        }
+        memberships.retain(|_, membership| !membership.states.is_empty());
+        memberships
+    }
+
+    /// Only this device writes it, so no other one can replace what this one
+    /// has verified.
+    fn device_state(&self) -> String {
+        format!("{DEVICE_STATE}{}", self.profile.device_id)
     }
 
     pub(crate) fn records(&self, kind: &'static str) -> impl Iterator<Item = (&Id, &crate::Item)> {
@@ -318,24 +389,35 @@ impl Client {
 
     fn remember(&mut self, org_id: &Hash, state: &Hash, name: &str) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
-        let id = match self.memberships().remove(org_id) {
-            Some((id, ..)) => id,
-            None => vault_crypto::random()?,
-        };
-        self.write(&home, id, |item| {
+        // What the devices knew before does not count for a new invitation.
+        self.forget_membership(org_id)?;
+        self.create_item(&home, |item| {
             item.set_text("type", MEMBERSHIP_TYPE)?;
             item.set_text("title", name)?;
             item.set("organization", Value::Bytes(org_id.to_vec()))?;
-            item.set("state", Value::Bytes(state.to_vec()))
-        })
+            item.set(STATE, Value::Bytes(state.to_vec()))
+        })?;
+        Ok(())
+    }
+
+    fn forget_membership(&mut self, org_id: &Hash) -> Result<(), Error> {
+        let home = self.home().ok_or(Error::NotFound)?;
+        if let Some(membership) = self.memberships().remove(org_id) {
+            for id in membership.items {
+                self.delete_item(&home, &id)?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes everything about an organization from this account.
     pub fn forget_organization(&mut self, org_id: &Hash) -> Result<(), Error> {
-        let home = self.home().ok_or(Error::NotFound)?;
-        if let Some((id, ..)) = self.memberships().remove(org_id) {
-            self.delete_item(&home, &id)?;
-        }
+        self.forget_membership(org_id)?;
+        self.forget_history(org_id)
+    }
+
+    /// Removes what this device knows about an organization.
+    fn forget_history(&mut self, org_id: &Hash) -> Result<(), Error> {
         self.organizations.remove(org_id);
         self.vaults
             .retain(|_, vault| vault.state.genesis().organization != Some(*org_id));
@@ -452,8 +534,8 @@ impl Client {
                     name: state.name.clone(),
                     role: self.own_role(state),
                     allow_export: state.allow_export,
-                    available: org.data.available && !org.data.diverged,
-                    diverged: org.data.diverged,
+                    available: org.data.available && !org.has_two_histories(),
+                    diverged: org.has_two_histories(),
                     members: members.collect(),
                     requests: self.requests(id, org),
                     invitations: invitations.collect(),
@@ -470,7 +552,10 @@ impl Client {
         self.memberships()
             .into_iter()
             .filter(|(id, _)| !self.organizations.contains_key(id))
-            .map(|(id, (_, _, name))| PendingOrganization { id, name })
+            .map(|(id, membership)| PendingOrganization {
+                id,
+                name: membership.name,
+            })
             .collect()
     }
 
@@ -523,14 +608,14 @@ impl Client {
         let memberships = self.memberships();
         self.organizations
             .retain(|id, _| memberships.contains_key(id));
-        for (id, (_, confirmed, _)) in memberships {
+        for (id, membership) in memberships {
             let head = heads.iter().find(|head| head.org_id.0 == id);
             let result = match head {
-                Some(head) => self.sync_organization(&id, &confirmed, Some(head.version)),
+                Some(head) => self.sync_organization(&id, &membership.hashes(), Some(head.version)),
                 None => self.handle_missing_organization(&id),
             };
-            match result {
-                Ok(()) => self.remember_newest_state(&id)?,
+            match result.and_then(|()| self.remember_newest_state(&id, &membership)) {
+                Ok(()) => {}
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(error) => report.problems.push((id, error)),
             }
@@ -538,26 +623,63 @@ impl Client {
         self.save()
     }
 
-    /// Lets the other devices of the user follow the same history.
-    fn remember_newest_state(&mut self, id: &Hash) -> Result<(), Error> {
-        let Some((_, confirmed, name)) = self.memberships().remove(id) else {
+    /// Lets the other devices of the user follow the same history. Fails if a
+    /// vault shows that there is another one.
+    fn remember_newest_state(&mut self, id: &Hash, known: &Membership) -> Result<(), Error> {
+        let (Some(org), Some(item)) = (self.organizations.get(id), known.items.first()) else {
             return Ok(());
         };
-        let org = self.organizations.get(id);
-        match org.map(|org| (org, org.state.current().hash())) {
-            Some((org, newest)) if org.data.available && newest != confirmed => {
-                self.remember(id, &newest, &name)
-            }
-            _ => Ok(()),
+        org.require_one_history()?;
+        let newest = org.state.current().hash();
+        if !org.data.available || known.hashes().contains(&newest) {
+            return Ok(());
         }
+        let home = self.home().ok_or(Error::NotFound)?;
+        let field = self.device_state();
+        self.write(&home, *item, |item| {
+            item.set(&field, Value::Bytes(newest.to_vec()))
+        })
     }
 
-    /// A list of the members of this vault names a state of another history.
-    pub(crate) fn stop_organization_of(&mut self, vault: &Hash) {
-        let vault = self.vaults.get(vault);
-        let id = vault.and_then(|vault| vault.state.genesis().organization);
-        if let Some(org) = id.and_then(|id| self.organizations.get_mut(&id)) {
-            org.data.diverged = true;
+    /// Stops an organization if a list of the members of a vault names a state
+    /// of another history. That lasts until this device knows the state, or
+    /// until whoever signed the list is no admin anymore.
+    pub(crate) fn note_contradiction(
+        &mut self,
+        vault: &Genesis,
+        remote: &api::VaultState,
+        error: &Error,
+    ) {
+        if !matches!(
+            error,
+            Error::State(vault_state::Error::DivergedOrganization)
+        ) {
+            return;
+        }
+        let org = vault
+            .organization
+            .and_then(|id| self.organizations.get_mut(&id));
+        let (Some(org), Ok(lists)) = (org, decode_all(&remote.lists)) else {
+            return;
+        };
+        for signed in lists {
+            let Ok((payload, signer)) = signed.verify(Kind::MemberList) else {
+                continue;
+            };
+            let state = MemberList::decode(payload)
+                .ok()
+                .and_then(|l| l.organization);
+            let Some((number, hash)) = state else {
+                continue;
+            };
+            let known = org.state.state(number).map(OrgState::hash);
+            let contradiction = (hash.into(), signer.into());
+            if known.is_some_and(|known| known != hash)
+                && org.state.current().may_manage(&signer)
+                && !org.data.contradictions.contains(&contradiction)
+            {
+                org.data.contradictions.push(contradiction);
+            }
         }
     }
 
@@ -565,7 +687,7 @@ impl Client {
     fn sync_organization(
         &mut self,
         id: &Hash,
-        confirmed: &Hash,
+        confirmed: &[Hash],
         version: Option<api::Hash>,
     ) -> Result<(), Error> {
         let known = self.organizations.get(id);
@@ -589,7 +711,7 @@ impl Client {
                 && !known.data.diverged
                 && version.is_some()
                 && known.data.version == version
-                && known.state.states().any(|s| s.hash() == *confirmed)
+                && has_all(&known.state, confirmed)
             {
                 return Ok(());
             }
@@ -599,15 +721,23 @@ impl Client {
         let remote = self.fetch_organization(id, number, None)?;
         let states = decode_all(&remote.states)?;
         let approvals = decode_all(&remote.approvals)?;
+        // The newest one that the user has verified on any device.
+        let mut covering = None;
+        for state in states.iter().rev() {
+            let hash = OrgState::decode(state.verify(Kind::OrgState)?.0)?.hash();
+            if confirmed.contains(&hash) {
+                covering = Some(hash);
+                break;
+            }
+        }
         let mut all_approvals = remote.approvals;
         let (organization, genesis, mut all) = match known {
             Some(known) => {
                 let mut organization = (*known.state).clone();
-                let result = organization.advance(&states, &approvals, Some(confirmed));
-                // Another device of the user knows a state that is not there.
-                let is_missing = |s: &Organization| s.states().all(|s| s.hash() != *confirmed);
+                let result = organization.advance(&states, &approvals, covering.as_ref());
+                // Another device of the user may know a state that is not there.
                 if matches!(result, Err(vault_state::Error::DivergedOrganization))
-                    || result.is_err() && is_missing(&organization)
+                    || !has_all(&organization, confirmed)
                 {
                     if let Some(org) = self.organizations.get_mut(id) {
                         org.data.diverged = true;
@@ -631,10 +761,15 @@ impl Client {
             None => {
                 let genesis = Signed::decode(&remote.genesis.0)?;
                 let organization =
-                    Organization::open(id, &genesis, &states, &approvals, Some(confirmed))?;
+                    Organization::open(id, &genesis, &states, &approvals, covering.as_ref())?;
+                if !has_all(&organization, confirmed) {
+                    return Err(vault_state::Error::DivergedOrganization.into());
+                }
                 (organization, remote.genesis, Vec::new())
             }
         };
+        let contradictions = known.map(|org| org.data.contradictions.as_slice());
+        let contradictions = still_contradicting(contradictions.unwrap_or_default(), &organization);
         // The answer may start with states that are already known.
         let first_new = states.len() + all.len() - organization.states().count();
         all.extend(remote.states.into_iter().skip(first_new));
@@ -652,6 +787,7 @@ impl Client {
                 version: version.filter(|_| logins.is_some()),
                 available: true,
                 diverged: false,
+                contradictions,
                 login_required: remote.login_required,
                 deactivated: remote.deactivated,
                 deleted: remote.deleted,
@@ -687,8 +823,8 @@ impl Client {
     }
 
     fn refresh_organization(&mut self, id: &Hash) -> Result<(), Error> {
-        let (_, confirmed, _) = self.memberships().remove(id).ok_or(Error::NotFound)?;
-        self.sync_organization(id, &confirmed, None)
+        let membership = self.memberships().remove(id).ok_or(Error::NotFound)?;
+        self.sync_organization(id, &membership.hashes(), None)
     }
 
     /// Owners put an organization back that a restored server does not know.
@@ -905,6 +1041,7 @@ impl Client {
             version: None,
             available: true,
             diverged: false,
+            contradictions: Vec::new(),
             login_required: false,
             deactivated: Vec::new(),
             deleted: Vec::new(),
@@ -949,12 +1086,17 @@ impl Client {
     ) -> Result<(), Error> {
         for _ in 0..ATTEMPTS {
             self.refresh_organization(id)?;
-            let current = self.organization(id)?.state.current();
+            let org = self.organization(id)?;
+            let current = org.state.current();
             let mut next = current.clone();
             change(&mut next)?;
             next.members.sort_by_key(|m| m.user_id);
             if next == *current {
                 return Ok(());
+            }
+            // Otherwise an admin who invents a history could not be removed.
+            if !takes_away(current, &next) {
+                org.require_one_history()?;
             }
             next.number += 1;
             next.previous = Some(current.hash());
@@ -1021,6 +1163,7 @@ impl Client {
             used_invitation: used_invitation.map(Into::into),
         })?;
         if let Some(org) = self.organizations.get_mut(id) {
+            org.data.contradictions = still_contradicting(&org.data.contradictions, &advanced);
             org.state = advanced;
             org.data.states.push(state);
             org.data.approvals.extend(approvals);
@@ -1112,9 +1255,19 @@ impl Client {
 
     pub fn leave_organization(&mut self, id: &Hash) -> Result<(), Error> {
         let own = self.user_id();
-        if self.organization(id)?.data.diverged {
+        let org = self.organization(id)?;
+        if org.has_two_histories() {
             // Nobody can say which history to change.
-            return self.forget_organization(id);
+            let membership = self.memberships().remove(id);
+            let mut states = membership.map(|m| m.states).unwrap_or_default();
+            let field = self.device_state();
+            states.retain(|(name, _)| *name != field);
+            if states.iter().all(|(_, hash)| has_all(&org.state, &[*hash])) {
+                return self.forget_organization(id);
+            }
+            // The other devices of the user go on with theirs, and this one
+            // starts again with what they know.
+            return self.follow_other_devices(id);
         }
         if self.is_owner(id, &own)? {
             return Err(Error::NotPermitted);
@@ -1124,6 +1277,16 @@ impl Client {
             Ok(())
         })?;
         self.forget_organization(id)
+    }
+
+    fn follow_other_devices(&mut self, id: &Hash) -> Result<(), Error> {
+        let home = self.home().ok_or(Error::NotFound)?;
+        let field = self.device_state();
+        let membership = self.memberships().remove(id).ok_or(Error::NotFound)?;
+        for item in membership.items {
+            self.write(&home, item, |item| item.remove(&field))?;
+        }
+        self.forget_history(id)
     }
 
     /// Deletes an organization with all its vaults, for everyone.

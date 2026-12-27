@@ -104,6 +104,10 @@ pub(crate) struct OrgData {
     /// until the user has joined again.
     #[serde(default)]
     pub diverged: bool,
+    /// States of another history that lists of the members of a vault name,
+    /// with the signers of the lists.
+    #[serde(default)]
+    pub contradictions: Vec<(Hash, Hash)>,
     #[serde(default)]
     pub login_required: bool,
     #[serde(default)]

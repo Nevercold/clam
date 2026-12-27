@@ -283,9 +283,13 @@ impl Client {
         }
     }
 
+    /// Nobody else has ever had access to it. Otherwise they could have made it
+    /// look like the home vault, with their own contacts.
     pub(crate) fn is_home(&self, vault: &LocalVault) -> bool {
+        let list = vault.state.members();
         vault.owner() == Some(&self.fingerprint())
-            && vault.state.members().members.len() == 1
+            && list.number == 1
+            && list.members.len() == 1
             && vault
                 .item(&ABOUT)
                 .is_some_and(|item| item.get("home").is_some())

@@ -19,10 +19,10 @@ pub struct Entry {
 impl Entry {
     /// What stays of an item that was deleted long ago. Without it, nobody
     /// could tell later that an old copy of the item is not a new one.
-    pub fn purge(&mut self) -> Result<(), Error> {
-        self.revision = self.revision.checked_add(1).ok_or(Error::InvalidList)?;
+    pub fn purge(&mut self) {
+        // Nobody can keep others from changing an item with the highest one.
+        self.revision = self.revision.saturating_add(1);
         self.blob = [0; 32];
-        Ok(())
     }
 
     /// Whether the contents are gone for good.

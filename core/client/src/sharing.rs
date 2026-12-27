@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
@@ -155,27 +155,33 @@ impl Client {
     /// because this device may not know the newest settings.
     pub fn add_contact(&mut self, person: &Person) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
-        let existing = self
-            .contacts()
-            .into_iter()
-            .find(|c| c.person.user_id == person.user_id || c.person.email == person.email);
-        if let Some(contact) = &existing
-            && contact.person.fingerprint != person.fingerprint
-        {
-            self.write_emergency_access(&home, &contact.person.user_id, None)?;
-        }
-        let id = match existing {
+        // Devices that did not know of each other can have added someone twice.
+        let mut existing = self.contacts();
+        existing.retain(|c| c.person.user_id == person.user_id || c.person.email == person.email);
+        let current = existing
+            .iter()
+            .find(|c| c.person.fingerprint == person.fingerprint);
+        let id = match current.or(existing.first()) {
             Some(contact) => contact.item_id,
             None => vault_crypto::random()?,
         };
-        // Devices that did not know of each other can have added someone twice.
-        for other in self.contacts() {
-            let is_same = other.person.user_id == person.user_id && other.item_id != id;
-            if is_same && other.person.fingerprint != person.fingerprint {
-                self.delete_item(&home, &other.item_id)?;
-            }
+        existing.retain(|c| c.person.fingerprint != person.fingerprint);
+        let changed: BTreeSet<Id> = existing.iter().map(|c| c.person.user_id).collect();
+        for user_id in changed {
+            self.write_emergency_access(&home, &user_id, None)?;
+        }
+        for other in existing.iter().filter(|other| other.item_id != id) {
+            self.delete_item(&home, &other.item_id)?;
         }
         self.write(&home, id, |item| {
+            // All of them are outdated from now on.
+            for old in &existing {
+                for fingerprint in old.previous.iter().chain([&old.person.fingerprint]) {
+                    if *fingerprint != person.fingerprint {
+                        item.set("fingerprint", Value::Bytes(fingerprint.to_vec()))?;
+                    }
+                }
+            }
             item.set_text("type", "contact")?;
             item.set_text("email", &person.email)?;
             item.set("user_id", Value::Bytes(person.user_id.to_vec()))?;
@@ -393,18 +399,16 @@ impl Client {
         let changed: BTreeMap<Id, Person> = users
             .iter()
             .filter_map(|user| {
-                let contact = contacts
-                    .iter()
-                    .find(|c| c.person.user_id == user.user_id.0)?;
                 let bundle = Signed::decode(&user.key_bundle.0).ok()?;
                 let (_, fingerprint) = bundle.verify(Kind::KeyBundle).ok()?;
-                (fingerprint != contact.person.fingerprint).then(|| {
-                    let person = Person {
-                        fingerprint,
-                        ..contact.person.clone()
-                    };
-                    (person.user_id, person)
-                })
+                let contact = contacts.iter().find(|c| {
+                    c.person.user_id == user.user_id.0 && c.person.fingerprint != fingerprint
+                })?;
+                let person = Person {
+                    fingerprint,
+                    ..contact.person.clone()
+                };
+                Some((person.user_id, person))
             })
             .collect();
         changed.into_values().collect()

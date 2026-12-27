@@ -17,7 +17,7 @@ use crate::account::NewCredentials;
 use crate::client::ItemWriter;
 use crate::emergency::VAULTS;
 use crate::kit::Passwords;
-use crate::vault::{Keys, LocalVault, seal_item, share_grant};
+use crate::vault::{ABOUT, Keys, LocalVault, seal_item, share_grant};
 use crate::{Client, Error, Kit};
 
 struct Copy {
@@ -168,7 +168,12 @@ impl Client {
             |new_id, key| {
                 let mut list = ItemList::default();
                 for (item_id, item, deleted_at) in old.items() {
-                    let copy = self.copy_item((id, item_id, item), new_id, replaced)?;
+                    let mut copy = self.copy_item((id, item_id, item), new_id, replaced)?;
+                    if *item_id == ABOUT && self.home() != Some(*id) {
+                        // The new vault has no earlier members that show that
+                        // it cannot be the home vault.
+                        ItemWriter::new(&mut copy, &mut self.clock).remove("home")?;
+                    }
                     let entry =
                         seal_item(&self.store, key, *new_id, *item_id, &copy, 1, deleted_at)?;
                     list.entries.insert(*item_id, entry);

@@ -282,6 +282,11 @@ impl OrgState {
             .map(|m| m.role)
     }
 
+    /// Whether someone may sign lists of the members of a vault.
+    pub fn may_manage(&self, fingerprint: &Hash) -> bool {
+        self.root == *fingerprint || self.role_of(fingerprint) >= Some(OrgRole::Admin)
+    }
+
     pub fn member(&self, user_id: &Id) -> Option<&OrgMember> {
         self.members.iter().find(|m| m.user_id == *user_id)
     }

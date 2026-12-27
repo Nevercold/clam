@@ -342,8 +342,14 @@ impl MemberList {
         organization: Option<&Organization>,
     ) -> Result<MemberList, Error> {
         let organization = genesis.organization(organization)?;
-        let check = |list: &MemberList| match organization {
-            Some(organization) => list.check_organization(organization),
+        let check = |list: &MemberList, signer: &Hash| match organization {
+            Some(organization) => match list.check_organization(organization) {
+                // Someone who has left could invent another history.
+                Err(Error::DivergedOrganization) if !organization.current().may_manage(signer) => {
+                    Err(Error::NotPermitted)
+                }
+                other => other,
+            },
             None if list.organization.is_some() => Err(Error::InvalidMemberList),
             None => Ok(()),
         };
@@ -353,7 +359,7 @@ impl MemberList {
         for signed in lists {
             let Some(list) = &current else {
                 let first = MemberList::verify_first(signed, genesis)?;
-                check(&first)?;
+                check(&first, &genesis.owner)?;
                 last = first.number;
                 current = Some(first);
                 newest_signer = Some(genesis.owner);
@@ -371,7 +377,7 @@ impl MemberList {
             last = next.number;
             if next.number > list.number {
                 let next = list.verify_successor(next, &signer, organization)?;
-                check(&next)?;
+                check(&next, &signer)?;
                 current = Some(next);
                 newest_signer = Some(signer);
             }

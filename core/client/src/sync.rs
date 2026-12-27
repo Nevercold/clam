@@ -169,12 +169,6 @@ impl Client {
                 Ok(()) => {}
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(error) => {
-                    if matches!(
-                        error,
-                        Error::State(vault_state::Error::DivergedOrganization)
-                    ) {
-                        self.stop_organization_of(&id);
-                    }
                     report.problems.push((id, error));
                 }
             }
@@ -251,7 +245,14 @@ impl Client {
         };
         let genesis = Genesis::verify(&Signed::decode(&remote.genesis.0)?, id)?;
         let organization = self.organization_of(&genesis);
-        let vault = LocalVault::open(&self.store, &self.keys(), id, remote, organization, fetch)?;
+        let vault = LocalVault::open(&self.store, &self.keys(), id, remote, organization, fetch);
+        let vault = match vault {
+            Err(error) => {
+                self.note_contradiction(&genesis, remote, &error);
+                return Err(error);
+            }
+            Ok(vault) => vault,
+        };
         // Replaces a share by a wrap that only depends on this account.
         if remote
             .grants
@@ -285,7 +286,13 @@ impl Client {
                 let token = self.state.token.as_ref();
                 fetch_blobs(&*self.transport, token, &self.store, id, hashes)
             };
-            let received = vault.receive(&self.store, &self.keys(), &remote, fetch)?;
+            let received = match vault.receive(&self.store, &self.keys(), &remote, fetch) {
+                Err(error) => {
+                    self.note_contradiction(vault.state.genesis(), &remote, &error);
+                    return Err(error);
+                }
+                Ok(received) => received,
+            };
             let result = match received {
                 Received::Unchanged => {
                     if let Some(vault) = self.vaults.get_mut(id) {
@@ -404,6 +411,7 @@ impl Client {
     /// Publishes local changes. Fails with `Conflict` if the server has newer
     /// ones.
     fn publish(&mut self, id: &Hash) -> Result<(), Error> {
+        self.replace_large_about(id)?;
         let needs_work = |vault: &LocalVault| vault.has_changes() || self.needs_new_key(vault);
         if !needs_work(self.vault(id)?) {
             return Ok(());

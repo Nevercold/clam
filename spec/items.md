@@ -100,9 +100,11 @@ The file is cut into blocks of 2^20 - 4 bytes. The last one may be shorter, and 
 
 Every vault has an item with the id zero and the type `vault`. Its `title` is the name of the vault.
 
+If a client that owns the vault finds that this item has more than 64 KiB, it replaces it by a new one with the same title. Otherwise someone who may write could fill it, so that nothing fits in anymore. If the merge of two versions of any item is too large, only the current values are merged, and if that is not enough either, the version from the server counts.
+
 The fields `emergency.<hash>`, `key.revoked.<id>` and `key.replaced` of this item belong to [emergency access](keys.md#10-emergency-access).
 
-The first vault of an account is its home vault. In the item with the id zero it has the field `home` with an empty text. A client only treats a vault as home if the user is its only member, and never shares it. It contains two more kinds of data:
+The first vault of an account is its home vault. In the item with the id zero it has the field `home` with an empty text. A client only treats a vault as home if its member list is the first one and only has the user. Someone who was a member before could otherwise have added this field, and contacts of their choice. Clients never share the home vault. It contains two more kinds of data:
 
 - Pinned contacts, as items of the type `contact` with the fields `email` (text), `user_id` and `fingerprint` (bytes). All devices of a user therefore trust the same contacts, and the server cannot change them. If a contact has [emergency access](keys.md#10-emergency-access), the item also has the fields `emergency.days` (unsigned integer), `emergency.vaults` (array of `vault_id`s) and `emergency.grant` (bytes).
 - `deleted.<vault_id in hex>` with an empty text, in the item with the id zero, for each vault the user has deleted. If a vault is missing on the server without this field, clients keep their copy.
@@ -143,7 +145,8 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 
 - A deleted item keeps its entry and blob for 30 days, so it can be restored. After that, a client replaces the blob by 32 zero bytes and increases the `revision`. The entry stays for good. Without it, nobody could tell later that an old copy of the item is not a new one.
 - Restoring an item writes one of its fields again with the same value, so that this is newer than the deletion.
-- Every change to an item increases its `revision` and creates a new blob.
+- Every change to an item increases its `revision` and creates a new blob. An item that has the highest possible revision keeps it.
+- If a newer state has a list that nobody can read although it is the one from the manifest, someone who may write has published it. The next manager who syncs goes on with the last list they know, with a new `vault_key`. Otherwise nobody could be removed from the vault anymore.
 
 ### Merging lists
 

@@ -24,6 +24,9 @@ pub(crate) const ABOUT: Id = [0; 16];
 pub(crate) const REVOKED: &str = "key.revoked.";
 /// Stands for all of them that knew the current key.
 pub(crate) const KEY_REPLACED: &str = "key.replaced";
+/// The owner replaces a larger [`ABOUT`]. Otherwise someone who may write could
+/// leave no room for the fields that end the access of others.
+const MAX_ABOUT: usize = 1 << 16;
 /// How long deleted items can be restored, in milliseconds.
 const RETENTION: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -120,10 +123,16 @@ fn open_item(
     Ok(Item::open(&blob, key, &position(vault_id, item_id, entry))?)
 }
 
-fn next_revision(revision: u64) -> Result<u64, Error> {
-    revision
-        .checked_add(1)
-        .ok_or(vault_model::Error::InvalidList.into())
+/// Stays at the highest one, so that nobody can keep others from changing an
+/// item with it.
+fn next_revision(revision: u64) -> u64 {
+    revision.saturating_add(1)
+}
+
+/// SHA-256 of a set of names.
+fn hash_names(names: BTreeSet<String>) -> Hash {
+    let names = names.into_iter().map(Value::Text).collect();
+    vault_crypto::blob_hash(&Value::Array(names).encode())
 }
 
 fn next_key(epoch: u64) -> Result<(u64, VaultKey), Error> {
@@ -604,7 +613,7 @@ impl LocalVault {
         item: Item,
         deleted_at: Option<u64>,
     ) -> Result<(), Error> {
-        let revision = next_revision(self.working.entries.get(&id).map_or(0, |e| e.revision))?;
+        let revision = next_revision(self.working.entries.get(&id).map_or(0, |e| e.revision));
         let (_, key) = self.key()?;
         let entry = seal_item(store, key, *self.id(), id, &item, revision, deleted_at)?;
         self.working.entries.insert(id, entry);
@@ -641,12 +650,79 @@ impl LocalVault {
     /// The value for [`KEY_REPLACED`] if the vault needs a new key, because
     /// someone has lost access to the current one who is not a member.
     pub fn outdated_key(&self) -> Option<Value> {
-        let revoked = self.revocations().into_iter().map(Value::Text);
-        let revoked = Value::Array(revoked.collect());
-        let expected = Value::Bytes(vault_crypto::blob_hash(&revoked.encode()).to_vec());
+        let revoked = self.revocations();
+        if revoked.is_empty() {
+            return None;
+        }
+        let expected = Value::Bytes(hash_names(revoked).to_vec());
         let replaced = self.item(&ABOUT).and_then(|about| about.get(KEY_REPLACED));
-        let is_outdated = revoked != Value::Array(Vec::new()) && replaced != Some(&expected);
-        is_outdated.then_some(expected)
+        (replaced != Some(&expected)).then_some(expected)
+    }
+
+    pub fn has_large_about(&self) -> bool {
+        self.item(&ABOUT)
+            .is_some_and(|about| about.encode().len() > MAX_ABOUT)
+    }
+
+    /// A field [`REVOKED`] that takes the place of all current ones. Its name
+    /// depends on them, so that other devices do not bring them back.
+    pub fn summary_of_revocations(&self) -> String {
+        let hash = hash_names(self.revocations());
+        let id: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
+        format!("{REVOKED}{id}")
+    }
+
+    /// Adds the fields [`REVOKED`] that this device knows to a list from
+    /// someone else, who may have missed or dropped them.
+    fn keep_revocations(
+        &self,
+        store: &Store,
+        key: &VaultKey,
+        list: &mut ItemList,
+    ) -> Result<(), Error> {
+        let revoked = self.revocations();
+        let Some(ours) = self.item(&ABOUT).filter(|_| !revoked.is_empty()) else {
+            return Ok(());
+        };
+        let entry = list.entries.get(&ABOUT).copied();
+        let theirs = entry
+            .filter(|entry| !entry.is_purged())
+            .and_then(|entry| open_item(store, key, *self.id(), ABOUT, &entry).ok());
+        let mut about = match theirs {
+            Some(theirs) => {
+                let known: HashSet<&str> = theirs.names().collect();
+                if known.contains(self.summary_of_revocations().as_str())
+                    || revoked.iter().all(|name| known.contains(name.as_str()))
+                {
+                    return Ok(());
+                }
+                theirs
+            }
+            None => ours.clone(),
+        };
+        about.merge(&ours.with_prefix(REVOKED));
+        let revision = next_revision(entry.map_or(0, |entry| entry.revision));
+        match seal_item(store, key, *self.id(), ABOUT, &about, revision, None) {
+            Ok(entry) => {
+                list.entries.insert(ABOUT, entry);
+                Ok(())
+            }
+            // The owner replaces it, which ends all access as well.
+            Err(Error::Model(vault_model::Error::TooLarge)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether someone who may write has published something as the next state
+    /// that nobody can read. The server cannot cause that.
+    fn is_worthless(&self, remote: &api::VaultState, manifest: &Manifest) -> bool {
+        let list = &remote.item_list.0;
+        let root = &manifest.items_root;
+        self.key().is_ok_and(|(epoch, key)| {
+            epoch == manifest.key_epoch
+                && vault_crypto::blob_hash(list) == *root
+                && ItemList::open(list, root, key, self.id(), manifest.seq).is_err()
+        })
     }
 
     /// Whether our newest state was signed by someone who may still write
@@ -755,6 +831,13 @@ impl LocalVault {
             return Err(Error::VaultFork(*self.id()));
         }
         their_changes_count |= !forked;
+        // Another history can have another key with the same epoch.
+        let is_next = !forked && !is_replaced;
+        if is_next && role >= Some(Role::Manage) && self.is_worthless(remote, &theirs) {
+            // Nobody could be removed from the vault otherwise.
+            forked = true;
+            their_changes_count = false;
+        }
 
         let (our_epoch, our_key) = self.key()?;
         let (their_key, their_list) = if their_changes_count {
@@ -790,7 +873,7 @@ impl LocalVault {
         };
         // The published list is only a common state if nothing has diverged.
         let base = (!forked).then_some(&self.published);
-        let merged = Merge {
+        let mut merged = Merge {
             store,
             vault_id: *self.id(),
             ours: our_key,
@@ -800,6 +883,9 @@ impl LocalVault {
             now: now(),
         }
         .run(base, &self.working, &their_list)?;
+        if self.owner().is_some() && role >= Some(Role::Write) {
+            self.keep_revocations(store, &target, &mut merged)?;
+        }
 
         if !forked {
             self.state = state;
@@ -844,12 +930,15 @@ impl LocalVault {
         let (epoch, key) = self.key()?;
         let mut key = (epoch, key.clone());
         let mut list = self.working.clone();
-        for entry in list.entries.values_mut() {
+        for (id, entry) in &mut list.entries {
+            if *id == ABOUT && !entry.is_purged() {
+                entry.deleted_at = None;
+            }
             let Some(time) = entry.deleted_at.filter(|_| !entry.is_purged()) else {
                 continue;
             };
             if time.saturating_add(RETENTION) <= now {
-                entry.purge()?;
+                entry.purge();
             } else if !is_plausible(time, now) {
                 // It would never be purged otherwise.
                 entry.deleted_at = Some(now);
@@ -863,7 +952,7 @@ impl LocalVault {
                 let about = change.about.as_ref().filter(|_| *id == ABOUT);
                 let item = about.or(self.items.get(id)).filter(|_| !entry.is_purged());
                 if let Some(item) = item {
-                    let revision = next_revision(entry.revision)?;
+                    let revision = next_revision(entry.revision);
                     let vault_id = *self.id();
                     *entry = seal_item(
                         store,
@@ -1256,7 +1345,7 @@ impl Merge<'_> {
         }
         match self.open(id, &entry, key) {
             Ok(item) => {
-                let revision = next_revision(entry.revision)?;
+                let revision = next_revision(entry.revision);
                 self.seal(id, &item, revision, entry.deleted_at)
             }
             Err(_) => Ok(entry),
@@ -1313,8 +1402,18 @@ impl Merge<'_> {
         if fits(&our_item, &ours, self.ours) && ours.revision > theirs.revision {
             return Ok(ours);
         }
-        let revision = next_revision(ours.revision.max(theirs.revision))?;
-        self.seal(id, &merged, revision, deleted_at)
+        let revision = next_revision(ours.revision.max(theirs.revision));
+        let is_too_large =
+            |result: &_| matches!(result, Err(Error::Model(vault_model::Error::TooLarge)));
+        let mut result = self.seal(id, &merged, revision, deleted_at);
+        if is_too_large(&result) {
+            result = self.seal(id, &merged.without_history(), revision, deleted_at);
+        }
+        // Nobody can stop the vault by filling an item.
+        if is_too_large(&result) {
+            return self.keep(id, theirs, self.theirs);
+        }
+        result
     }
 }
 
@@ -1373,6 +1472,82 @@ mod tests {
         let entry = publish(&mut vault, RETENTION, false);
         assert_eq!(entry.deleted_at, Some(RETENTION));
         assert!(publish(&mut vault, 2 * RETENTION, false).is_purged());
+    }
+
+    #[test]
+    fn writers_cannot_keep_themselves_in_a_vault() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let account_key = AccountKey::generate().unwrap();
+        let (owner, writer) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let keys = Keys {
+            account_key: &account_key,
+            identity: &owner,
+            user_id: &[1; 16],
+        };
+        let member = Member {
+            user_id: [2; 16],
+            fingerprint: writer.fingerprint(),
+            role: Role::Write,
+        };
+        let genesis = LocalVault::genesis(&keys, None).unwrap();
+        let (mut vault, _) = LocalVault::create_with(&keys, genesis, None, &[member], |_, _| {
+            Ok(ItemList::default())
+        })
+        .unwrap();
+        let id = [3; 16];
+        // No change is possible after the highest revision either.
+        let (_, key) = vault.key().unwrap();
+        let entry = seal_item(&store, key, *vault.id(), id, &Item::new(), u64::MAX, None).unwrap();
+        vault.working.entries.insert(id, entry);
+        vault.read_items(&store);
+        let change = Change::default();
+        let prepared = vault.prepare(&store, &owner, change, 1).unwrap();
+        vault.adopt(&store, prepared).unwrap();
+
+        // The next state has a list that nobody can read.
+        let head = vault.head().unwrap().clone();
+        let item_list = vec![7; 600];
+        let manifest = Manifest {
+            seq: head.seq + 1,
+            parents: vec![*vault.state.head()],
+            items_root: vault_crypto::blob_hash(&item_list),
+            ..head.clone()
+        };
+        let manifest = writer.sign(Kind::Manifest, manifest.encode());
+        let mut remote = api::VaultState {
+            more: false,
+            genesis: vault.genesis.clone(),
+            lists: Vec::new(),
+            manifest: manifest.encode().into(),
+            headers: Vec::new(),
+            item_list: item_list.into(),
+            grants: Vec::new(),
+        };
+        let received = vault.receive(&store, &keys, &remote, |_| Ok(()));
+        let Ok(Received::Merged(prepared)) = received else {
+            panic!("the owner cannot go on");
+        };
+        assert!(prepared.new_key);
+        assert_eq!(prepared.key.0, head.key_epoch + 1);
+        vault.push(&prepared, Vec::new()).unwrap();
+        vault.adopt(&store, *prepared).unwrap();
+        assert_eq!(vault.items().count(), 1);
+        let change = Change {
+            new_key: true,
+            ..Change::default()
+        };
+        vault.prepare(&store, &owner, change, 1).unwrap();
+
+        // The server cannot cause that with a damaged answer.
+        let (mut other, _) =
+            LocalVault::create(&keys, LocalVault::genesis(&keys, None).unwrap(), None).unwrap();
+        let before = other.clone();
+        let prepared = other.prepare(&store, &owner, Change::default(), 1).unwrap();
+        remote.manifest = prepared.signed.encode().into();
+        other.adopt(&store, prepared).unwrap();
+        let mut before = before;
+        assert!(before.receive(&store, &keys, &remote, |_| Ok(())).is_err());
     }
 
     #[test]

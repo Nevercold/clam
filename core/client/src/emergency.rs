@@ -4,7 +4,7 @@
 //! compares them with what the server has, so that the contact gets new keys
 //! after a rotation, and so that the server cannot add anyone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use vault_crypto::EmergencyAccess;
 use vault_model::{Attachment, Item};
@@ -13,6 +13,7 @@ use vault_protocol::ErrorCode;
 use vault_state::cbor::Value;
 use vault_state::{Hash, Id, Signed};
 
+use crate::client::ItemWriter;
 use crate::organizations::is_record;
 use crate::sharing::{looks_like, verify_bundle};
 use crate::sync::fetch_blobs;
@@ -24,6 +25,8 @@ pub(crate) const VAULTS: &str = "emergency.vaults";
 const GRANT: &str = "emergency.grant";
 /// Starts the names of all marks in a vault.
 const MARK: &str = "emergency.";
+/// Characters of the name of a vault that are kept if it is described again.
+const MAX_TITLE: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmergencySettings {
@@ -136,7 +139,8 @@ impl Client {
         access.vaults.iter().all(|(id, _)| {
             self.vaults.get(id).is_some_and(|vault| {
                 let mark = mark(contact, &vault.revocations());
-                mark.is_some_and(|mark| vault.about_fields(MARK).contains(&mark))
+                let has_mark = mark.is_some_and(|mark| vault.about_fields(MARK).contains(&mark));
+                has_mark && (!vault.has_large_about() || self.home() == Some(*id))
             })
         })
     }
@@ -248,10 +252,27 @@ impl Client {
             grant: Some(grant),
             ..first.clone()
         };
+        // First, so that a problem with one of the vaults does not keep it.
+        for contact in &same {
+            let settings = settings.filter(|_| contact.item_id == first.item_id);
+            self.write(home, contact.item_id, |item| {
+                if let Some(settings) = settings {
+                    let vaults = settings.vaults.iter().map(|id| Value::Bytes(id.to_vec()));
+                    item.set(DAYS, Value::Uint(settings.days))?;
+                    item.set(VAULTS, Value::Array(vaults.collect()))?;
+                    item.set(GRANT, Value::Bytes(grant.to_vec()))
+                } else {
+                    item.remove(DAYS)?;
+                    item.remove(VAULTS)?;
+                    item.remove(GRANT)
+                }
+            })?;
+        }
         let own = self.fingerprint();
         let owned = self.vaults.iter().filter(|(_, v)| v.owner() == Some(&own));
         let owned: Vec<Hash> = owned.map(|(id, _)| *id).collect();
         for id in owned {
+            self.replace_large_about(&id)?;
             let has_vault = |contact: &Contact| {
                 let settings = contact.emergency.as_ref();
                 settings.is_some_and(|s| s.vaults.contains(&id))
@@ -287,22 +308,27 @@ impl Client {
                 new.iter().try_for_each(|mark| about.set_text(mark, ""))
             })?;
         }
-        for contact in &same {
-            let settings = settings.filter(|_| contact.item_id == first.item_id);
-            self.write(home, contact.item_id, |item| {
-                if let Some(settings) = settings {
-                    let vaults = settings.vaults.iter().map(|id| Value::Bytes(id.to_vec()));
-                    item.set(DAYS, Value::Uint(settings.days))?;
-                    item.set(VAULTS, Value::Array(vaults.collect()))?;
-                    item.set(GRANT, Value::Bytes(grant.to_vec()))
-                } else {
-                    item.remove(DAYS)?;
-                    item.remove(VAULTS)?;
-                    item.remove(GRANT)
-                }
-            })?;
-        }
         Ok(())
+    }
+
+    /// Someone who may write to a vault can fill the item that describes it. The
+    /// owner starts it again then, which also ends all emergency access to the
+    /// vault and gives it a new key.
+    pub(crate) fn replace_large_about(&mut self, id: &Hash) -> Result<(), Error> {
+        let vault = self.vault(id)?;
+        let is_owner = vault.owner() == Some(&self.fingerprint());
+        if !is_owner || !vault.has_large_about() || self.home() == Some(*id) {
+            return Ok(());
+        }
+        let title = vault.item(&ABOUT).and_then(|about| about.text("title"));
+        let title: String = title.unwrap_or_default().chars().take(MAX_TITLE).collect();
+        let revocation = vault.summary_of_revocations();
+        let mut about = Item::new();
+        let mut writer = ItemWriter::new(&mut about, &mut self.clock);
+        writer.set_text("type", "vault")?;
+        writer.set_text("title", &title)?;
+        writer.set_text(&revocation, "")?;
+        self.put(id, ABOUT, about, None)
     }
 
     /// Brings the server in line with the settings. Contacts it cannot be
@@ -318,6 +344,18 @@ impl Client {
             .iter()
             .filter_map(|c| Some((c, self.desired_access(c)?)))
             .collect();
+        // There can be two entries for one person. All devices then choose the
+        // one with the longer period.
+        let mut chosen: BTreeMap<Id, (&Contact, &EmergencyAccess)> = BTreeMap::new();
+        for (contact, access) in &access {
+            let is_better = chosen
+                .get(&access.contact)
+                .is_none_or(|(_, other)| access.days > other.days);
+            if is_better && self.is_confirmed(contact, access) {
+                chosen.insert(access.contact, (contact, access));
+            }
+        }
+        let chosen: Vec<_> = chosen.into_values().collect();
 
         let mut changed = false;
         for entry in &self.state.emergency.given {
@@ -327,8 +365,8 @@ impl Client {
                 changed = true;
             }
         }
-        for (contact, access) in &access {
-            if self.is_current(access) || !self.is_confirmed(contact, access) {
+        for (contact, access) in chosen {
+            if self.is_current(access) {
                 continue;
             }
             match self.give_access(&contact.person.email, access) {
@@ -385,17 +423,20 @@ impl Client {
     /// their ids.
     pub fn use_emergency_access(&mut self, owner: &Id) -> Result<Vec<Hash>, Error> {
         self.sync_emergency()?;
-        let contacts = self.contacts();
-        let person = contacts
-            .iter()
-            .find(|c| c.person.user_id == *owner)
-            .map(|c| &c.person)
-            .ok_or(Error::UnverifiedContact)?;
+        let mut contacts = self.contacts();
+        contacts.retain(|c| c.person.user_id == *owner && !self.is_outdated(&c.person.fingerprint));
         let received = &self.state.emergency.received;
         let entry = received
             .iter()
             .find(|entry| entry.user.user_id.0 == *owner)
             .ok_or(Error::NotFound)?;
+        let (_, signer) = read(entry)?;
+        let person = contacts
+            .iter()
+            .find(|c| c.person.fingerprint == signer)
+            .or(contacts.first())
+            .map(|c| &c.person)
+            .ok_or(Error::UnverifiedContact)?;
         let signed = Signed::decode(&entry.data.0)?;
         let (access, keys) = EmergencyAccess::open(
             &signed,

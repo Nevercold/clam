@@ -622,6 +622,16 @@ fn lists_refer_to_known_states_in_order() {
     shared.push(&other, ADMIN, |_| ());
     let result = shared.open(Some(&organization), ADMIN);
     assert_eq!(result.err(), Some(Error::DivergedOrganization));
+
+    // Someone who has left cannot invent another history.
+    let third = next(&second, |s| {
+        s.members.retain(|m| m.role != OrgRole::Admin);
+    });
+    organization
+        .advance(&[sign_state(&third, ROOT)], &[], None)
+        .unwrap();
+    let result = shared.open(Some(&organization), ADMIN);
+    assert_eq!(result.err(), Some(Error::NotPermitted));
 }
 
 #[test]

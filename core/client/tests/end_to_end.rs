@@ -3850,6 +3850,12 @@ fn devices_lead_each_other_to_the_same_history_of_an_organization() {
     assert!(!problems.is_empty());
     assert!(organization(&second).diverged, "{problems:?}");
 
+    // It stays that way when the server hides the vault again.
+    hostile.behave();
+    admin.invite(&id, "Dora").unwrap();
+    assert!(!second.sync().unwrap().problems.is_empty());
+    assert!(organization(&second).diverged);
+
     // New devices do not start with it.
     let call = api::GetOrganization {
         org_id: id.into(),
@@ -3869,6 +3875,258 @@ fn devices_lead_each_other_to_the_same_history_of_an_organization() {
     assert!(!third.sync().unwrap().problems.is_empty());
     assert!(third.organizations().iter().all(|org| !org.available));
     assert!(third.vaults().iter().all(|v| v.id != vault));
+}
+
+#[test]
+fn deceived_devices_do_not_choose_the_history_for_others() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut owner, kit) = register(&server, "ada@example.org");
+    let (mut admin, _) = register(&server, "ben@example.org");
+    let (mut member, _) = register(&server, "cleo@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    admit(&mut owner, &mut admin, OrgRole::Admin);
+    admit(&mut owner, &mut member, OrgRole::Member);
+    sync(&mut admin);
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let (ben, cleo) = (own_id(&admin), own_id(&member));
+    let old = server.remember("old.db");
+    owner.remove_organization_member(&id, &ben).unwrap();
+    sync(&mut owner);
+    let new = server.remember("new.db");
+
+    // The device sees the history of the removed admin, and writes last.
+    server.show(&old);
+    admin.remove_organization_member(&id, &cleo).unwrap();
+    let hidden = server.remember("hidden.db");
+    sync(&mut second);
+    server.show(&new);
+    assert!(!second.sync().unwrap().problems.is_empty());
+
+    // Both devices notice, and so does a new one that sees either history.
+    assert!(!owner.sync().unwrap().problems.is_empty());
+    assert!(organization(&owner).diverged && organization(&second).diverged);
+    let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert!(!third.sync().unwrap().problems.is_empty());
+    assert!(third.organizations().is_empty());
+    assert!(hidden.exists());
+
+    // The deceived one starts again, and nothing is lost.
+    second.leave_organization(&id).unwrap();
+    sync(&mut second);
+    for client in [&mut owner, &mut third, &mut second] {
+        sync(client);
+        let info = organization(client);
+        assert!(info.available && !info.diverged);
+        assert!(info.members.iter().all(|m| m.user_id != ben));
+        assert!(info.members.iter().any(|m| m.user_id == cleo));
+    }
+}
+
+#[test]
+fn revocations_outlast_a_removed_writer() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut first, kit) = register(&server, "ada@example.org");
+    server.url = direct;
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut bob, _) = register(&server, "bob@example.org");
+    introduce(&mut first, &mut ben);
+    introduce(&mut first, &mut bob);
+    let family = first.create_vault("Family").unwrap();
+    first
+        .share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    let bob_id = first.find_person("bob@example.org").unwrap().user_id;
+    first.set_emergency_access(&bob_id, Some(settings)).unwrap();
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let ben_id = first.find_person("ben@example.org").unwrap().user_id;
+
+    // One device ends the access, and a writer makes the last change.
+    let copies = ["a.db", "b.db"].map(|name| server.remember(name));
+    server.show(&copies[0]);
+    first.set_emergency_access(&bob_id, None).unwrap();
+    sync(&mut ben);
+    add_login(&mut ben, &family, "Router", "x");
+    sync(&mut ben);
+    sync(&mut first);
+    // The other one removes the writer.
+    server.show(&copies[1]);
+    second.remove_member(&family, &ben_id).unwrap();
+    add_login(&mut second, &family, "Printer", "x");
+    sync(&mut second);
+    let old_home = pull(&hostile, &second.home().unwrap());
+    let hex: String = family.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let old_epoch = server.count(&epoch);
+
+    sync(&mut first);
+    assert!(server.count(&epoch) > old_epoch);
+    let people = |client: &Client| {
+        let mut vaults = client.vaults().into_iter();
+        let family = vaults.find(|v| v.id == family).unwrap();
+        family.members.members.len()
+    };
+    assert_eq!(people(&first), 1);
+    assert_eq!(titles(&first, &family), ["Printer"]);
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    database.execute("DELETE FROM emergency", []).unwrap();
+    // A new device that only sees the old settings gives no access.
+    freeze(&hostile, &second.home().unwrap(), old_home);
+    server.url = hostile.url.clone();
+    let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
+    third.sync().unwrap();
+    assert!(third.emergency_contacts()[0].needs_confirmation);
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 0);
+}
+
+#[test]
+fn writers_cannot_keep_the_owner_from_ending_access() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut bob, _) = register(&server, "bob@example.org");
+    introduce(&mut ada, &mut ben);
+    introduce(&mut ada, &mut bob);
+    let family = ada.create_vault("Family").unwrap();
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    let bob_id = ada.find_person("bob@example.org").unwrap().user_id;
+    ada.set_emergency_access(&bob_id, Some(settings.clone()))
+        .unwrap();
+    let router = add_login(&mut ada, &family, "Router", "x");
+    sync(&mut ada);
+    sync(&mut ben);
+
+    let fill = |ben: &mut Client, id: &Id| {
+        // Nothing else fits in after that.
+        let mut edit = |spare: usize| {
+            let text = "x".repeat((1 << 20) - spare);
+            ben.edit_item(&family, id, |item| item.set_text("filling", &text))
+        };
+        assert!((0..200).any(|n| edit(n * 20).is_ok()));
+        sync(ben);
+    };
+    let epoch = || server.count("SELECT max(key_epoch) FROM grants");
+    let old = epoch();
+    fill(&mut ben, &[0; 16]);
+    ada.set_emergency_access(&bob_id, None).unwrap();
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 0);
+    assert!(epoch() > old);
+    let name = |client: &Client| {
+        let mut vaults = client.vaults().into_iter();
+        vaults.find(|v| v.id == family).unwrap().name
+    };
+    assert_eq!(name(&ada), "Family");
+    // That settles it for everyone.
+    sync(&mut ben);
+    let settled = epoch();
+    sync(&mut ada);
+    sync(&mut ben);
+    assert_eq!((epoch(), name(&ben)), (settled, "Family".into()));
+    ada.set_emergency_access(&bob_id, Some(settings)).unwrap();
+    assert!(ada.emergency_contacts()[0].active);
+
+    // Changes on both sides may not fit into one item.
+    let text = "y".repeat(100_000);
+    ada.edit_item(&family, &router, |item| item.set_text("notes", &text))
+        .unwrap();
+    fill(&mut ben, &router);
+    ada.rename_vault(&family, "Home").unwrap();
+    fill(&mut ben, &[0; 16]);
+    sync(&mut ada);
+    let ben_id = ada.find_person("ben@example.org").unwrap().user_id;
+    ada.remove_member(&family, &ben_id).unwrap();
+    assert_eq!(titles(&ada, &family), ["Router"]);
+}
+
+#[test]
+fn shared_vaults_never_become_the_home_vault() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let ben_id = ada.find_person("ben@example.org").unwrap().user_id;
+    let home = ada.home().unwrap();
+    // The one with the lowest id would be chosen.
+    for _ in 0..8 {
+        let vault = ada.create_vault("Family").unwrap();
+        ada.share_vault(&vault, "ben@example.org", Role::Write)
+            .unwrap();
+        sync(&mut ben);
+        ben.edit_item(&vault, &[0; 16], |about| about.set_text("home", ""))
+            .unwrap();
+        sync(&mut ben);
+        ada.remove_member(&vault, &ben_id).unwrap();
+    }
+    let homes = |ada: &Client| ada.vaults().iter().filter(|v| v.home).count();
+    assert_eq!((ada.home(), homes(&ada)), (Some(home), 1));
+    ada.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    assert_eq!(homes(&ada), 1);
+    assert_eq!(ada.contacts().len(), 1);
+}
+
+#[test]
+fn contacts_with_two_identities_lose_the_older_one() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut first, kit) = register(&server, "ada@example.org");
+    let (mut bob, _) = register(&server, "bob@example.org");
+    let old = first.find_person("bob@example.org").unwrap();
+    let family = first.create_vault("Family").unwrap();
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    // Each device adds the contact, in both orders of the entries.
+    for round in 0..4 {
+        for contact in first.contacts() {
+            first.remove_contact(&contact).unwrap();
+        }
+        sync(&mut first);
+        sync(&mut second);
+        let old = first.find_person("bob@example.org").unwrap_or(old.clone());
+        let copy = server.remember(&format!("{round}.db"));
+        first.add_contact(&old).unwrap();
+        first
+            .set_emergency_access(
+                &old.user_id,
+                Some(EmergencySettings {
+                    days: 7,
+                    vaults: vec![family],
+                }),
+            )
+            .unwrap();
+        server.show(&copy);
+        let new = vault_client::Person {
+            fingerprint: [9; 32],
+            ..old.clone()
+        };
+        second.add_contact(&new).unwrap();
+        sync(&mut second);
+        sync(&mut first);
+        assert_eq!(first.contacts().len(), 2);
+
+        // The home vault gets a new key when its histories are merged.
+        let id: String = family.iter().map(|b| format!("{b:02x}")).collect();
+        let sql = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{id}'");
+        let epoch = || server.count(&sql);
+        let before = epoch();
+        first.add_contact(&new).unwrap();
+        sync(&mut first);
+        assert_eq!(epoch(), before + 1, "{round}");
+        assert!(first.emergency_contacts().is_empty());
+        let contacts = first.contacts();
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].person.fingerprint, new.fingerprint);
+        sync(&mut second);
+    }
+    sync(&mut bob);
 }
 
 #[test]

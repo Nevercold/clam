@@ -155,6 +155,23 @@ impl Item {
         self
     }
 
+    /// Only the fields whose names start with `prefix`.
+    pub fn with_prefix(&self, prefix: &str) -> Item {
+        let mut item = self.clone();
+        item.fields.retain(|name, _| name.starts_with(prefix));
+        item
+    }
+
+    /// Only the current value of each field.
+    pub fn without_history(mut self) -> Item {
+        for writes in self.fields.values_mut() {
+            while writes.len() > 1 {
+                writes.pop_first();
+            }
+        }
+        self
+    }
+
     /// Time of the newest write of any field, in milliseconds.
     pub fn last_write(&self) -> Option<u64> {
         let clocks = self.fields.values().flat_map(BTreeMap::keys);
