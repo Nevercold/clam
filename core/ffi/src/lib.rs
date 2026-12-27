@@ -195,6 +195,8 @@ pub struct SyncReport {
     /// again before [`Session::add_contact`].
     pub changed_contacts: Vec<Contact>,
     pub problems: Vec<VaultProblem>,
+    /// Vaults with items that the server does not have.
+    pub incomplete: Vec<String>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -850,6 +852,7 @@ impl Session {
                     message: error.to_string(),
                 })
                 .collect(),
+            incomplete: report.incomplete.iter().map(|id| to_hex(id)).collect(),
         })
     }
 

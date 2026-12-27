@@ -114,6 +114,8 @@ For a manifest M with parents P:
 
 The server accepts a new member list only together with the manifest that references it, in one transaction.
 
+Only managers and owners can introduce a new `vault_key`. The server refuses a manifest with a higher `key_epoch` if neither the signer nor the user who sends it has the role `manage` or `owner`. Otherwise someone who may write could publish a state that only they can read, and nobody could remove them. Clients cannot check this rule, because they get older manifests without signatures. A server that ignores it gains nothing, because it can stop a vault anyway.
+
 `items_root` is the SHA-256 of the encrypted item list, which is defined in [items](items.md).
 
 ## 6. Accepting a manifest

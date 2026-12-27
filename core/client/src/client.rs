@@ -33,6 +33,12 @@ pub struct Client {
     pub(crate) organizations: BTreeMap<Hash, Org>,
     /// What the server has for vaults that could not be synced or opened.
     pub(crate) unsynced: BTreeMap<Hash, Hash>,
+    /// Devices that are just being removed. What they have stored about
+    /// organizations does not count anymore.
+    pub(crate) leaving: Vec<Id>,
+    /// The organization that gets new keys right now because the user asked for
+    /// it, although its history is contradicted.
+    pub(crate) replacing: Option<Hash>,
     pub(crate) clock: ClockSource,
     pub(crate) key_ticket: Option<KeyTicket>,
 }
@@ -148,6 +154,8 @@ impl Client {
             vaults: BTreeMap::new(),
             organizations: BTreeMap::new(),
             unsynced: BTreeMap::new(),
+            leaving: Vec::new(),
+            replacing: None,
             key_ticket: None,
             store,
             transport,

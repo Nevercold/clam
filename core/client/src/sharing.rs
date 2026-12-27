@@ -402,7 +402,9 @@ impl Client {
                 let bundle = Signed::decode(&user.key_bundle.0).ok()?;
                 let (_, fingerprint) = bundle.verify(Kind::KeyBundle).ok()?;
                 let contact = contacts.iter().find(|c| {
-                    c.person.user_id == user.user_id.0 && c.person.fingerprint != fingerprint
+                    c.person.user_id == user.user_id.0
+                        && c.person.fingerprint != fingerprint
+                        && !c.previous.contains(&fingerprint)
                 })?;
                 let person = Person {
                     fingerprint,

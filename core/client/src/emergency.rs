@@ -271,44 +271,57 @@ impl Client {
         let own = self.fingerprint();
         let owned = self.vaults.iter().filter(|(_, v)| v.owner() == Some(&own));
         let owned: Vec<Hash> = owned.map(|(id, _)| *id).collect();
+        // A problem with one of them does not keep the access to the others.
+        let mut result = Ok(());
         for id in owned {
-            self.replace_large_about(&id)?;
-            let has_vault = |contact: &Contact| {
-                let settings = contact.emergency.as_ref();
-                settings.is_some_and(|s| s.vaults.contains(&id))
-            };
-            let vault = self.vault(&id)?;
-            let marks = vault.about_fields(MARK);
-            let revoked = vault.revocations();
-            let is_marked = |contact: &Contact| {
-                has_vault(contact)
-                    && mark(contact, &revoked).is_some_and(|mark| marks.contains(&mark))
-            };
-            let mut kept: Vec<&Contact> = others.iter().filter(|c| is_marked(c)).collect();
-            let explained: Vec<&Contact> = same.iter().filter(|c| is_marked(c)).collect();
-            let has_unknown = marks.len() > kept.len() + explained.len();
-            let is_lost = has_unknown || !has_vault(&updated) && same.iter().any(has_vault);
-            if has_vault(&updated) {
-                kept.push(&updated);
-            }
-
-            let mut revoked = revoked.clone();
-            let revocation = format!("{REVOKED}{}", api::Id::from(vault_crypto::random::<16>()?));
-            if is_lost {
-                revoked.insert(revocation.clone());
-            }
-            let new: BTreeSet<String> = kept.iter().filter_map(|c| mark(c, &revoked)).collect();
-            self.write(&id, ABOUT, |about| {
-                if is_lost {
-                    about.set_text(&revocation, "")?;
-                }
-                for mark in marks.difference(&new) {
-                    about.remove(mark)?;
-                }
-                new.iter().try_for_each(|mark| about.set_text(mark, ""))
-            })?;
+            let marked = self.write_marks(&id, (&same, &others), &updated);
+            result = result.and(marked);
         }
-        Ok(())
+        result
+    }
+
+    /// Replaces the marks of the contacts `same` in one vault by the one of
+    /// `updated`.
+    fn write_marks(
+        &mut self,
+        id: &Hash,
+        (same, others): (&[Contact], &[Contact]),
+        updated: &Contact,
+    ) -> Result<(), Error> {
+        self.replace_large_about(id)?;
+        let has_vault = |contact: &Contact| {
+            let settings = contact.emergency.as_ref();
+            settings.is_some_and(|s| s.vaults.contains(id))
+        };
+        let vault = self.vault(id)?;
+        let marks = vault.about_fields(MARK);
+        let revoked = vault.revocations();
+        let is_marked = |contact: &Contact| {
+            has_vault(contact) && mark(contact, &revoked).is_some_and(|mark| marks.contains(&mark))
+        };
+        let mut kept: Vec<&Contact> = others.iter().filter(|c| is_marked(c)).collect();
+        let explained: Vec<&Contact> = same.iter().filter(|c| is_marked(c)).collect();
+        let has_unknown = marks.len() > kept.len() + explained.len();
+        let is_lost = has_unknown || !has_vault(updated) && same.iter().any(has_vault);
+        if has_vault(updated) {
+            kept.push(updated);
+        }
+
+        let mut revoked = revoked.clone();
+        let revocation = format!("{REVOKED}{}", api::Id::from(vault_crypto::random::<16>()?));
+        if is_lost {
+            revoked.insert(revocation.clone());
+        }
+        let new: BTreeSet<String> = kept.iter().filter_map(|c| mark(c, &revoked)).collect();
+        self.write(id, ABOUT, |about| {
+            if is_lost {
+                about.set_text(&revocation, "")?;
+            }
+            for mark in marks.difference(&new) {
+                about.remove(mark)?;
+            }
+            new.iter().try_for_each(|mark| about.set_text(mark, ""))
+        })
     }
 
     /// Someone who may write to a vault can fill the item that describes it. The
@@ -360,7 +373,12 @@ impl Client {
         let mut changed = false;
         for entry in &self.state.emergency.given {
             let contact_id = entry.user.user_id;
-            if access.iter().all(|(_, a)| a.contact != contact_id.0) {
+            let mut wanted = access.iter().filter(|(_, a)| a.contact == contact_id.0);
+            // If the new settings are not confirmed, the old ones must not stay
+            // with a shorter period.
+            let is_chosen = chosen.iter().any(|(_, a)| a.contact == contact_id.0);
+            let days = read(entry).map_or(0, |(access, _)| access.days);
+            if wanted.all(|(_, a)| !is_chosen && days < a.days) {
                 self.call(&api::DeleteEmergency { contact_id })?;
                 changed = true;
             }

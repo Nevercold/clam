@@ -397,7 +397,7 @@ impl LocalVault {
         let (epoch, seq, root) = (manifest.key_epoch, manifest.seq, manifest.items_root);
         let key = find_key(epoch, state.members())?;
         let list = ItemList::open(&remote.item_list.0, &root, &key, vault_id, seq)?;
-        fetch(&missing_blobs(store, &list))?;
+        load_items(state.members(), fetch(&missing_blobs(store, &list)))?;
         let mut vault = LocalVault {
             state,
             genesis: remote.genesis.clone(),
@@ -476,11 +476,18 @@ impl LocalVault {
     }
 
     /// Decrypts all items. Unreadable ones keep their entry, but are not
-    /// shown.
+    /// shown. If a blob was missing when the key was replaced, the item still
+    /// has an older one.
     pub fn read_items(&mut self, store: &Store) {
         let Ok((_, key)) = self.key() else { return };
         let vault_id = *self.id();
-        let read = |id: &Id, entry: &Entry| open_item(store, key, vault_id, *id, entry).ok();
+        let read = |id: &Id, entry: &Entry| {
+            if entry.is_purged() || !store.has_blob(&entry.blob) {
+                return None;
+            }
+            let mut keys = std::iter::once(key).chain(self.keys.values().rev());
+            keys.find_map(|key| open_item(store, key, vault_id, *id, entry).ok())
+        };
         let (mut items, mut files) = (BTreeMap::new(), BTreeMap::new());
         for (id, entry) in &self.working.entries {
             if let Some(item) = read(id, entry) {
@@ -497,6 +504,11 @@ impl LocalVault {
         }
         self.items = items;
         self.files = files;
+    }
+
+    /// Hashes of the items that are not on this device.
+    pub fn missing_items(&self, store: &Store) -> Vec<Hash> {
+        missing_blobs(store, &self.published)
     }
 
     /// Hashes of all blobs that a list needs, including attachments.
@@ -707,7 +719,8 @@ impl LocalVault {
                 list.entries.insert(ABOUT, entry);
                 Ok(())
             }
-            // The owner replaces it, which ends all access as well.
+            // The owner replaces it, which ends all access as well. Until
+            // then, `is_confirmed` gives nobody access to such a vault.
             Err(Error::Model(vault_model::Error::TooLarge)) => Ok(()),
             Err(error) => Err(error),
         }
@@ -845,7 +858,7 @@ impl LocalVault {
         } else {
             (our_key.clone(), self.working.clone())
         };
-        fetch(&missing_blobs(store, &their_list))?;
+        load_items(&newest, fetch(&missing_blobs(store, &their_list)))?;
 
         let their_epoch = theirs.key_epoch;
         let (epoch, target) = if !forked {
@@ -1269,6 +1282,18 @@ fn missing_blobs(store: &Store, list: &ItemList) -> Vec<Hash> {
     let entries = list.entries.values().filter(|e| !e.is_purged());
     let hashes: HashSet<Hash> = entries.map(|e| e.blob).collect();
     hashes.into_iter().filter(|h| !store.has_blob(h)).collect()
+}
+
+/// Lets a vault go on without items that the server does not have. Someone who
+/// may write can publish a list with invented hashes, and nobody could remove
+/// them otherwise. In a vault that never had other members, only the server can
+/// have lost them.
+fn load_items(members: &MemberList, result: Result<(), Error>) -> Result<(), Error> {
+    let is_private = members.number == 1 && members.members.len() == 1;
+    match result {
+        Err(Error::Refused(api::ErrorCode::NotFound)) if !is_private => Ok(()),
+        other => other,
+    }
 }
 
 pub(crate) enum Received {

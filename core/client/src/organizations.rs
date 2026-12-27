@@ -314,6 +314,10 @@ pub(crate) fn current_members(list: &MemberList, organization: &Organization) ->
     members.collect()
 }
 
+fn device_state(device_id: &api::Id) -> String {
+    format!("{DEVICE_STATE}{device_id}")
+}
+
 fn has_all(organization: &Organization, hashes: &[Hash]) -> bool {
     let known: BTreeSet<Hash> = organization.states().map(OrgState::hash).collect();
     hashes.iter().all(|hash| known.contains(hash))
@@ -352,12 +356,20 @@ impl Client {
     /// can have joined the same one.
     fn memberships(&self) -> BTreeMap<Hash, Membership> {
         let mut memberships = BTreeMap::new();
+        // What a device wrote before it was removed does not count anymore. It
+        // may have been deceived, and could not start again.
+        let devices = self.devices().into_iter();
+        let devices: BTreeSet<String> = devices
+            .filter(|(id, _)| !self.leaving.contains(id))
+            .map(|(id, _)| device_state(&id.into()))
+            .chain([STATE.to_owned(), self.device_state()])
+            .collect();
         for (id, item) in self.records(MEMBERSHIP_TYPE) {
             let Some(org_id) = bytes(item, "organization") else {
                 continue;
             };
             let fields = item.fields().map(|(name, _)| name);
-            let states = fields.filter(|name| *name == STATE || name.starts_with(DEVICE_STATE));
+            let states = fields.filter(|name| devices.contains(*name));
             let states = states.filter_map(|name| Some((name.to_owned(), bytes(item, name)?)));
             let membership = memberships.entry(org_id).or_insert_with(|| Membership {
                 items: Vec::new(),
@@ -374,7 +386,7 @@ impl Client {
     /// Only this device writes it, so no other one can replace what this one
     /// has verified.
     fn device_state(&self) -> String {
-        format!("{DEVICE_STATE}{}", self.profile.device_id)
+        device_state(&self.profile.device_id)
     }
 
     pub(crate) fn records(&self, kind: &'static str) -> impl Iterator<Item = (&Id, &crate::Item)> {
@@ -443,6 +455,9 @@ impl Client {
 
     /// Fails if nobody knows who belongs to the organization.
     pub(crate) fn require_one_history(&self, id: &Hash) -> Result<(), Error> {
+        if self.replacing.as_ref() == Some(id) {
+            return Ok(());
+        }
         self.organization(id)?.require_one_history()
     }
 
@@ -642,8 +657,9 @@ impl Client {
     }
 
     /// Stops an organization if a list of the members of a vault names a state
-    /// of another history. That lasts until this device knows the state, or
-    /// until whoever signed the list is no admin anymore.
+    /// of another history. That lasts until whoever signed the list is no admin
+    /// anymore, or until the root key that signed it is replaced. One state for
+    /// each signer is enough.
     pub(crate) fn note_contradiction(
         &mut self,
         vault: &Genesis,
@@ -666,17 +682,21 @@ impl Client {
             let Ok((payload, signer)) = signed.verify(Kind::MemberList) else {
                 continue;
             };
-            let state = MemberList::decode(payload)
-                .ok()
-                .and_then(|l| l.organization);
-            let Some((number, hash)) = state else {
+            // The server could add a list from another organization.
+            let list = MemberList::decode(payload).ok();
+            let list = list.filter(|list| list.vault_id == vault.vault_id());
+            let Some((number, hash)) = list.and_then(|list| list.organization) else {
                 continue;
             };
             let known = org.state.state(number).map(OrgState::hash);
             let contradiction = (hash.into(), signer.into());
             if known.is_some_and(|known| known != hash)
                 && org.state.current().may_manage(&signer)
-                && !org.data.contradictions.contains(&contradiction)
+                && org
+                    .data
+                    .contradictions
+                    .iter()
+                    .all(|c| c.1 != contradiction.1)
             {
                 org.data.contradictions.push(contradiction);
             }
@@ -907,7 +927,7 @@ impl Client {
             return Ok(());
         };
         let state = organization.current();
-        self.organization(&state.org_id)?.require_one_history()?;
+        self.require_one_history(&state.org_id)?;
         let list = vault.state.members();
         let Some(named) = list.organization.and_then(|(n, _)| organization.state(n)) else {
             return Ok(());
@@ -1248,7 +1268,7 @@ impl Client {
 
     fn after_removal(&mut self, id: &Hash, replace_root: bool) -> Result<(), Error> {
         if replace_root {
-            self.replace_root(id)?;
+            self.replace_organization_keys(id)?;
         }
         self.maintain_organizations()
     }
@@ -1301,6 +1321,28 @@ impl Client {
 
     // Root keys
 
+    /// Replaces the root and recovery keys, or approves those that another owner
+    /// has created. The user has to ask for it, because this also works while a
+    /// list signed with the root key contradicts the history. The current owners
+    /// have to be right then, since they get the new keys.
+    pub fn replace_organization_keys(&mut self, id: &Hash) -> Result<(), Error> {
+        self.refresh_organization(id)?;
+        let state = self.organization(id)?.state.current().clone();
+        if self.own_role(&state) != Some(OrgRole::Owner) {
+            return Err(Error::NotPermitted);
+        }
+        self.replacing = Some(*id);
+        let result = self.sync_vault(&state.owners_vault).and_then(|()| {
+            match self.stored_keys(&state, "next") {
+                Some(next) if next.root() != state.root => self.approve_replacement(id),
+                _ => self.replace_root(id),
+            }
+        });
+        self.replacing = None;
+        result?;
+        self.maintain_organizations()
+    }
+
     /// Creates new root and recovery keys. They are used as soon as more than
     /// half of the owners have approved them.
     fn replace_root(&mut self, id: &Hash) -> Result<(), Error> {
@@ -1308,15 +1350,19 @@ impl Client {
         let vault_id = self.organization(id)?.state.current().owners_vault;
         self.store_keys(&vault_id, &keys, Some(&OrgKeys::generate()?))?;
         self.sync_vault(&vault_id)?;
-        self.continue_replacement(id)
+        self.approve_replacement(id)
     }
 
     /// Approves new keys and publishes them once there are enough approvals.
     /// Only owners can put keys into the owners vault, so this needs no
-    /// question to the user.
+    /// question to the user as long as there is only one history.
     fn continue_replacement(&mut self, id: &Hash) -> Result<(), Error> {
+        self.require_one_history(id)?;
+        self.approve_replacement(id)
+    }
+
+    fn approve_replacement(&mut self, id: &Hash) -> Result<(), Error> {
         let org = self.organization(id)?;
-        org.require_one_history()?;
         let state = org.state.current();
         if !org.data.available || self.own_role(state) != Some(OrgRole::Owner) {
             return Ok(());

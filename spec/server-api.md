@@ -115,6 +115,11 @@ Any member may push. What counts is who signed the manifest. This way a member w
 
 The server cannot read item lists, so it cannot check whether `blobs` and `released` are complete. A wrong value by a writer only harms a vault they could overwrite anyway.
 
+It refuses these changes with `forbidden` if neither the user nor the signer of the manifest has the role `manage` or `owner`:
+
+- a higher `key_epoch`, see the [state model](state-model.md#5-manifest-manifest)
+- an item list of more than 8 MiB and 1 KiB that is larger than the current one, so that there is always room for the change that removes the author
+
 ### Blobs
 
 Blobs are uploaded before the push that refers to them. Members who can only read may upload during the 7 days after a restore, to put back what the server has lost. Without such a push they are deleted after 30 days. A download contains at most 16 blobs.

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use vault_crypto::{KeyBundle, blob_hash};
 use vault_protocol as api;
-use vault_protocol::{ErrorCode, MAX_BLOB, MAX_FETCH};
+use vault_protocol::{ErrorCode, MAX_BLOB, MAX_FETCH, MAX_HASHES};
 use vault_state::{Genesis, Hash, Id, MemberList, Role, Signed};
 
 use crate::client::ItemWriter;
@@ -27,6 +27,9 @@ pub struct Report {
     /// again and pass them to [`Client::add_contact`].
     pub changed_contacts: Vec<Person>,
     pub problems: Vec<(Hash, Error)>,
+    /// Vaults with items that the server does not have. Someone who may write
+    /// can cause that, so the rest of the vault stays usable.
+    pub incomplete: Vec<Hash>,
 }
 
 /// A shared vault that is not opened, because its owner is not a contact.
@@ -37,8 +40,38 @@ pub struct Invitation {
     pub owner: Hash,
 }
 
-/// Downloads blobs and stores them after checking their hashes.
+/// Downloads blobs and stores them after checking their hashes. Fails with
+/// `NotFound` if the server lacks some, after storing the others.
 pub(crate) fn fetch_blobs(
+    transport: &dyn Transport,
+    token: Option<&api::Hash>,
+    store: &Store,
+    vault_id: &Hash,
+    hashes: &[Hash],
+) -> Result<(), Error> {
+    let fetch = |hashes: &[Hash]| fetch_chunks(transport, token, store, vault_id, hashes);
+    match hashes.chunks(MAX_FETCH).try_for_each(fetch) {
+        Err(Error::Refused(ErrorCode::NotFound)) => {}
+        other => return other,
+    }
+    let mut missing = HashSet::new();
+    for hashes in hashes.chunks(MAX_HASHES) {
+        let request = api::FindMissingBlobs {
+            vault_id: (*vault_id).into(),
+            hashes: hashes.iter().map(|h| (*h).into()).collect(),
+        };
+        let answer = call(transport, token, &request)?.hashes;
+        missing.extend(answer.iter().map(|h| h.0));
+    }
+    let others = hashes
+        .iter()
+        .filter(|h| !missing.contains(*h) && !store.has_blob(h));
+    let others: Vec<Hash> = others.copied().collect();
+    others.chunks(MAX_FETCH).try_for_each(fetch)?;
+    Err(ErrorCode::NotFound.into())
+}
+
+fn fetch_chunks(
     transport: &dyn Transport,
     token: Option<&api::Hash>,
     store: &Store,
@@ -205,6 +238,7 @@ impl Client {
                 report.problems.push((vault_id, error));
             }
         }
+        report.incomplete = self.fetch_missing()?;
         self.unsynced = heads
             .into_iter()
             .map(|head| (head.vault_id.0, head.manifest.0))
@@ -220,6 +254,28 @@ impl Client {
         self.observe_items();
         self.save()?;
         Ok(report)
+    }
+
+    /// Tries again to load items that the server did not have. Returns the
+    /// vaults that still miss some.
+    fn fetch_missing(&mut self) -> Result<Vec<Hash>, Error> {
+        let mut incomplete = Vec::new();
+        for (id, vault) in &mut self.vaults {
+            let missing = vault.missing_items(&self.store);
+            if missing.is_empty() || !vault.available {
+                continue;
+            }
+            let token = self.state.token.as_ref();
+            match fetch_blobs(&*self.transport, token, &self.store, id, &missing) {
+                Ok(()) => {}
+                Err(Error::Network(e)) => return Err(Error::Network(e)),
+                Err(_) => incomplete.push(*id),
+            }
+            if vault.missing_items(&self.store).len() < missing.len() {
+                vault.read_items(&self.store);
+            }
+        }
+        Ok(incomplete)
     }
 
     pub(crate) fn pull(

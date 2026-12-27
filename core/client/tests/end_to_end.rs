@@ -22,7 +22,9 @@ use vault_client::{
     RegistrationMode, Role, SecretKey, Transport,
 };
 use vault_crypto::opaque::{Credential, Login};
-use vault_crypto::{Identity, KeyBundle, Level, PasswordInput, Share, VaultKey, WrapKind};
+use vault_crypto::{
+    AccountKey, Identity, KeyBundle, Level, PasswordInput, Share, VaultKey, WrapKind,
+};
 use vault_model::ItemList;
 use vault_protocol as api;
 use vault_server::{App, Config, Database, backup};
@@ -3875,6 +3877,292 @@ fn devices_lead_each_other_to_the_same_history_of_an_organization() {
     assert!(!third.sync().unwrap().problems.is_empty());
     assert!(third.organizations().iter().all(|org| !org.available));
     assert!(third.vaults().iter().all(|v| v.id != vault));
+}
+
+/// Opens the keys of an account that has used the hostile server last.
+fn own_keys(hostile: &HostileServer, email: &str, kit: &Kit) -> (Id, AccountKey, Identity) {
+    let input = PasswordInput::new(&kit.secret_key, PASSWORD).unwrap();
+    let (login, request) = Login::start(Credential::Password(input)).unwrap();
+    let start = api::LoginStart {
+        email: email.into(),
+        slot: api::Slot::Password,
+        request: request.into(),
+    };
+    let started = hostile.call(&start).unwrap();
+    let kek = login
+        .finish(&started.response.0, Level::CURRENT)
+        .unwrap()
+        .kek;
+    let account = hostile.call(&api::GetAccount {}).unwrap();
+    let (user_id, credentials) = (account.user_id.0, account.credentials);
+    let wrap = &credentials.password_wrap.0;
+    let account_key = AccountKey::unwrap(wrap, &kek, &user_id, WrapKind::Opaque).unwrap();
+    let identity = Identity::open(&credentials.identity.0, &account_key, &user_id, 1).unwrap();
+    (user_id, account_key, identity)
+}
+
+#[test]
+fn writers_cannot_stop_a_vault() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let (mut cleo, _) = register(&server, "cleo@example.org");
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut ben, ben_kit) = register(&server, "ben@example.org");
+    server.url = direct;
+    introduce(&mut ada, &mut ben);
+    introduce(&mut ada, &mut cleo);
+    introduce(&mut cleo, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    for (email, role) in [("ben", Role::Write), ("cleo", Role::Manage)] {
+        let email = format!("{email}@example.org");
+        ada.share_vault(&family, &email, role).unwrap();
+    }
+    let router = add_login(&mut ada, &family, "Router", "x");
+    let printer = add_login(&mut ada, &family, "Printer", "x");
+    sync(&mut ada);
+    sync(&mut cleo);
+    sync(&mut ben);
+
+    let (user_id, account_key, identity) = own_keys(&hostile, "ben@example.org", &ben_kit);
+    let publish = |raise: u64, change: &dyn Fn(&mut ItemList)| {
+        let pull = api::Pull {
+            vault_id: family.into(),
+            known: None,
+            list_number: 0,
+        };
+        let state = hostile.call(&pull).unwrap();
+        let head = Signed::decode(&state.manifest.0).unwrap();
+        let head = Manifest::decode(head.verify(Kind::Manifest).unwrap().0).unwrap();
+        let (epoch, seq, root) = (head.key_epoch, head.seq, head.items_root);
+        let grant = state.grants.iter().find(|g| g.key_epoch == epoch).unwrap();
+        let key = VaultKey::unwrap(&grant.data.0, &account_key, &family, epoch).unwrap();
+        let mut list = ItemList::open(&state.item_list.0, &root, &key, &family, seq).unwrap();
+        change(&mut list);
+        let (item_list, items_root) = list.seal(&key, &family, seq + 1).unwrap();
+        let next = Manifest {
+            seq: seq + 1,
+            key_epoch: epoch + raise,
+            parents: vec![head.hash()],
+            items_root,
+            ..head
+        };
+        let grant = api::Grant {
+            user_id: user_id.into(),
+            key_epoch: epoch + raise,
+            kind: api::GrantKind::Own,
+            data: key
+                .wrap(&account_key, &family, epoch + raise)
+                .unwrap()
+                .into(),
+        };
+        hostile.call(&api::PushVault {
+            vault_id: family.into(),
+            push: api::Push {
+                manifest: identity.sign(Kind::Manifest, next.encode()).encode().into(),
+                headers: Vec::new(),
+                lists: Vec::new(),
+                item_list: item_list.into(),
+                blobs: Vec::new(),
+                released: Vec::new(),
+                grants: vec![grant],
+                recovery: None,
+            },
+        })
+    };
+
+    // A key that nobody else has, and a list that leaves no room.
+    let refused = |result| matches!(result, Err(api::ErrorCode::Forbidden));
+    assert!(refused(publish(1, &|_| {})));
+    assert!(refused(publish(0, &|list| {
+        for number in 1..150_000_u128 {
+            let entry = vault_model::Entry {
+                revision: 1,
+                blob: [0; 32],
+                deleted_at: Some(1),
+            };
+            list.entries.insert(number.to_be_bytes(), entry);
+        }
+    })));
+
+    // Items that do not exist on the server.
+    publish(0, &|list| {
+        let entry = list.entries.get_mut(&router).unwrap();
+        (entry.revision, entry.blob) = (entry.revision + 1, [5; 32]);
+        let other = vault_model::Entry {
+            revision: 1,
+            blob: [6; 32],
+            deleted_at: None,
+        };
+        list.entries.insert([7; 16], other);
+    })
+    .unwrap();
+    for client in [&mut ada, &mut cleo] {
+        let report = client.sync().unwrap();
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        assert_eq!(report.incomplete, [family]);
+        assert_eq!(titles(client, &family), ["Printer"]);
+    }
+    add_login(&mut ada, &family, "Camera", "x");
+    sync(&mut ada);
+
+    // The server has lost an item while someone else removes the writer.
+    let blobs = rusqlite::Connection::open(&server.database).unwrap();
+    blobs
+        .execute_batch("CREATE TABLE lost AS SELECT * FROM blobs; DELETE FROM blobs")
+        .unwrap();
+    assert_eq!(cleo.sync().unwrap().incomplete, [family]);
+    assert_eq!(titles(&cleo, &family), ["Printer"]);
+    cleo.remove_member(&family, &user_id).unwrap();
+    assert!(
+        hostile
+            .call(&api::ListMembers {
+                vault_id: family.into()
+            })
+            .is_err()
+    );
+    blobs
+        .execute_batch("INSERT OR IGNORE INTO blobs SELECT * FROM lost; DROP TABLE lost")
+        .unwrap();
+    for client in [&mut cleo, &mut ada] {
+        sync(client);
+        assert_eq!(titles(client, &family), ["Camera", "Printer"]);
+    }
+    set(&mut ada, &family, &printer, "password", "y");
+    sync(&mut ada);
+    let second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert!(titles(&second, &family).contains(&"Printer".to_owned()));
+}
+
+#[test]
+fn servers_cannot_hide_items_of_the_home_vault() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let home = ada.home().unwrap();
+    add_login(&mut ada, &home, "Mail", "x");
+    sync(&mut ada);
+    let blobs = rusqlite::Connection::open(&server.database).unwrap();
+    blobs.execute("DELETE FROM blobs", []).unwrap();
+    assert_eq!(second.sync().unwrap().problems.len(), 1);
+}
+
+#[test]
+fn new_root_keys_end_a_contradiction() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut first, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut cleo, _) = register(&server, "cleo@example.org");
+    let id = first.create_organization("Example").unwrap();
+    admit(&mut first, &mut ben, OrgRole::Owner);
+    admit(&mut first, &mut cleo, OrgRole::Admin);
+    sync(&mut ben);
+    server.url = hostile.url.clone();
+    let mut ada = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let vault = cleo.create_organization_vault(&id, "Servers").unwrap();
+    for client in [&ada, &ben] {
+        let user = own_id(client);
+        cleo.share_organization_vault(&vault, &user, Role::Write)
+            .unwrap();
+    }
+    sync(&mut ada);
+
+    // An owner signs a list with an invented state, and the server adds it.
+    let info = |client: &Client, id: &dyn Fn(&vault_client::VaultInfo) -> bool| {
+        client.vaults().into_iter().find(|v| id(v)).unwrap()
+    };
+    let owners = info(&ben, &|v| v.name == "Example").id;
+    let keys = ben.item(&owners, &[1; 16]).unwrap().get("keys").unwrap();
+    let vault_state::cbor::Value::Bytes(keys) = keys else {
+        panic!("no keys");
+    };
+    let keys = vault_crypto::OrgKeys::from_bytes(keys).unwrap();
+    let known = info(&ada, &|v| v.id == vault).members;
+    let invent = |known: &MemberList| {
+        let mut list = known.clone();
+        list.number += 1;
+        list.previous = Some(known.hash());
+        list.organization = Some((known.organization.unwrap().0, [9; 32]));
+        let list = keys.sign(Kind::MemberList, list.encode());
+        api::Bytes::from(list.encode())
+    };
+    let deceive = |ada: &mut Client, cleo: &mut Client, list: api::Bytes| {
+        add_login(cleo, &vault, "Router", "x");
+        sync(cleo);
+        let vault_id = serde_json::to_value(api::Hash::from(vault)).unwrap();
+        hostile.handle(move |name, request, forward| {
+            let mut answer = forward(request);
+            if name == "vault/pull" && request["vault_id"] == vault_id {
+                answer["lists"] = serde_json::to_value([&list]).unwrap();
+            }
+            answer
+        });
+        assert!(!ada.sync().unwrap().problems.is_empty());
+        hostile.behave();
+        ada.sync().unwrap();
+        assert!(organization(ada).diverged);
+        assert!(ada.rename_organization(&id, "New").is_err());
+    };
+    deceive(&mut ada, &mut cleo, invent(&known));
+
+    // New keys need more than half of the owners.
+    ada.replace_organization_keys(&id).unwrap();
+    assert!(organization(&ada).diverged);
+    sync(&mut ben);
+    sync(&mut ada);
+    assert!(!organization(&ada).diverged);
+    ada.rename_organization(&id, "New").unwrap();
+    assert!(cleo.replace_organization_keys(&id).is_err());
+
+    // The old key does not count anymore.
+    sync(&mut cleo);
+    sync(&mut ada);
+    let known = info(&ada, &|v| v.id == vault).members;
+    let list = invent(&known);
+    add_login(&mut cleo, &vault, "Printer", "x");
+    sync(&mut cleo);
+    hostile.change_answers(move |name, answer| {
+        if name == "vault/pull" {
+            answer["lists"] = serde_json::to_value([&list]).unwrap();
+        }
+    });
+    ada.sync().unwrap();
+    assert!(!organization(&ada).diverged);
+    hostile.behave();
+    sync(&mut ada);
+}
+
+#[test]
+fn removed_devices_do_not_stop_an_organization() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut owner, kit) = register(&server, "ada@example.org");
+    let (mut admin, _) = register(&server, "ben@example.org");
+    let (mut member, _) = register(&server, "cleo@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    admit(&mut owner, &mut admin, OrgRole::Admin);
+    admit(&mut owner, &mut member, OrgRole::Member);
+    sync(&mut admin);
+    let mut lost = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let (ben, cleo) = (own_id(&admin), own_id(&member));
+    let old = server.remember("old.db");
+    owner.remove_organization_member(&id, &ben).unwrap();
+    sync(&mut owner);
+    let new = server.remember("new.db");
+    server.show(&old);
+    admin.remove_organization_member(&id, &cleo).unwrap();
+    sync(&mut lost);
+    server.show(&new);
+    assert!(!lost.sync().unwrap().problems.is_empty());
+    assert!(!owner.sync().unwrap().problems.is_empty());
+
+    let device = owner.devices().into_iter().find(|(_, own)| !own).unwrap().0;
+    let kit = Kit::generate().unwrap();
+    owner.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    sync(&mut owner);
+    assert!(organization(&owner).available);
+    let third = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert!(organization(&third).available);
 }
 
 #[test]

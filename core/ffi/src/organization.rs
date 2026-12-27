@@ -287,7 +287,16 @@ impl Session {
         self.update(|client| client.remove_organization_member(&id, &user))
     }
 
-    /// Owners cannot leave.
+    /// Creates new keys for the organization, or approves those of another
+    /// owner. This also works while the server contradicts what this device
+    /// knows, so the user has to check the owners before.
+    pub fn replace_organization_keys(&self, id: &str) -> Result<()> {
+        let id = from_hex(id)?;
+        self.update(|client| client.replace_organization_keys(&id))
+    }
+
+    /// Owners cannot leave. While the server contradicts what this device
+    /// knows, only this device starts again with what the others know.
     pub fn leave_organization(&self, id: &str) -> Result<()> {
         let id = from_hex(id)?;
         self.update(|client| client.leave_organization(&id))

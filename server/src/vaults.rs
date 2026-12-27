@@ -16,6 +16,10 @@ use crate::{Error, backup, db, emergency, organizations};
 
 /// The largest ones are shares, with an encrypted key and a signature.
 const MAX_GRANT: usize = 8 << 10;
+/// Only managers can publish larger item lists. A list grows a little when it is
+/// encrypted again, so someone who may write could otherwise leave no room for
+/// the change that removes them.
+const MAX_WRITER_LIST: usize = (8 << 20) + 1024;
 
 /// Contacts with emergency access can read a vault without being a member.
 fn require_read(tx: &Transaction, vault_id: &Hash, user_id: &Id) -> Result<(), Error> {
@@ -292,14 +296,24 @@ fn accept(
     let mut vault = load(tx, &vault_id)?;
     let organization = organization(tx, vault.genesis())?;
     let known_list = vault.members().number;
+    let known_epoch = vault.manifest().ok_or(ErrorCode::Invalid)?.key_epoch;
+    let manifest = Signed::decode(&push.manifest.0)?;
     let outcome = vault.accept(
-        &Signed::decode(&push.manifest.0)?,
+        &manifest,
         &payloads(&push.headers),
         &decode_all(&push.lists)?,
         organization.as_ref(),
     )?;
     match outcome {
-        Outcome::Advanced => store(tx, user_id, role, &vault_id, &vault, known_list, push),
+        Outcome::Advanced => {
+            // Managers may also pass on what someone else has signed, because a
+            // restored server can have missed a new key.
+            let (_, signer) = manifest.verify(Kind::Manifest)?;
+            if role < Role::Manage && vault.members().role_of(&signer) < Some(Role::Manage) {
+                check_writer(tx, &vault, known_epoch, &push)?;
+            }
+            store(tx, user_id, role, &vault_id, &vault, known_list, push)
+        }
         Outcome::Unchanged => {
             // Nobody signed the references, so they need the right to write.
             // Others may send them, but they have no effect.
@@ -313,6 +327,27 @@ fn accept(
         }
         Outcome::ServerBehind | Outcome::Fork { .. } => Err(ErrorCode::Conflict.into()),
     }
+}
+
+/// Nobody else could go on, and remove the author, after a change with a key
+/// that they do not have or with a list that is too large.
+fn check_writer(
+    tx: &Transaction,
+    vault: &Vault,
+    known_epoch: u64,
+    push: &api::Push,
+) -> Result<(), Error> {
+    let epoch = vault.manifest().ok_or(ErrorCode::Invalid)?.key_epoch;
+    let size: i64 = tx.query_row(
+        "SELECT length(item_list) FROM vaults WHERE id = ?1",
+        [vault.members().vault_id],
+        |row| row.get(0),
+    )?;
+    let max_size = MAX_WRITER_LIST.max(size as usize);
+    ensure(
+        epoch == known_epoch && push.item_list.0.len() <= max_size,
+        ErrorCode::Forbidden,
+    )
 }
 
 fn check_hashes(push: &api::Push) -> Result<(), Error> {
@@ -649,7 +684,7 @@ pub(crate) fn missing(
     request: api::FindMissingBlobs,
 ) -> Result<api::MissingBlobs, Error> {
     let vault_id = request.vault_id.0;
-    role(tx, &vault_id, user_id)?;
+    require_read(tx, &vault_id, user_id)?;
     ensure(request.hashes.len() <= api::MAX_HASHES, ErrorCode::Invalid)?;
     let mut query = tx.prepare("SELECT 1 FROM blobs WHERE vault_id = ?1 AND hash = ?2")?;
     let mut hashes = Vec::new();

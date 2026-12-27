@@ -358,6 +358,8 @@ impl Client {
             vaults: BTreeMap::from([(home_id, home)]),
             organizations: BTreeMap::new(),
             unsynced: BTreeMap::new(),
+            leaving: Vec::new(),
+            replacing: None,
             key_ticket: None,
             clock: ClockSource::new(device_id),
         };
@@ -485,6 +487,8 @@ impl Client {
             vaults: BTreeMap::new(),
             organizations: BTreeMap::new(),
             unsynced: BTreeMap::new(),
+            leaving: Vec::new(),
+            replacing: None,
             key_ticket: None,
             clock: ClockSource::new(device_id),
         };
@@ -896,7 +900,11 @@ impl Client {
         self.require_new_secret_key(kit)?;
         self.require_key_login()?;
         self.reconnect(password, None)?;
-        self.sync_all()?;
+        // One of them may stop an organization on all devices.
+        self.leaving = devices.to_vec();
+        let synced = self.sync_all();
+        self.leaving.clear();
+        synced?;
         let passwords = Passwords::new(self.password_kind(), password, &self.profile.email)?;
         self.replace_keys(&passwords, kit, devices)
     }

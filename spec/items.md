@@ -146,7 +146,9 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 - A deleted item keeps its entry and blob for 30 days, so it can be restored. After that, a client replaces the blob by 32 zero bytes and increases the `revision`. The entry stays for good. Without it, nobody could tell later that an old copy of the item is not a new one.
 - Restoring an item writes one of its fields again with the same value, so that this is newer than the deletion.
 - Every change to an item increases its `revision` and creates a new blob. An item that has the highest possible revision keeps it.
-- If a newer state has a list that nobody can read although it is the one from the manifest, someone who may write has published it. The next manager who syncs goes on with the last list they know, with a new `vault_key`. Otherwise nobody could be removed from the vault anymore.
+- If a newer state has a list that nobody can read although it is the one from the manifest, someone who may write has published it. The next manager who syncs goes on with the last list they know, with a new `vault_key`. Otherwise nobody could be removed from the vault anymore. This only concerns the state that follows the last known one directly. In other cases, someone who may write needs the help of the server, which can stop a vault on its own. Changes that others have published since the last known state are lost then.
+- A list with another version cannot be read either. A new version therefore needs a new version of the manifest first, which older clients refuse without such a consequence.
+- A client goes on without items whose blobs the server does not have, tells the user and tries again with every sync. Someone who may write can publish invented hashes. If the `vault_key` is replaced meanwhile, the entry keeps its old blob, which clients then try to open with the keys they have kept. This does not apply to a vault that never had other members, such as the home vault, because its records decide whom a client trusts.
 
 ### Merging lists
 

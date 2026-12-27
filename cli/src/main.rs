@@ -593,6 +593,9 @@ impl Session {
         for (vault, error) in &report.problems {
             note!("Vault {}: {error}", hex(vault));
         }
+        for vault in &report.incomplete {
+            note!("Vault {}: the server does not have all items", hex(vault));
+        }
     }
 
     fn status(&self) -> Result<()> {
