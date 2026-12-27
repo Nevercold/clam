@@ -90,6 +90,9 @@ pub struct OrganizationInfo {
     /// False if the server no longer offers it, for example because someone
     /// removed the user.
     pub available: bool,
+    /// Whether there are two histories. The user has to forget the
+    /// organization and join it again then.
+    pub diverged: bool,
     pub members: Vec<OrgPerson>,
     /// People who have used an invitation of the user.
     pub requests: Vec<OrgRequest>,
@@ -355,6 +358,11 @@ impl Client {
         })
     }
 
+    /// Fails if nobody knows who belongs to the organization.
+    pub(crate) fn require_one_history(&self, id: &Hash) -> Result<(), Error> {
+        self.organization(id)?.require_one_history()
+    }
+
     fn organization(&self, id: &Hash) -> Result<&Org, Error> {
         self.organizations.get(id).ok_or(Error::NotFound)
     }
@@ -443,7 +451,8 @@ impl Client {
                     name: state.name.clone(),
                     role: self.own_role(state),
                     allow_export: state.allow_export,
-                    available: org.data.available,
+                    available: org.data.available && !org.data.diverged,
+                    diverged: org.data.diverged,
                     members: members.collect(),
                     requests: self.requests(id, org),
                     invitations: invitations.collect(),
@@ -567,7 +576,14 @@ impl Client {
             Some(known) => {
                 let mut organization = (*known.state).clone();
                 let result = organization.advance(&states, &approvals, Some(confirmed));
-                if result.is_err() && organization.is_contradicted_by(&states) {
+                if matches!(result, Err(vault_state::Error::DivergedOrganization)) {
+                    // The answer only has what follows our newest state.
+                    let all = self.fetch_organization(id, 0, None)?;
+                    let (states, approvals) =
+                        (decode_all(&all.states)?, decode_all(&all.approvals)?);
+                    if !organization.is_contradicted_by(&states, &approvals) {
+                        return Err(vault_state::Error::DivergedOrganization.into());
+                    }
                     if let Some(org) = self.organizations.get_mut(id) {
                         org.data.diverged = true;
                     }
@@ -655,6 +671,7 @@ impl Client {
         let Some(org) = self.organizations.get(id) else {
             return Ok(());
         };
+        org.require_one_history()?;
         if self.state.offer_files && self.own_role(org.state.current()) == Some(OrgRole::Owner) {
             self.call(&api::CreateOrganization {
                 org_id: (*id).into(),
@@ -1068,6 +1085,10 @@ impl Client {
 
     pub fn leave_organization(&mut self, id: &Hash) -> Result<(), Error> {
         let own = self.user_id();
+        if self.organization(id)?.data.diverged {
+            // Nobody can say which history to change.
+            return self.forget_organization(id);
+        }
         if self.is_owner(id, &own)? {
             return Err(Error::NotPermitted);
         }
@@ -1239,6 +1260,7 @@ impl Client {
 
     /// Ends an invitation, also one that was used but not accepted.
     pub fn cancel_invitation(&mut self, id: &Hash, invitation_id: &Id) -> Result<(), Error> {
+        self.organization(id)?.require_one_history()?;
         self.call(&api::DeleteInvitation {
             org_id: (*id).into(),
             invitation_id: (*invitation_id).into(),
@@ -1612,6 +1634,7 @@ impl Client {
     /// Lets the identity provider send a list of people. Returns the token for
     /// it. A new one replaces the previous one.
     pub fn set_provisioning(&mut self, id: &Hash, enabled: bool) -> Result<Option<String>, Error> {
+        self.organization(id)?.require_one_history()?;
         let request = api::SetProvisioning {
             org_id: (*id).into(),
             enabled,

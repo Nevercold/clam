@@ -10,7 +10,7 @@ mod passkey;
 mod totp;
 
 pub use attachment::Attachment;
-pub use clock::{Clock, ClockSource};
+pub use clock::{Clock, ClockSource, is_plausible};
 pub use error::Error;
 pub use item::{HISTORY, Item};
 pub use list::{Entry, ItemList, Resolution, resolve};

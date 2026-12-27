@@ -206,8 +206,9 @@ HPKE `info` is `vault/v1/emergency-access`. The associated data is the CBOR arra
 
 - The owner only creates this object for contacts whose fingerprint they have compared, and only for vaults they own.
 - After every sync, the owner's client compares the objects on the server with its settings. It replaces those with other contents, such as an old `key_epoch`, and deletes those of contacts it has no settings for.
-- Only the device that created the account does this on its own. All others cannot know whether the server hides that the user has taken the access back. They create an object only after the user has saved the settings of this contact on the device, and again when its `key_epoch` changes. Other settings or another fingerprint need another confirmation.
-- When a contact loses access to a vault, the owner replaces its `vault_key`.
+- The settings are in the home vault, and the server could hide from a device that they have changed. So every change of the settings creates a random `grant` of 16 bytes. It is stored with the settings, and each selected vault gets a mark in its item with the id zero: the field `emergency.<hash in hex>` with an empty text. The hash is SHA-256 of the CBOR array `[grant, user_id, fingerprint, days]` of the contact. The mark of the earlier settings is removed at the same time.
+- A client creates an object only if all vaults in it have the mark for the settings. Otherwise it waits, because one of the two states is old.
+- When a contact loses access to a vault, or gets a new fingerprint, the owner removes the mark and then replaces the `vault_key`. Whoever has the new key has therefore seen that the mark is gone. A client keeps a list of the keys it still has to replace, and goes on with it after an error.
 - The contact opens the object only if the signer is one of their own contacts. They verify the vaults like those shared with them, except that they are not in the member list.
 
 Only the server enforces the waiting period. A malicious server can let the contact in earlier, but cannot read the vaults itself. A contact who works together with the server can therefore read them at any time.

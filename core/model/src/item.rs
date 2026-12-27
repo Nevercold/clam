@@ -156,13 +156,14 @@ impl Item {
         clocks.map(|clock| clock.millis).max()
     }
 
-    /// Writes one field again, so that this counts as the newest change.
+    /// Writes one field again, so that this counts as the newest change. An
+    /// item without a field that can change gets an empty title.
     pub fn touch(&mut self, clock: Clock) -> Result<(), Error> {
         let mut fields = self.fields().filter(|(name, _)| !is_written_once(name));
-        let Some((name, value)) = fields.next() else {
-            return Ok(());
+        let (name, value) = match fields.next() {
+            Some((name, value)) => (name.to_owned(), value.clone()),
+            None => ("title".to_owned(), Value::Text(String::new())),
         };
-        let (name, value) = (name.to_owned(), value.clone());
         drop(fields);
         self.set(&name, value, clock)
     }

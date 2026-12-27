@@ -65,7 +65,7 @@ Rules:
 6. There is always at least one owner. Fingerprints are unique, and none of them is the root key.
 7. Field 5 changes only as described in section 4.
 
-Clients and the server keep all states. A client MUST reject an answer whose states are not in strictly ascending order, and only stores those it has verified. A client never replaces a state it knows by another one with the same number. If it is shown one, the server or an owner is misbehaving, and the client stops all changes in the organization.
+Clients and the server keep all states. A client MUST reject an answer whose states are not in strictly ascending order, and only stores those it has verified. A client never replaces a state it knows by another one with the same number. If it is shown one that is a valid successor of a state it knows, the server or an admin is misbehaving, and the client stops all changes in the organization. The user has to join again. All others are only refused, because anyone who was an admin at some time could make them up.
 
 A chain has two advantages over certificates: a removal is a state like any other and needs no revocation list that a server could withhold, and vaults can refer to a certain state.
 

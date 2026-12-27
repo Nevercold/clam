@@ -252,6 +252,37 @@ fn different_states_with_the_same_number_are_detected() {
 }
 
 #[test]
+fn only_a_valid_successor_contradicts_a_history() {
+    let f = Fixture::new(7);
+    let mut organization = f.open();
+    let ours = remove(&f.first, MEMBER);
+    let third = remove(&ours, OTHER);
+    let signed = [sign_state(&ours, ADMIN), sign_state(&third, ADMIN)];
+    organization.advance(&signed, &[], None).unwrap();
+    let contradicts = |state: &OrgState, seed, approvals: &[Signed]| {
+        organization.is_contradicted_by(&[sign_state(state, seed)], approvals)
+    };
+
+    let other = remove(&f.first, OTHER);
+    assert!(contradicts(&other, ADMIN, &[]));
+    assert!(contradicts(&remove(&ours, ADMIN), ROOT, &[]));
+    // Known, or signed by someone who could not.
+    assert!(!contradicts(&ours, ADMIN, &[]));
+    assert!(!contradicts(&other, MEMBER, &[]));
+    assert!(!contradicts(&remove(&ours, ADMIN), OTHER, &[]));
+    // Someone who was an admin at some time can make up a state without a
+    // place in the history, and an owner can make up a new root key.
+    let lost = OrgState {
+        previous: Some([9; 32]),
+        ..other
+    };
+    assert!(!contradicts(&lost, ADMIN, &[]));
+    let replaced = next(&f.first, |s| s.root = print(NEW_ROOT));
+    assert!(!contradicts(&replaced, ROOT, &[]));
+    assert!(!contradicts(&replaced, NEW_ROOT, &[]));
+}
+
+#[test]
 fn states_have_to_be_in_order() {
     let f = Fixture::new(7);
     let second = remove(&f.first, MEMBER);

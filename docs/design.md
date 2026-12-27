@@ -18,7 +18,7 @@ There is one exception to the first point. Organizations can run a key server fo
 - Protecting an unlocked device that is fully compromised.
 - Hiding all metadata. The server sees the number and approximate size of items, change times, IP addresses and who shares with whom.
 - Availability. The server can delete data or refuse service. Local copies and exports are the remedy.
-- Preventing forks. A malicious server can show an old but validly signed state to a new device, or keep existing devices on separate valid histories. Clients cannot reliably detect this through the server. Comparing two devices directly does detect it. What the user has changed elsewhere, such as a contact they no longer trust, may be missing on a new device that was set up with the emergency kit. That is why such a device gives nobody emergency access before the user has confirmed it there.
+- Preventing forks. A malicious server can show an old but validly signed state to a new device, or keep existing devices on separate valid histories. Clients cannot reliably detect this through the server. Comparing two devices directly does detect it. What the user has changed elsewhere, such as a contact they no longer trust, may be missing on a new device that was set up with the emergency kit.
 - Recovery without either the master password plus Secret Key, or the recovery key.
 
 ## Threat model
@@ -182,7 +182,7 @@ When a member is removed, the client creates a new `vault_key`, re-encrypts all 
 
 For an admin, a new state without them is signed, and every vault they had access to gets a new key and a new member list. For an owner, the root key, the organization recovery key and the keys of all organization vaults are replaced as well.
 
-A signature by the old root key is not enough to introduce a new one, because a former owner could make it too. Clients accept a new root key automatically only if the old root key and more than half of the owners in the last known state signed the transition. Otherwise members compare the new fingerprint through another channel. A client that sees two different successors, both signed by someone who could, stops all changes in the organization and its vaults. This stays that way until the user has left and joined again, because nobody can tell which one is right.
+A signature by the old root key is not enough to introduce a new one, because a former owner could make it too. Clients accept a new root key automatically only if the old root key and more than half of the owners in the last known state signed the transition. Otherwise members compare the new fingerprint through another channel. A client that sees two different successors, both signed by someone who could, stops all changes in the organization and its vaults. This stays that way until the user has removed the organization from the app and joined again with a new invitation, because nobody can tell which one is right. A state that someone could not have signed at its place in the history is only refused. An owner who is alone has to create a new organization.
 
 If all owners are lost, the root key is gone. The app recommends at least two owners and warns while there is only one.
 
@@ -206,7 +206,9 @@ SCIM can end access and tells admins who is missing. It cannot make anyone a mem
 
 ## Emergency access
 
-Users can give a trusted contact access to selected vaults after a waiting period. The `vault_key`s are wrapped for the contact's pinned key. The server enforces the waiting period, so a malicious server could shorten it, but it gains no access itself. The owner is told about a request and can refuse it. After the period, the contact copies the items into vaults of their own. Rotating a vault key renews the wrap. Removing the contact rotates the affected vault keys.
+Users can give a trusted contact access to selected vaults after a waiting period. The `vault_key`s are wrapped for the contact's pinned key. The server enforces the waiting period, so a malicious server could shorten it, but it gains no access itself. The owner is told about a request and can refuse it. After the period, the contact copies the items into vaults of their own. Rotating a vault key renews the wrap. Removing the contact rotates the affected vault keys, and so does confirming a new identity of the contact.
+
+The settings are in the home vault, and each of the selected vaults has a mark that belongs to them. A device only passes a key on if both fit together. So a server that hides from a device that the user has taken the access back also has to hide the new state of the vault, and with it the new key. The app then says that the access is not active. The user should only save it again if they still want it.
 
 ## Data and sync
 

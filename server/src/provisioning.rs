@@ -131,7 +131,8 @@ impl Person {
             }
             "username" if is_hidden => return Err(Failure::Invalid),
             "username" => self.user_name = text()?.to_lowercase(),
-            "externalid" if is_hidden && self.active => return Err(Failure::Invalid),
+            "externalid" if is_hidden && !self.active && self.has_external_id(text()?) => {}
+            "externalid" if is_hidden => return Err(Failure::Invalid),
             "externalid" if value.is_null() => self.external_id = None,
             "externalid" => self.external_id = Some(text()?.to_owned()),
             // Some providers send it as text.
@@ -149,6 +150,10 @@ impl Person {
             _ => {}
         }
         Ok(())
+    }
+
+    fn has_external_id(&self, id: &str) -> bool {
+        self.external_id.as_deref() == Some(id)
     }
 
     fn save(&self, tx: &Transaction, org_id: &Hash) -> Result<(), Failure> {
@@ -306,6 +311,7 @@ async fn run(
 ) -> Response {
     let work = move || {
         let mut failure = None;
+        let _permit = app.start_answer();
         let result = app.transaction(|tx| {
             // Again, because the token may have changed since then.
             let org_id = find_organization(tx, &token).map_err(Failure::from);
@@ -469,7 +475,10 @@ async fn read(caller: Caller, Path(id): Path<String>) -> Response {
 async fn replace(caller: Caller, Path(id): Path<String>, Resource(body): Resource) -> Response {
     run(caller, move |tx, org_id| {
         let mut person = Person::find(tx, org_id, &id)?;
-        person.external_id = None;
+        let mut names = body.as_object().into_iter().flat_map(|body| body.keys());
+        if !names.any(|name| name.eq_ignore_ascii_case("externalId")) {
+            person.external_id = None;
+        }
         person.apply(&body)?;
         person.save(tx, org_id)?;
         Ok(reply(StatusCode::OK, &person.to_json()))

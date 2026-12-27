@@ -102,7 +102,7 @@ Every vault has an item with the id zero and the type `vault`. Its `title` is th
 
 The first vault of an account is its home vault. In the item with the id zero it has the field `home` with an empty text. A client only treats a vault as home if the user is its only member, and never shares it. It contains two more kinds of data:
 
-- Pinned contacts, as items of the type `contact` with the fields `email` (text), `user_id` and `fingerprint` (bytes). All devices of a user therefore trust the same contacts, and the server cannot change them. If a contact has [emergency access](keys.md#10-emergency-access), the item also has the fields `emergency.days` (unsigned integer) and `emergency.vaults` (array of `vault_id`s).
+- Pinned contacts, as items of the type `contact` with the fields `email` (text), `user_id` and `fingerprint` (bytes). All devices of a user therefore trust the same contacts, and the server cannot change them. If a contact has [emergency access](keys.md#10-emergency-access), the item also has the fields `emergency.days` (unsigned integer), `emergency.vaults` (array of `vault_id`s) and `emergency.grant` (bytes).
 - `deleted.<vault_id in hex>` with an empty text, in the item with the id zero, for each vault the user has deleted. If a vault is missing on the server without this field, clients keep their copy.
 
 ## 3. Padding
@@ -155,6 +155,8 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 | both changed, one deleted | merge the items. The result is deleted, unless a field has a later write than the time of the deletion. |
 | both changed, both active | merge the items |
 | both deleted | the higher revision, then the larger hash |
+
+A time of deletion more than 24 hours ahead of the local time does not count for this, and is replaced by the local time with the next change. Whoever restores an item writes one of its fields again with a clock after the deletion.
 
 Without `base`, everything counts as changed. A server that shows an old list to a device can therefore not bring deleted items back. A merged item gets the higher revision plus one. Revisions do not tell which side is newer, because a new `vault_key` increases them too.
 

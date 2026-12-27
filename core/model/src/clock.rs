@@ -8,6 +8,12 @@ const MAX_COUNTER: u64 = (1 << 32) - 1;
 /// follow later clocks, so another member could otherwise use up all of them.
 const MAX_DRIFT: u64 = 24 * 60 * 60 * 1000;
 
+/// Whether a time from another device is not too far ahead of the local one.
+/// Both are in milliseconds.
+pub fn is_plausible(time: u64, now: u64) -> bool {
+    time <= now.saturating_add(MAX_DRIFT)
+}
+
 /// Hybrid logical clock. The field order defines the comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Clock {
@@ -25,7 +31,7 @@ impl Clock {
     }
 
     pub(crate) fn is_plausible(&self, now_millis: u64) -> bool {
-        self.millis <= now_millis.saturating_add(MAX_DRIFT)
+        is_plausible(self.millis, now_millis)
     }
 }
 

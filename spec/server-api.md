@@ -197,6 +197,7 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 | Calls without a session | 60 per minute for a client address, and 600 for its network |
 | Open `changes` calls per user | 50 |
 | Unknown tokens per network | 300 per minute. After that, the server looks up one token after the other for the network, so valid ones still work |
+| Answers that are created at the same time | 4 |
 | Memory for calls with a session and their answers | 1 GiB, and a quarter of it for one user |
 | Memory for calls without a session | 512 MiB, and a quarter of it for one network. This includes the answers until they have been sent |
 | Hashes in one list of blobs | 200,000 |

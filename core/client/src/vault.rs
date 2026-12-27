@@ -4,7 +4,7 @@ use std::sync::Arc;
 use vault_crypto::{
     AccountKey, Identity, ItemRef, KeyBundle, OrgKeys, OrgRecovery, SealedItem, Share, VaultKey,
 };
-use vault_model::{Entry, Item, ItemList, Resolution, resolve};
+use vault_model::{Entry, Item, ItemList, Resolution, is_plausible, resolve};
 use vault_protocol as api;
 use vault_state::cbor::Value;
 use vault_state::{
@@ -14,6 +14,7 @@ use vault_state::{
 
 use crate::Error;
 use crate::attachments::attachments;
+use crate::client::now;
 use crate::store::{Store, VaultData};
 
 /// The item that describes the vault itself.
@@ -559,6 +560,12 @@ impl LocalVault {
         self.items.get(id)
     }
 
+    /// When an item was deleted, unless that is in the far future.
+    pub fn deleted_at(&self, id: &Id) -> Option<u64> {
+        let time = self.working.entries.get(id)?.deleted_at?;
+        is_plausible(time, now()).then_some(time)
+    }
+
     /// Items with the time of their deletion.
     pub fn items(&self) -> impl Iterator<Item = (&Id, &Item, Option<u64>)> {
         self.items.iter().filter_map(|(id, item)| {
@@ -706,6 +713,10 @@ impl LocalVault {
         if forked && role < Some(required) {
             return Err(Error::VaultFork(*self.id()));
         }
+        // Neither history has a change that counts, so there is a third one.
+        if forked && !their_changes_count && !self.signer_may_write(&newest)? {
+            return Err(Error::VaultFork(*self.id()));
+        }
         their_changes_count |= !forked;
 
         let (our_epoch, our_key) = self.key()?;
@@ -744,6 +755,7 @@ impl LocalVault {
             theirs: &their_key,
             target: &target,
             dropped: is_replaced.then_some(&self.published),
+            now: now(),
         }
         .run(base, &self.working, &their_list)?;
 
@@ -791,9 +803,14 @@ impl LocalVault {
         let mut key = (epoch, key.clone());
         let mut list = self.working.clone();
         for entry in list.entries.values_mut() {
-            let time = entry.deleted_at.filter(|_| !entry.is_purged());
-            if time.is_some_and(|time| time.saturating_add(RETENTION) <= now) {
+            let Some(time) = entry.deleted_at.filter(|_| !entry.is_purged()) else {
+                continue;
+            };
+            if time.saturating_add(RETENTION) <= now {
                 entry.purge()?;
+            } else if !is_plausible(time, now) {
+                // It would never be purged otherwise.
+                entry.deleted_at = Some(now);
             }
         }
 
@@ -1142,6 +1159,7 @@ struct Merge<'a> {
     /// A list with changes that do not count. Only what is new since then is
     /// taken over from our side.
     dropped: Option<&'a ItemList>,
+    now: u64,
 }
 
 impl Merge<'_> {
@@ -1218,7 +1236,12 @@ impl Merge<'_> {
             let written = item.as_ref().ok().and_then(Item::last_write);
             written > Some(time)
         };
-        let deleted_at = match (ours.deleted_at, theirs.deleted_at) {
+        // Nobody could bring an item back that was deleted in the far future.
+        let deletion = |entry: &Entry| {
+            let time = entry.deleted_at;
+            time.filter(|time| is_plausible(*time, self.now))
+        };
+        let deleted_at = match (deletion(&ours), deletion(&theirs)) {
             (Some(time), _) if !is_newer(&their_item, time) => Some(time),
             (_, Some(time)) if !is_newer(&our_item, time) => Some(time),
             _ => None,
@@ -1299,6 +1322,44 @@ mod tests {
             assert_eq!((entry.revision, entry.deleted_at), (2, Some(5)));
             assert_eq!(vault.items().count(), 0);
             assert!(vault.blobs().is_empty());
+        }
+
+        // Nobody can keep an item from being purged.
+        vault.put(&store, id, Item::new(), Some(u64::MAX)).unwrap();
+        assert_eq!(vault.deleted_at(&id), None);
+        let entry = publish(&mut vault, RETENTION, false);
+        assert_eq!(entry.deleted_at, Some(RETENTION));
+        assert!(publish(&mut vault, 2 * RETENTION, false).is_purged());
+    }
+
+    #[test]
+    fn deletions_in_the_future_do_not_beat_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let (key, now, id) = (VaultKey::generate().unwrap(), now(), [2; 16]);
+        let mut clock = vault_model::ClockSource::new([1; 16]);
+        let mut item = Item::new();
+        let mut list = |value: &str, deleted_at| {
+            let value = Value::Text(value.into());
+            item.set("title", value, clock.tick(now).unwrap()).unwrap();
+            let entry = seal_item(&store, &key, [3; 32], id, &item, 1, deleted_at).unwrap();
+            ItemList {
+                entries: [(id, entry)].into(),
+            }
+        };
+        let merge = Merge {
+            store: &store,
+            vault_id: [3; 32],
+            ours: &key,
+            theirs: &key,
+            target: &key,
+            dropped: None,
+            now,
+        };
+        for (time, expected) in [(now + 1000, Some(now + 1000)), (u64::MAX, None)] {
+            let (theirs, ours) = (list("old", Some(time)), list("new", None));
+            let merged = merge.run(None, &ours, &theirs).unwrap();
+            assert_eq!(merged.entries[&id].deleted_at, expected);
         }
     }
 }

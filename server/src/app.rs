@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Transaction;
-use tokio::sync::{Semaphore, watch};
+use tokio::runtime::Handle;
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use vault_crypto::opaque::{PendingLogin, Server as Opaque};
 use vault_http::{Proxies, RateLimit, site};
 use vault_protocol::{ErrorCode, RegistrationMode};
@@ -35,6 +36,9 @@ pub(crate) const RETENTION: i64 = 30 * 24 * 60 * 60;
 /// For requests and answers on their way, without and with a session.
 const PUBLIC_MEMORY: usize = 512 << 20;
 const MEMORY: usize = 1 << 30;
+/// Answers that are created at the same time. They only count as memory once
+/// their length is known.
+const BUILDERS: usize = 4;
 
 /// A login between its two steps.
 pub(crate) struct LoginAttempt {
@@ -69,6 +73,7 @@ pub struct App {
     pub(crate) token_queue: Semaphore,
     pub(crate) memory: Arc<Memory<Id>>,
     pub(crate) public_memory: Arc<Memory<IpAddr>>,
+    pub(crate) builders: Semaphore,
     backup_signer: Signer,
     database: Mutex<Database>,
     /// Notified after every transaction that wrote something.
@@ -99,6 +104,7 @@ impl App {
             token_queue: Semaphore::new(1),
             memory: Memory::new(MEMORY),
             public_memory: Memory::new(PUBLIC_MEMORY),
+            builders: Semaphore::new(BUILDERS),
             backup_signer: Signer::load(&database.0)?,
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
@@ -108,6 +114,13 @@ impl App {
     /// Whether a client may send another request without a session.
     pub(crate) fn admits(&self, address: IpAddr) -> bool {
         self.attempts_by_address.allow(address) && self.attempts_by_site.allow(site(address))
+    }
+
+    /// Waits until an answer may be created. Must not be called in an
+    /// asynchronous task.
+    pub(crate) fn start_answer(&self) -> Option<SemaphorePermit<'_>> {
+        let permit = Handle::current().block_on(self.builders.acquire());
+        permit.ok()
     }
 
     /// Runs `f` in a transaction that is rolled back if it fails.

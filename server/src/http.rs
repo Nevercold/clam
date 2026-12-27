@@ -200,6 +200,7 @@ where
         let Json(answer) = blocking(app, move |app| {
             let call = api::parse_request(&body)?;
             drop(body);
+            let _permit = app.start_answer();
             let answer = app.transaction(|tx| f(app, tx, address, call))??;
             Packed::new(&answer, share)
         })
@@ -237,7 +238,7 @@ async fn receive_public<C: Call>(
         discard_body(body, C::MAX_REQUEST).await;
         return Err(ErrorCode::TooManyRequests.into());
     }
-    read::<C, _>(&app.public_memory, client.address, client, body).await
+    read::<C, _>(&app.public_memory, site(client.address), client, body).await
 }
 
 /// A request of someone who has a session.
@@ -344,6 +345,7 @@ where
             // Large bodies take a while, so nobody else waits for this one.
             let call = api::parse_request(&body)?;
             drop(body);
+            let _permit = app.start_answer();
             let answer = app.transaction(|tx| f(app, tx, &find(tx, &token)?, call))?;
             Packed::new(&answer, share)
         })
@@ -425,14 +427,15 @@ async fn receive_pairing(
     let deadline = tokio::time::Instant::now() + POLL;
     loop {
         changes.borrow_and_update();
-        let message = app.pairings.message(&call.pairing_id.0, call.step)?;
-        if message.is_some()
-            || tokio::time::timeout_at(deadline, changes.changed())
-                .await
-                .is_err()
         {
-            return Packed::new(&api::PairingMessage { message }, share);
+            let _permit = app.builders.acquire().await;
+            let message = app.pairings.message(&call.pairing_id.0, call.step)?;
+            if message.is_some() || tokio::time::Instant::now() >= deadline {
+                return Packed::new(&api::PairingMessage { message }, share);
+            }
         }
+        // After the time is up, there is one last look.
+        let _ = tokio::time::timeout_at(deadline, changes.changed()).await;
     }
 }
 

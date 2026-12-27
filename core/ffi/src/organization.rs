@@ -98,6 +98,9 @@ pub struct Organization {
     pub allow_export: bool,
     /// False if the user was removed or the organization was deleted.
     pub is_available: bool,
+    /// Whether the server has shown two contradicting histories. The user has
+    /// to remove the organization and join it again then.
+    pub is_diverged: bool,
     pub members: Vec<OrganizationMember>,
     /// People who have used an invitation of this user.
     pub requests: Vec<JoinRequest>,
@@ -209,6 +212,7 @@ pub(crate) fn organizations(client: &Client) -> Vec<Organization> {
             role: organization.role.map(OrganizationRole::from),
             allow_export: organization.allow_export,
             is_available: organization.available,
+            is_diverged: organization.diverged,
             members: members.collect(),
             requests: requests
                 .map(|request| JoinRequest {

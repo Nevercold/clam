@@ -325,6 +325,7 @@ impl Client {
     ) -> Result<BTreeMap<Id, KeyBundle>, Error> {
         let mut members = list.members.clone();
         if let Some(organization) = &vault.organization {
+            self.require_one_history(&organization.current().org_id)?;
             let current = current_members(list, organization);
             members.retain(|member| {
                 let mut current = current.iter();

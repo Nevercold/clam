@@ -42,6 +42,18 @@ fn writes_from_the_past_are_rejected() {
 }
 
 #[test]
+fn every_item_can_be_the_newest_change() {
+    for (name, touched) in [("notes", "notes"), ("passkey.key", "title")] {
+        let mut item = Item::new();
+        item.set(name, text("a"), clock(5, 1)).unwrap();
+        item.touch(clock(6, 1)).unwrap();
+        assert_eq!(item.last_write(), Some(6));
+        assert_eq!(item.text(name), Some("a"));
+        assert!(item.fields().any(|(field, _)| field == touched));
+    }
+}
+
+#[test]
 fn concurrent_edits_keep_both_values() {
     let mut base = Item::new();
     base.set("notes", text("base"), clock(1, 1)).unwrap();

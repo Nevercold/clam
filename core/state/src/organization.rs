@@ -251,7 +251,8 @@ impl OrgState {
                 value => Some(OrgSso::decode(value)?),
             },
         };
-        if state.is_valid() {
+        // Its hash is always the one of the payload.
+        if state.is_valid() && state.encode() == payload {
             Ok(state)
         } else {
             Err(Error::InvalidOrganization)
@@ -478,9 +479,11 @@ impl Organization {
         self.states().find(|s| s.number == number)
     }
 
-    /// Whether someone who was allowed to change the organization has signed a
-    /// state that contradicts ours. The server alone cannot make one up.
-    pub fn is_contradicted_by(&self, states: &[Signed]) -> bool {
+    /// Whether there is another valid successor of one of our states. The
+    /// server alone cannot make one up.
+    pub fn is_contradicted_by(&self, states: &[Signed], approvals: &[Signed]) -> bool {
+        let approvals = approvals.iter().filter_map(|a| verify_approval(a).ok());
+        let approvals: Vec<_> = approvals.collect();
         states.iter().any(|signed| {
             let Ok((payload, signer)) = signed.verify(Kind::OrgState) else {
                 return false;
@@ -488,13 +491,13 @@ impl Organization {
             let Ok(other) = OrgState::decode(payload) else {
                 return false;
             };
-            let previous = self.states().find(|s| s.number + 1 == other.number);
-            let contradicts = self.state(other.number).is_some_and(|s| *s != other)
-                || previous.is_some_and(|s| other.previous != Some(s.hash()));
-            let could_sign = |state: &OrgState| {
-                state.root == signer || state.role_of(&signer) >= Some(OrgRole::Admin)
-            };
-            other.org_id == self.current.org_id && contradicts && self.states().any(could_sign)
+            let previous = self.states().find(|s| Some(s.hash()) == other.previous);
+            other.org_id == self.current.org_id
+                && self.state(other.number).is_some_and(|s| *s != other)
+                && previous.is_some_and(|previous| {
+                    let result = previous.check_successor(&other, &signer, &approvals, false);
+                    result.is_ok()
+                })
         })
     }
 

@@ -19,6 +19,7 @@ use crate::{Client, Contact, Error, Person};
 
 const DAYS: &str = "emergency.days";
 pub(crate) const VAULTS: &str = "emergency.vaults";
+const GRANT: &str = "emergency.grant";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmergencySettings {
@@ -34,8 +35,8 @@ pub struct EmergencyContact {
     pub settings: EmergencySettings,
     /// Whether the server has the current keys for this contact.
     pub active: bool,
-    /// Whether this device waits for [`Client::set_emergency_access`]. The
-    /// server may have hidden from it that the access was taken back.
+    /// Whether the vaults know nothing of these settings. The server may hide
+    /// that the access was taken back or changed on another device.
     pub needs_confirmation: bool,
     /// When the contact gets access, in seconds since 1970, if they have
     /// asked for it.
@@ -66,20 +67,26 @@ pub(crate) fn settings(contact: &Item) -> Option<EmergencySettings> {
     })
 }
 
-fn read(entry: &api::EmergencyEntry) -> Result<(EmergencyAccess, Hash), Error> {
-    Ok(EmergencyAccess::read(&Signed::decode(&entry.data.0)?)?)
+pub(crate) fn grant(contact: &Item) -> Option<Id> {
+    contact.get(GRANT)?.clone().fixed().ok()
 }
 
-/// Stands for a contact and the settings that the user has confirmed.
-fn summary(contact: &Contact) -> Hash {
-    let settings = contact.emergency.iter();
-    let vaults = settings.clone().flat_map(|s| &s.vaults);
+/// The field that each of the vaults has as long as the settings are valid.
+/// It is new with each change. The other members of a vault do not learn from
+/// it who the contact is.
+fn mark(grant: &Id, person: &Person, days: u64) -> String {
     let fields = [
-        Value::Bytes(contact.person.fingerprint.to_vec()),
-        Value::Array(settings.map(|s| Value::Uint(s.days)).collect()),
-        Value::Array(vaults.map(|id| Value::Bytes(id.to_vec())).collect()),
+        Value::Bytes(grant.to_vec()),
+        Value::Bytes(person.user_id.to_vec()),
+        Value::Bytes(person.fingerprint.to_vec()),
+        Value::Uint(days),
     ];
-    vault_crypto::blob_hash(&Value::Array(fields.into()).encode())
+    let hash = vault_crypto::blob_hash(&Value::Array(fields.into()).encode());
+    format!("emergency.{}", api::Hash::from(hash))
+}
+
+fn read(entry: &api::EmergencyEntry) -> Result<(EmergencyAccess, Hash), Error> {
+    Ok(EmergencyAccess::read(&Signed::decode(&entry.data.0)?)?)
 }
 
 impl Client {
@@ -113,10 +120,18 @@ impl Client {
             .is_some_and(|(theirs, signer)| theirs == *access && signer == self.fingerprint())
     }
 
-    /// Whether this device may give a contact the current keys.
-    fn is_confirmed(&self, contact: &Contact) -> bool {
-        self.state.confirmed_access.as_ref().is_none_or(|known| {
-            known.get(&contact.person.user_id.into()) == Some(&summary(contact).into())
+    /// Whether the contact may have the current keys. The settings alone could
+    /// be old, because the server can hide changes of the home vault. A vault
+    /// loses its mark before it gets a new key, so nobody can know the key and
+    /// miss that.
+    fn is_confirmed(&self, contact: &Contact, access: &EmergencyAccess) -> bool {
+        let Some(grant) = &contact.grant else {
+            return false;
+        };
+        let mark = mark(grant, &contact.person, access.days);
+        access.vaults.iter().all(|(id, _)| {
+            let about = self.vaults.get(id).and_then(|vault| vault.item(&ABOUT));
+            about.is_some_and(|about| about.get(&mark).is_some())
         })
     }
 
@@ -129,7 +144,7 @@ impl Client {
                 let active = self.is_current(&access);
                 Some(EmergencyContact {
                     active,
-                    needs_confirmation: !active && !self.is_confirmed(&contact),
+                    needs_confirmation: !active && !self.is_confirmed(&contact, &access),
                     available_at: entry.and_then(|entry| entry.available_at),
                     settings: contact.emergency?,
                     person: contact.person,
@@ -200,37 +215,84 @@ impl Client {
                 return Err(Error::NotPermitted);
             }
         }
-        let mut lost = match &contact.emergency {
-            Some(old) => old.vaults.clone(),
-            None => Vec::new(),
-        };
-        self.write(&home, contact.item_id, |item| {
-            if let Some(settings) = &settings {
+        self.write_emergency_access(&home, contact, &contact.person, settings.as_ref())?;
+        self.sync_all()?;
+        self.replace_marked_keys()?;
+        self.sync_emergency()
+    }
+
+    /// Stores settings for a contact who may have another identity than before.
+    /// The next sync does the rest.
+    pub(crate) fn write_emergency_access(
+        &mut self,
+        home: &Hash,
+        contact: &Contact,
+        person: &Person,
+        settings: Option<&EmergencySettings>,
+    ) -> Result<(), Error> {
+        let own = self.fingerprint();
+        let old = contact.emergency.iter().flat_map(|s| &s.vaults);
+        let mut old: Vec<Hash> = old.copied().collect();
+        old.retain(|id| {
+            let vault = self.vaults.get(id);
+            vault.is_some_and(|vault| vault.owner() == Some(&own))
+        });
+        let is_same_person = contact.person.fingerprint == person.fingerprint;
+        let keeps = |id| is_same_person && settings.is_some_and(|s| s.vaults.contains(id));
+        let lost = old
+            .iter()
+            .filter(|id| !keeps(id))
+            .map(|id| api::Hash::from(*id));
+        self.state.outdated_keys.extend(lost);
+        self.save()?;
+
+        if let (Some(grant), Some(settings)) = (&contact.grant, &contact.emergency) {
+            let mark = mark(grant, &contact.person, settings.days);
+            for id in &old {
+                self.write(id, ABOUT, |about| about.remove(&mark))?;
+            }
+        }
+        let grant: Id = vault_crypto::random()?;
+        self.write(home, contact.item_id, |item| {
+            if let Some(settings) = settings {
                 let vaults = settings.vaults.iter().map(|id| Value::Bytes(id.to_vec()));
                 item.set(DAYS, Value::Uint(settings.days))?;
-                item.set(VAULTS, Value::Array(vaults.collect()))
+                item.set(VAULTS, Value::Array(vaults.collect()))?;
+                item.set(GRANT, Value::Bytes(grant.to_vec()))
             } else {
                 item.remove(DAYS)?;
-                item.remove(VAULTS)
+                item.remove(VAULTS)?;
+                item.remove(GRANT)
             }
         })?;
-        if let Some(known) = &mut self.state.confirmed_access {
-            let confirmed = Contact {
-                emergency: settings.clone(),
-                ..contact.clone()
-            };
-            known.insert((*user_id).into(), summary(&confirmed).into());
-        }
-        self.sync_all()?;
-        if let Some(settings) = settings {
-            lost.retain(|id| !settings.vaults.contains(id));
-        }
-        for id in lost {
-            if self.vaults.contains_key(&id) {
-                self.rotate_key(&id)?;
+        for id in settings.iter().flat_map(|s| &s.vaults) {
+            if self.vaults.contains_key(id) {
+                let mark = mark(&grant, person, settings.map_or(0, |s| s.days));
+                self.write(id, ABOUT, |about| about.set_text(&mark, ""))?;
             }
         }
-        self.sync_emergency()
+        Ok(())
+    }
+
+    /// Replaces the keys of vaults that a contact has lost. Those that have a
+    /// problem now get it with a later sync.
+    fn replace_marked_keys(&mut self) -> Result<(), Error> {
+        let mut result = Ok(());
+        for id in self.state.outdated_keys.clone() {
+            if self.vaults.contains_key(&id.0) {
+                match self.rotate_key(&id.0) {
+                    Ok(()) => {}
+                    Err(Error::Network(e)) => return Err(Error::Network(e)),
+                    Err(error) => {
+                        result = Err(error);
+                        continue;
+                    }
+                }
+            }
+            self.state.outdated_keys.remove(&id);
+            self.save()?;
+        }
+        result
     }
 
     fn rotate_key(&mut self, vault_id: &Hash) -> Result<(), Error> {
@@ -253,6 +315,9 @@ impl Client {
     /// Brings the server in line with the settings. Contacts it cannot be
     /// done for are not [`EmergencyContact::active`].
     pub(crate) fn sync_emergency(&mut self) -> Result<(), Error> {
+        if let Err(Error::Network(e)) = self.replace_marked_keys() {
+            return Err(Error::Network(e));
+        }
         self.state.emergency = match self.call(&api::ListEmergency {}) {
             // Older servers do not know this.
             Err(Error::Response) => return Ok(()),
@@ -273,7 +338,7 @@ impl Client {
             }
         }
         for (contact, access) in &access {
-            if self.is_current(access) || !self.is_confirmed(contact) {
+            if self.is_current(access) || !self.is_confirmed(contact, access) {
                 continue;
             }
             match self.give_access(&contact.person.email, access) {

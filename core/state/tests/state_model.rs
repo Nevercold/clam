@@ -269,6 +269,29 @@ fn removed_member_cannot_write_with_the_old_list() {
     );
 }
 
+// Case 12
+
+#[test]
+fn forks_name_a_known_member_list() {
+    let f = Fixture::new();
+    let first = f.first();
+    let mut vault = f.open(&first);
+    let second = child(&[&first], 0);
+    vault.accept(&sign(&second, OWNER), &[], &[], None).unwrap();
+    for (number, hash, expected) in [
+        (1, [9; 32], Error::DivergedMemberLists),
+        (2, [9; 32], Error::MissingMemberList),
+    ] {
+        let fork = Manifest {
+            list_number: number,
+            list_hash: hash,
+            ..child(&[&first], 1)
+        };
+        let result = vault.accept(&sign(&fork, WRITER), &[], &[], None);
+        assert_eq!(result, Err(expected));
+    }
+}
+
 #[test]
 fn newer_list_invalidates_a_manifest_that_ignores_it() {
     let f = Fixture::new();

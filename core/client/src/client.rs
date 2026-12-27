@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vault_crypto::{AccountKey, Identity, QuickKey, SecretKey, WrapKind};
-use vault_model::{ClockSource, Item};
+use vault_model::{ClockSource, Item, is_plausible};
 use vault_protocol::Call;
 use vault_state::cbor::Value;
 use vault_state::{AccountChain, Hash, Id, MemberList, Role};
@@ -437,15 +437,22 @@ impl Client {
         }
         let item = self.item(vault, id)?.clone();
         // The clocks of other devices may be ahead.
-        let time = now().max(item.last_write().unwrap_or_default());
+        let last_write = item.last_write().filter(|time| is_plausible(*time, now()));
+        let time = now().max(last_write.unwrap_or_default());
         self.put(vault, *id, item, Some(time))
     }
 
     pub fn restore_item(&mut self, vault: &Hash, id: &Id) -> Result<(), Error> {
         self.require_role(vault, Role::Write)?;
         let mut item = self.item(vault, id)?.clone();
+        let names: Vec<String> = item.fields().map(|(name, _)| name.to_owned()).collect();
+        for name in names {
+            item.repair_clocks(&name, &mut self.clock, now())?;
+        }
         // Otherwise the deletion would count when histories are merged.
-        item.touch(self.clock.tick(now())?)?;
+        let deleted_at = self.vault(vault)?.deleted_at(id).unwrap_or_default();
+        let time = now().max(deleted_at.saturating_add(1));
+        item.touch(self.clock.tick(time)?)?;
         self.put(vault, *id, item, None)
     }
 }

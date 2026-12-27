@@ -136,7 +136,8 @@ pub struct EmergencyContact {
     pub vault_ids: Vec<String>,
     /// False until the contact has the current keys.
     pub is_active: bool,
-    /// Whether the user has to save the settings on this device first.
+    /// Whether the access may have been taken back or changed on another
+    /// device. It only goes on if the user saves the settings again.
     pub needs_confirmation: bool,
     /// When the contact gets access, in seconds since 1970, if they have
     /// asked for it.

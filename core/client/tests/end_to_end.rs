@@ -1556,44 +1556,26 @@ fn merges_replace_the_key_of_a_shared_vault() {
 }
 
 #[test]
-fn new_devices_give_no_emergency_access_on_their_own() {
-    let mut server = Server::new(RegistrationMode::Open);
+fn all_devices_renew_emergency_access() {
+    let server = Server::new(RegistrationMode::Open);
     let (mut a, kit) = register(&server, "ada@example.org");
     register(&server, "bob@example.org");
-    let bob = a.find_person("bob@example.org").unwrap();
-    a.add_contact(&bob).unwrap();
+    let person = a.find_person("bob@example.org").unwrap();
+    a.add_contact(&person).unwrap();
     let family = a.create_vault("Family").unwrap();
     let settings = EmergencySettings {
         days: 7,
         vaults: vec![family],
     };
-    a.set_emergency_access(&bob.user_id, Some(settings.clone()))
+    a.set_emergency_access(&person.user_id, Some(settings))
         .unwrap();
-    let old = server.remember("old.db");
-    a.set_emergency_access(&bob.user_id, None).unwrap();
-
-    // The settings are old, and the server has nothing for them.
-    server.show(&old);
+    let mut b = sign_in(&server, "ada@example.org", &kit.secret_key);
     let database = rusqlite::Connection::open(&server.database).unwrap();
     database.execute("DELETE FROM emergency", []).unwrap();
-    let mut b = sign_in(&server, "ada@example.org", &kit.secret_key);
     sync(&mut b);
-    let given = "SELECT count(*) FROM emergency";
-    assert_eq!(server.count(given), 0);
-    let contact = b.emergency_contacts().remove(0);
-    assert!(!contact.active && contact.needs_confirmation);
-
-    // The user decides about it, and not about anything else.
-    let longer = EmergencySettings {
-        days: 9,
-        ..settings.clone()
-    };
-    b.set_emergency_access(&bob.user_id, Some(longer)).unwrap();
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 1);
     let contact = b.emergency_contacts().remove(0);
     assert!(contact.active && !contact.needs_confirmation);
-    database.execute("DELETE FROM emergency", []).unwrap();
-    sync(&mut b);
-    assert_eq!(server.count(given), 1);
 }
 
 #[test]
@@ -3552,6 +3534,18 @@ fn providers_manage_a_list_of_people() {
     }
     assert_eq!(scim("GET", &cleo, "").1["active"], false);
 
+    let rename = "UPDATE org_people SET external_id = ?1, active = 1 WHERE user_name = ?2";
+    database.execute(rename, ["x\u{200b}", hidden]).unwrap();
+    for (active, id, status) in [
+        (true, "x\u{200b}", 400),
+        (false, "x\u{200b}\u{200b}", 400),
+        (false, "x\u{200b}", 200),
+    ] {
+        let body = format!(r#"{{"externalId": "{id}", "active": {active}}}"#);
+        assert_eq!(scim("PUT", &cleo, &body).0, status, "{body}");
+    }
+    assert_eq!(scim("GET", &cleo, "").1["externalId"], "x\u{200b}");
+
     // Someone who comes back is the same person.
     assert_eq!(scim("DELETE", &path, "").0, 204);
     let (status, back) = scim("POST", "Users", r#"{"userName": "bea@example.org"}"#);
@@ -3781,6 +3775,198 @@ fn two_histories_of_an_organization_stop_all_changes() {
     )));
     add_login(&mut second, &vault, "Router", "x");
     assert!(second.sync().unwrap().problems.len() > 1);
+    assert!(diverged(second.cancel_invitation(&id, &[1; 16])));
+    assert!(diverged(second.set_provisioning(&id, true).map(|_| ())));
+
+    // The only way out is to start again.
+    let info = organization(&second);
+    assert!(info.diverged && !info.available);
+    second.leave_organization(&id).unwrap();
+    assert!(second.organizations().is_empty());
+    assert!(second.sync().unwrap().problems.is_empty());
+}
+
+/// Answers for one vault as they were at some time.
+fn freeze(hostile: &HostileServer, vault: &Hash, answer: serde_json::Value) {
+    let id = serde_json::to_value(api::Hash::from(*vault)).unwrap();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/pull" && request["vault_id"] == id {
+            return answer.clone();
+        }
+        forward(request)
+    });
+}
+
+fn pull(hostile: &HostileServer, vault: &Hash) -> serde_json::Value {
+    let call = api::Pull {
+        vault_id: (*vault).into(),
+        known: None,
+        list_number: 0,
+    };
+    serde_json::to_value(hostile.call(&call).unwrap()).unwrap()
+}
+
+#[test]
+fn hidden_settings_give_no_emergency_access() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut creator, kit) = register(&server, "ada@example.org");
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    register(&server, "bob@example.org");
+    let person = creator.find_person("bob@example.org").unwrap();
+    creator.add_contact(&person).unwrap();
+    let family = creator.create_vault("Family").unwrap();
+    let settings = |days| EmergencySettings {
+        days,
+        vaults: vec![family],
+    };
+    let bob_id = person.user_id;
+    creator
+        .set_emergency_access(&bob_id, Some(settings(7)))
+        .unwrap();
+    sync(&mut second);
+    assert!(second.emergency_contacts()[0].active);
+    let home = creator.home().unwrap();
+    let old = pull(&hostile, &home);
+
+    server.url = direct;
+    let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let given = "SELECT count(*) FROM emergency";
+    // The access was changed, and then taken back.
+    for (settings, expected) in [(Some(settings(30)), 1), (None, 0)] {
+        third.set_emergency_access(&bob_id, settings).unwrap();
+        freeze(&hostile, &home, old.clone());
+        let database = rusqlite::Connection::open(&server.database).unwrap();
+        for client in [&mut creator, &mut second] {
+            database.execute("DELETE FROM emergency", []).unwrap();
+            sync(client);
+            assert_eq!(server.count(given), 0);
+            let contact = client.emergency_contacts().remove(0);
+            assert!(!contact.active && contact.needs_confirmation);
+        }
+        hostile.behave();
+        sync(&mut third);
+        assert_eq!(server.count(given), expected);
+    }
+    for client in [&mut creator, &mut second] {
+        sync(client);
+        assert!(client.emergency_contacts().is_empty());
+    }
+}
+
+#[test]
+fn contacts_with_a_new_identity_keep_their_emergency_access() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut bob, _) = register(&server, "bob@example.org");
+    introduce(&mut ada, &mut bob);
+    let family = ada.create_vault("Family").unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    let bob_id = ada.find_person("bob@example.org").unwrap().user_id;
+    ada.set_emergency_access(&bob_id, Some(settings.clone()))
+        .unwrap();
+    let epoch = || server.count("SELECT max(key_epoch) FROM grants");
+    let old = epoch();
+    bob.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    sync(&mut ada);
+
+    let person = ada.find_person("bob@example.org").unwrap();
+    ada.add_contact(&person).unwrap();
+    sync(&mut ada);
+    assert!(ada.emergency_contacts()[0].active);
+    // Someone else may have the old identity.
+    assert_eq!(epoch(), old + 1);
+    sync(&mut ada);
+    assert_eq!(epoch(), old + 1);
+}
+
+#[test]
+fn keys_are_replaced_after_a_lost_connection() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, _) = register(&server, "ada@example.org");
+    register(&server, "bob@example.org");
+    let person = ada.find_person("bob@example.org").unwrap();
+    ada.add_contact(&person).unwrap();
+    let family = ada.create_vault("Family").unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    let bob_id = person.user_id;
+    ada.set_emergency_access(&bob_id, Some(settings)).unwrap();
+    let epoch = || server.count("SELECT max(key_epoch) FROM grants");
+    let old = epoch();
+
+    hostile.handle(|name, request, forward| match name {
+        "vault/push" => serde_json::Value::Null,
+        _ => forward(request),
+    });
+    assert!(ada.set_emergency_access(&bob_id, None).is_err());
+    assert_eq!(epoch(), old);
+    hostile.behave();
+    let Device { directory, client } = ada;
+    drop(client);
+    let mut ada = Client::unlock(directory.path(), PASSWORD).unwrap();
+    ada.sync().unwrap();
+    assert!(ada.emergency_contacts().is_empty());
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 0);
+    assert_eq!(epoch(), old + 1);
+}
+
+#[test]
+fn nobody_continues_two_histories_of_former_managers() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut dora, _) = register(&server, "dora@example.org");
+    let (mut eve, kit) = register(&server, "eve@example.org");
+    introduce(&mut ada, &mut dora);
+    introduce(&mut ada, &mut eve);
+    let family = ada.create_vault("Family").unwrap();
+    let id = add_login(&mut ada, &family, "Router", "old");
+    for email in ["dora@example.org", "eve@example.org"] {
+        ada.share_vault(&family, email, Role::Manage).unwrap();
+    }
+    for client in [&mut ada, &mut dora, &mut eve] {
+        sync(client);
+    }
+    let mut other = sign_in(&server, "eve@example.org", &kit.secret_key);
+    server.url = direct;
+    let copies = ["first.db", "second.db"].map(|name| server.remember(name));
+    let eve_id = ada.find_person("eve@example.org").unwrap().user_id;
+    ada.remove_member(&family, &eve_id).unwrap();
+    // The proxy keeps the session of whoever has called it last.
+    let ours = pull(&hostile, &family);
+    let new = server.remember("new.db");
+
+    server.show(&copies[0]);
+    set(&mut other, &family, &id, "url", "https://other.example.org");
+    sync(&mut other);
+    let theirs = pull(&hostile, &family);
+    server.show(&copies[1]);
+    set(&mut eve, &family, &id, "url", "https://eve.example.org");
+    sync(&mut eve);
+    sync(&mut dora);
+    assert_eq!(text(&dora, &family, &id, "url"), "https://eve.example.org");
+
+    // Dora learns that Eve was removed, but only sees another change by her.
+    server.show(&new);
+    let mut mixed = theirs;
+    mixed["lists"] = ours["lists"].clone();
+    freeze(&hostile, &family, mixed);
+    let problems = dora.sync().unwrap().problems;
+    assert!(matches!(problems[..], [(_, Error::VaultFork(_))]));
+    hostile.behave();
+    sync(&mut dora);
+    assert_eq!(text(&dora, &family, &id, "url"), "");
 }
 
 #[test]

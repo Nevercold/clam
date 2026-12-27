@@ -159,7 +159,14 @@ The newer of the two member lists decides who counts. Its history cannot have a 
 | no | yes | ends the other history, if it is a manager. Nothing of it is taken over. |
 | yes | no | adopts the history of the server, and only applies its unpublished changes to it |
 
+If the manifest of the server names a member list that the client knows by number, the hash has to be the same.
+
 Otherwise nothing happens, and the client reports the fork to the user. So writers wait for a manager if someone went on with an old history after they were removed.
+
+This has two limits:
+
+- Only the signer of a head counts. If someone who may write has added to a change of a former member without knowing about the removal, that change stays. It cannot be told apart from one that was made before the removal.
+- When a client adopts the history of the server, the published changes of its own are lost, even if some of them came from people who may still write. A server that keeps devices apart can choose which ones that are. The same applies to people who may only read now.
 
 To merge, or to end a history, the client signs a manifest with both heads as `parents`. M2 to M4 apply. The items are merged without a `base`, because no device keeps old item lists (see [items.md](items.md#merging-lists)).
 
@@ -264,6 +271,7 @@ The cases are implemented in `core/state/tests/state_model.rs`. Encoded objects 
 9. Non-canonical CBOR: duplicate keys, trailing bytes, unknown keys.
 10. An account state with a returning `device_id` or a lower OPAQUE level.
 11. Member lists out of order, with the number 0 or sent twice, from the server and from storage.
+12. A fork that names an unknown member list, or a known one with another hash.
 
 ## 12. Open questions
 

@@ -182,6 +182,7 @@ impl Vault {
         let is_current = is_current(&signer, &new.vault_id, organization);
         let (visited, reached) = walk(&self.history, new_hash, new.clone(), headers)?;
         if !reached.contains(&self.head) && !replace {
+            check_list_name(&new, &[&list, &self.list])?;
             return Ok(Outcome::Fork {
                 signer_may_write: is_current && list.role_of(&signer) >= Some(Role::Write),
             });
@@ -248,6 +249,22 @@ fn is_current(signer: &Hash, vault_id: &Hash, organization: Option<&Organization
         let role = state.role_of(signer);
         role.is_some() && (state.owners_vault != *vault_id || role == Some(OrgRole::Owner))
     })
+}
+
+/// Whether a manifest names one of these lists if it has the same number, and
+/// no newer one than the first of them.
+fn check_list_name(manifest: &Manifest, lists: &[&MemberList]) -> Result<(), Error> {
+    if lists
+        .first()
+        .is_some_and(|newest| manifest.list_number > newest.number)
+    {
+        return Err(Error::MissingMemberList);
+    }
+    let mut same = lists.iter().filter(|l| l.number == manifest.list_number);
+    if same.any(|list| manifest.list_hash != list.hash()) {
+        return Err(Error::DivergedMemberLists);
+    }
+    Ok(())
 }
 
 fn check_authority(manifest: &Manifest, signer: &Hash, list: &MemberList) -> Result<(), Error> {

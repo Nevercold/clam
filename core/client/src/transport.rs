@@ -146,11 +146,16 @@ pub(crate) fn with_approvals<T>(
     list: impl Fn(&mut T) -> (&mut Vec<Bytes>, bool),
     approvals: impl Fn(&mut T) -> &mut Vec<Bytes>,
 ) -> Result<T, Error> {
-    let mut found = Vec::new();
+    let (mut found, mut length) = (Vec::new(), 0);
     let mut last = all_pages(
         |known| {
             let mut answer = fetch(known)?;
-            found.append(approvals(&mut answer));
+            let page = approvals(&mut answer);
+            length += page.iter().map(|entry| entry.0.len()).sum::<usize>();
+            if length > MAX_PAGES_LENGTH {
+                return Err(Error::Response);
+            }
+            found.append(page);
             Ok(answer)
         },
         list,
@@ -215,6 +220,19 @@ mod tests {
             assert!(matches!(result, Err(Error::Response)));
             assert_eq!(calls.get(), most);
         }
+    }
+
+    #[test]
+    fn approvals_count_towards_the_length_of_all_parts() {
+        let calls = std::cell::Cell::new(0);
+        let fetch = |_| {
+            calls.set(calls.get() + 1);
+            let approvals = vec![Bytes(vec![0; 32 << 20]); 4];
+            Ok((vec![Bytes(vec![1])], true, approvals))
+        };
+        let result = with_approvals(fetch, |a| (&mut a.0, a.1), |a| &mut a.2);
+        assert!(matches!(result, Err(Error::Response)));
+        assert_eq!(calls.get(), 5);
     }
 
     #[test]
