@@ -554,7 +554,7 @@ private struct NewKeysForm: View {
                 if replacesIdentity {
                     Section {
                         Text(
-                            "You get a new fingerprint. Contacts have to compare it with you before they can share with you again. Members who are not your contacts lose access to your vaults."
+                            "You get a new fingerprint. Your contacts, organizations, emergency access and the members of your vaults are removed, because someone else could have changed them. Compare fingerprints with your contacts again before you share anything."
                         )
                         Text("Your stored passwords may be known to someone else. Change the important ones afterwards.")
                     }

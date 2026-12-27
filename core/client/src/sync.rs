@@ -422,7 +422,7 @@ impl Client {
     }
 
     /// The keys of those members who may have the key of a vault now.
-    fn entitled_keys(
+    pub(crate) fn entitled_keys(
         &self,
         vault: &LocalVault,
         list: &MemberList,

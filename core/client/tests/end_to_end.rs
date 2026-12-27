@@ -1110,11 +1110,28 @@ fn contacts_have_to_verify_a_new_identity() {
     a.replace_identity(PASSWORD, NEW_PASSWORD, &new_kit)
         .unwrap();
     sync(&mut a);
+    sync(&mut a);
+    // Someone with the old identity could have added all of this.
+    assert!(a.contacts().is_empty());
+    assert!(a.emergency_contacts().is_empty());
     let vaults = a.vaults();
+    let own = vaults.iter().filter(|v| v.role == Role::Owner);
+    assert!(own.clone().count() == 2 && own.clone().all(|v| v.members.members.len() == 1));
     let new_family = vaults.iter().find(|v| v.name == "Family").unwrap().id;
-    let contact = a.emergency_contacts().remove(0);
-    assert_eq!(contact.settings.vaults, [new_family]);
-    assert!(contact.active);
+    let about = a.item(&new_family, &[0; 16]).unwrap();
+    assert_eq!(about.names().count(), 2);
+    assert_eq!(b.sync().unwrap().invitations.len(), 0);
+    assert!(b.emergency_offers().is_empty());
+
+    let person = a.find_person("bob@example.org").unwrap();
+    a.add_contact(&person).unwrap();
+    a.share_vault(&new_family, "bob@example.org", Role::Write)
+        .unwrap();
+    let settings = EmergencySettings {
+        days: 0,
+        vaults: vec![new_family],
+    };
+    a.set_emergency_access(&bob, Some(settings)).unwrap();
 
     // Bob gets nothing from the new identity until he has compared it.
     let report = b.sync().unwrap();
@@ -2632,7 +2649,7 @@ fn a_new_identity_needs_a_new_invitation() {
         .replace_identity(PASSWORD, NEW_PASSWORD, &kit)
         .unwrap();
     member.sync().unwrap();
-    assert_eq!(organization(&member).role, None);
+    assert!(member.organizations().is_empty());
 
     // Invitations for new people do not replace members.
     let link = admin.invite(&id, "someone").unwrap();
@@ -4131,6 +4148,243 @@ fn owners_cannot_destroy_the_root_keys() {
     second.rename_organization(&id, "New").unwrap();
 }
 
+/// The items of a vault that are not deleted, also the records of the client.
+fn item_ids(hostile: &HostileServer, vault: &Hash, keys: &(Id, AccountKey, Identity)) -> Vec<Id> {
+    let ids = std::cell::RefCell::new(Vec::new());
+    publish_list(hostile, vault, keys, 0, &|list| {
+        let entries = list.entries.iter().filter(|(_, e)| e.deleted_at.is_none());
+        ids.replace(entries.map(|(id, _)| *id).collect());
+    })
+    .unwrap();
+    ids.into_inner()
+}
+
+#[test]
+fn the_home_vault_does_not_show_secrets_of_an_organization() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    let link = ada.invite(&id, "someone").unwrap();
+    sync(&mut ada);
+    server.url = hostile.url.clone();
+    let _second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let own = own_keys(&hostile, "ada@example.org", &kit);
+
+    let owners = ada.vaults().into_iter().find(|v| v.name == "Example");
+    let keys = ada.item(&owners.unwrap().id, &[1; 16]).unwrap();
+    let Some(Value::Bytes(keys)) = keys.get("keys") else {
+        panic!("there are no keys");
+    };
+    let secret = link.split('@').next().unwrap().rsplit('.').next().unwrap();
+    let secret: api::Hash = secret.parse().unwrap();
+    // A contact who has access in an emergency sees all of this.
+    let home = ada.home().unwrap();
+    let mut copies = 0;
+    for item in item_ids(&hostile, &home, &own) {
+        let item = ada.item(&home, &item).unwrap();
+        copies += usize::from(item.text("type") == Some("organization-keys"));
+        for (_, value) in item.fields() {
+            let value = value.encode();
+            for private in [&keys[..32], &keys[32..], &secret.0] {
+                assert!(value.windows(32).all(|part| part != private));
+            }
+        }
+    }
+    assert_eq!(copies, 1);
+    ben.join_organization(&link, None).unwrap();
+    sync(&mut ada);
+    assert_eq!(organization(&ada).requests.len(), 1);
+}
+
+#[test]
+fn owners_cannot_destroy_old_recovery_keys() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, ben_kit) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Owner);
+    sync(&mut ada);
+    ada.replace_organization_keys(&id).unwrap();
+    sync(&mut ben);
+    sync(&mut ada);
+    server.url = hostile.url.clone();
+    let _other = sign_in(&server, "ben@example.org", &ben_kit.secret_key);
+    let own = own_keys(&hostile, "ben@example.org", &ben_kit);
+    let owners = ada.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = owners.unwrap().id;
+    let stored = |ada: &mut Client| {
+        let ids = item_ids(&hostile, &owners, &own);
+        ada.sync().unwrap();
+        let mut names = std::collections::BTreeSet::new();
+        for id in ids {
+            let item = ada.item(&owners, &id).unwrap();
+            names.extend(item.names().map(str::to_owned));
+        }
+        names.retain(|name| name.starts_with("root."));
+        names
+    };
+    let before = stored(&mut ada);
+    assert_eq!(before.len(), 2);
+    publish_list(&hostile, &owners, &own, 0, &|list| {
+        for (id, entry) in &mut list.entries {
+            if *id != [0; 16] {
+                entry.deleted_at = Some(1);
+            }
+        }
+    })
+    .unwrap();
+    sync(&mut ada);
+    assert_eq!(stored(&mut ada), before);
+}
+
+#[test]
+fn owners_learn_that_the_root_keys_are_missing() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, ada_kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Member);
+    ada.set_organization_role(&id, &own_id(&ben), OrgRole::Owner)
+        .unwrap();
+    server.url = hostile.url.clone();
+    let _other = sign_in(&server, "ada@example.org", &ada_kit.secret_key);
+    let own = own_keys(&hostile, "ada@example.org", &ada_kit);
+    let owners = ada.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = owners.unwrap().id;
+    publish_list(&hostile, &owners, &own, 0, &|list| {
+        list.entries.retain(|id, _| *id == [0; 16]);
+    })
+    .unwrap();
+    let problems = ben.sync().unwrap().problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].0, owners);
+}
+
+#[test]
+fn root_keys_are_not_approved_without_a_stored_copy() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut first, kit) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut first, OrgRole::Owner);
+    sync(&mut ada);
+    server.url = hostile.url.clone();
+    let mut ben = sign_in(&server, "ben@example.org", &kit.secret_key);
+    let old = newest_state(&hostile, &id).root;
+    ada.replace_organization_keys(&id).unwrap();
+    let approvals = "SELECT count(*) FROM org_approvals";
+    let before = server.count(approvals);
+    let home = serde_json::to_value(api::Hash::from(ben.home().unwrap())).unwrap();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/push" && request["vault_id"] == home {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    ben.sync().ok();
+    assert_eq!(server.count(approvals), before);
+    assert_eq!(newest_state(&hostile, &id).root, old);
+    hostile.behave();
+    sync(&mut ben);
+    assert_ne!(newest_state(&hostile, &id).root, old);
+}
+
+#[test]
+fn owners_cannot_push_other_root_keys_in_front() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut first, kit) = register(&server, "cleo@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Owner);
+    admit(&mut ada, &mut first, OrgRole::Owner);
+    sync(&mut ada);
+    server.url = hostile.url.clone();
+    let mut cleo = sign_in(&server, "cleo@example.org", &kit.secret_key);
+    let identity = own_keys(&hostile, "cleo@example.org", &kit).2;
+    let current = newest_state(&hostile, &id);
+    ada.replace_organization_keys(&id).unwrap();
+
+    // Almost certainly smaller than the ones of Ada.
+    let mut keys = OrgKeys::generate().unwrap();
+    while keys.root()[0] != 0 {
+        keys = OrgKeys::generate().unwrap();
+    }
+    let next = OrgState {
+        number: current.number + 1,
+        previous: Some(current.hash()),
+        root: keys.root(),
+        recovery_key: keys.recovery_key().unwrap(),
+        ..current.clone()
+    };
+    let approval = identity.sign(Kind::OrgRootApproval, root_approval(&next.hash()));
+    let owners = cleo.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = owners.unwrap().id;
+    let next = [keys.to_bytes().to_vec(), approval.encode()];
+    let next = Value::Array(next.map(Value::Bytes).to_vec());
+    cleo.create_item(&owners, |item| {
+        item.set_text("type", "organization-keys")?;
+        item.set("next", next)
+    })
+    .unwrap();
+    // Her client would also approve the ones of Ada.
+    hostile.handle(|name, request, forward| {
+        if name == "organization/approve" {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    cleo.sync().ok();
+    assert!(!cleo.vaults().iter().any(|v| v.has_changes));
+    hostile.behave();
+    sync(&mut ben);
+    let root = newest_state(&hostile, &id).root;
+    assert_ne!(root, current.root);
+    assert_ne!(root, keys.root());
+}
+
+#[test]
+fn people_who_have_left_get_no_keys_when_a_device_is_removed() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, kit) = register(&server, "ben@example.org");
+    let (mut cleo, _) = register(&server, "cleo@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Admin);
+    admit(&mut ada, &mut cleo, OrgRole::Member);
+    sync(&mut ben);
+    let _lost = sign_in(&server, "ben@example.org", &kit.secret_key);
+    sync(&mut ben);
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    let cleo_id = own_id(&cleo);
+    ben.share_organization_vault(&vault, &cleo_id, Role::Write)
+        .unwrap();
+    sync(&mut cleo);
+
+    // Ben stays the only manager, but cannot sign a new list anymore.
+    ada.set_organization_role(&id, &own_id(&ben), OrgRole::Member)
+        .unwrap();
+    cleo.leave_organization(&id).unwrap();
+    let hex = |id: &[u8]| -> String { id.iter().map(|b| format!("{b:02x}")).collect() };
+    let newest = format!(
+        "SELECT max(key_epoch) FROM grants WHERE vault_id = x'{}'",
+        hex(&vault)
+    );
+    let of_cleo = format!("{newest} AND user_id = x'{}'", hex(&cleo_id));
+    let before = server.count(&newest);
+    let device = ben.devices().into_iter().find(|(_, own)| !own).unwrap().0;
+    let kit = Kit::generate().unwrap();
+    ben.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    assert!(server.count(&newest) > before);
+    assert!(server.count(&format!("SELECT coalesce(({of_cleo}), 0)")) <= before);
+}
+
 #[test]
 fn unfinished_root_keys_do_not_stop_the_removal_of_devices() {
     let mut server = Server::new(RegistrationMode::Open);
@@ -5094,7 +5348,6 @@ fn shared_vaults_never_become_the_home_vault() {
     ada.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
         .unwrap();
     assert_eq!(homes(&ada), 1);
-    assert_eq!(ada.contacts().len(), 1);
 }
 
 #[test]

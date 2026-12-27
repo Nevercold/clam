@@ -98,6 +98,20 @@ The fingerprint users compare covers only the Ed25519 key. The key bundle ties t
 
 X-Wing combines X25519 with ML-KEM-768 and is secure as long as one of them is. Its private key is a seed of 32 bytes, its public key has 1216 bytes. Suite 1, X25519 alone, was only used before the first release and MUST NOT be accepted.
 
+### Secrets for the user alone
+
+The user can give others the key of the home vault for an [emergency](#10-emergency-access). Secrets that would give them more than the items in it are therefore encrypted once more, for the user's own encryption key:
+
+```cddl
+own_secret = {
+  1: u,                               ; suite
+  2: bytes,                           ; HPKE encapsulated key
+  3: bytes,                           ; encrypted secret
+}
+```
+
+HPKE `info` is `vault/v1/own-secret`. The associated data is the CBOR array `[suite, purpose, subject]`. `purpose` is the type of the item, `subject` the `org_id` for `organization-keys` and the `invitation_id` for `organization-invitation`.
+
 ## 7. Share
 
 ```cddl

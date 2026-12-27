@@ -459,7 +459,8 @@ impl Client {
                 (_, added) => added.is_none(),
             };
             let mut keys = if new_key {
-                self.member_keys(vault_id)?
+                let vault = self.vault(vault_id)?;
+                self.entitled_keys(vault, vault.state.members())?
             } else {
                 BTreeMap::new()
             };

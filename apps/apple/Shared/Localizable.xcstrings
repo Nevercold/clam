@@ -4039,12 +4039,12 @@
         }
       }
     },
-    "You get a new fingerprint. Contacts have to compare it with you before they can share with you again. Members who are not your contacts lose access to your vaults." : {
+    "You get a new fingerprint. Your contacts, organizations, emergency access and the members of your vaults are removed, because someone else could have changed them. Compare fingerprints with your contacts again before you share anything." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du bekommst einen neuen Fingerabdruck. Kontakte müssen ihn mit dir vergleichen, bevor sie wieder mit dir teilen können. Mitglieder, die nicht zu deinen Kontakten gehören, verlieren den Zugriff auf deine Tresore."
+            "value" : "Du bekommst einen neuen Fingerabdruck. Deine Kontakte, Organisationen, der Notfallzugriff und die Mitglieder deiner Tresore werden entfernt, weil jemand anderes sie geändert haben könnte. Vergleiche die Fingerabdrücke mit deinen Kontakten erneut, bevor du etwas teilst."
           }
         }
       }

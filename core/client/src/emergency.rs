@@ -21,7 +21,7 @@ use crate::vault::{ABOUT, LocalVault, REVOKED, verify_new};
 use crate::{Client, Contact, Error, Person};
 
 const DAYS: &str = "emergency.days";
-pub(crate) const VAULTS: &str = "emergency.vaults";
+const VAULTS: &str = "emergency.vaults";
 const GRANT: &str = "emergency.grant";
 /// Starts the names of all marks in a vault.
 const MARK: &str = "emergency.";

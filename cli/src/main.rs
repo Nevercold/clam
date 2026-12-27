@@ -525,8 +525,8 @@ impl Session {
                 save_kit(&self.prompt, &kit, &self.account(), true)?;
                 self.client.replace_identity(&self.password, &new, &kit)?;
                 out!(
-                    "Replaced. Set up your other devices again and let your contacts compare the \
-                     new fingerprint:\n  {}",
+                    "Replaced. Set up your other devices again, add your contacts again and share \
+                     your vaults with them. They have to compare the new fingerprint:\n  {}",
                     fingerprint(&self.client.fingerprint())
                 );
             }

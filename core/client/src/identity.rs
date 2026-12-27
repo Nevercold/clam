@@ -10,14 +10,14 @@ use vault_crypto::{AccountKey, DeviceKey, Identity, blob_hash};
 use vault_model::{Attachment, Item, ItemList};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
-use vault_state::cbor::Value;
-use vault_state::{AccountChain, AccountState, Device, Hash, Id, Kind, Member};
+use vault_state::{AccountChain, AccountState, Device, Hash, Id, Kind};
 
 use crate::account::NewCredentials;
 use crate::client::ItemWriter;
-use crate::emergency::VAULTS;
+use crate::key_server::RECORD_TYPE;
 use crate::kit::Passwords;
-use crate::vault::{ABOUT, Keys, LocalVault, seal_item, share_grant};
+use crate::organizations::is_record;
+use crate::vault::{ABOUT, Keys, LocalVault, seal_item};
 use crate::{Client, Error, Kit};
 
 struct Copy {
@@ -31,7 +31,9 @@ impl Client {
     ///
     /// All other devices have to be set up again. Contacts have to compare the
     /// new fingerprint before they share anything with this account again.
-    /// Members of the user's vaults keep their access if they are contacts.
+    /// Contacts, members of the user's vaults, emergency access and
+    /// organizations are not taken over, because someone with the old identity
+    /// could have added them.
     pub fn replace_identity(
         &mut self,
         old_password: &str,
@@ -94,12 +96,9 @@ impl Client {
         let chain = AccountChain::open(&user_id, &identity.fingerprint(), &states)?;
         let states: Vec<api::Bytes> = states.iter().map(|s| s.encode().into()).collect();
 
-        // The home vault comes last, because it refers to the others.
-        let home = self.home().ok_or(Error::NotFound)?;
         let own = self.fingerprint();
         let owned = self.vaults.iter().filter(|(_, v)| v.owner() == Some(&own));
-        let mut owned: Vec<Hash> = owned.map(|(id, _)| *id).collect();
-        owned.sort_by_key(|id| *id == home);
+        let owned: Vec<Hash> = owned.map(|(id, _)| *id).collect();
         let heads = self.call(&api::ListVaults {})?.vaults;
         let mut replaced = BTreeMap::new();
         let mut copies = Vec::new();
@@ -109,7 +108,7 @@ impl Client {
             if head.manifest.0 != *self.vault(id)?.state.head() && !problems.contains(id) {
                 return Err(Error::Refused(ErrorCode::Conflict));
             }
-            let copy = self.copy_vault(id, head, &keys, &replaced)?;
+            let copy = self.copy_vault(id, head, &keys)?;
             replaced.insert(*id, *copy.vault.id());
             copies.push(copy);
         }
@@ -150,30 +149,23 @@ impl Client {
     }
 
     /// Encrypts a vault again under a new identity and uploads its contents.
-    fn copy_vault(
-        &mut self,
-        id: &Hash,
-        head: &api::Head,
-        keys: &Keys,
-        replaced: &BTreeMap<Hash, Hash>,
-    ) -> Result<Copy, Error> {
-        let bundles = self.contact_keys(id)?;
-        let members: Vec<Member> = bundles.iter().map(|(member, _)| member.clone()).collect();
+    fn copy_vault(&mut self, id: &Hash, head: &api::Head, keys: &Keys) -> Result<Copy, Error> {
         let old = self.vault(id)?.clone();
         let (mut vault, grant) = LocalVault::create_with(
             keys,
             LocalVault::genesis(keys, None)?,
             None,
-            &members,
+            &[],
             |new_id, key| {
                 let mut list = ItemList::default();
                 for (item_id, item, deleted_at) in old.items() {
-                    let mut copy = self.copy_item((id, item_id, item), new_id, replaced)?;
-                    if *item_id == ABOUT && self.home() != Some(*id) {
-                        // The new vault has no earlier members that show that
-                        // it cannot be the home vault.
-                        ItemWriter::new(&mut copy, &mut self.clock).remove("home")?;
-                    }
+                    let copy = if *item_id == ABOUT {
+                        self.copy_about(id, item)?
+                    } else if !is_record(item) || item.text("type") == Some(RECORD_TYPE) {
+                        self.copy_item((id, item_id, item), new_id)?
+                    } else {
+                        continue;
+                    };
                     let entry =
                         seal_item(&self.store, key, *new_id, *item_id, &copy, 1, deleted_at)?;
                     list.entries.insert(*item_id, entry);
@@ -183,13 +175,7 @@ impl Client {
         )?;
         vault.read_items(&self.store);
 
-        let mut grants = vec![grant];
-        let (epoch, key) = vault.key()?;
-        for (member, bundle) in &bundles {
-            let share = share_grant(keys.identity, member, bundle, vault.id(), epoch, key)?;
-            grants.push(share);
-        }
-        let mut new = vault.create_request(keys.identity, grants)?;
+        let mut new = vault.create_request(keys.identity, vec![grant])?;
         self.upload_missing(id, &mut new.push)?;
         let request = api::ReplaceVault {
             old: head.clone(),
@@ -198,29 +184,26 @@ impl Client {
         Ok(Copy { vault, request })
     }
 
-    /// Members of a vault that the user has verified. Nobody else is taken
-    /// over, because someone with the old identity could have added them.
-    fn contact_keys(
-        &self,
-        vault_id: &Hash,
-    ) -> Result<Vec<(Member, vault_crypto::KeyBundle)>, Error> {
-        let mut keys = self.member_keys(vault_id)?;
-        let own = self.user_id();
-        let members = &self.vault(vault_id)?.state.members().members;
-        Ok(members
-            .iter()
-            .filter(|m| m.user_id != own && self.is_trusted(&m.fingerprint))
-            .filter_map(|m| Some((m.clone(), keys.remove(&m.user_id)?)))
-            .collect())
+    /// The name of a vault. Marks for emergency access stay behind, and only the
+    /// home vault still says that it is one, because the new vaults have no
+    /// earlier members that rule it out.
+    fn copy_about(&mut self, id: &Hash, about: &Item) -> Result<Item, Error> {
+        let is_home = self.home() == Some(*id);
+        let mut copy = Item::new();
+        let mut writer = ItemWriter::new(&mut copy, &mut self.clock);
+        writer.set_text("type", "vault")?;
+        writer.set_text("title", about.text("title").unwrap_or_default())?;
+        if is_home {
+            writer.set_text("home", "")?;
+        }
+        Ok(copy)
     }
 
-    /// An item with its history, and with files and references that fit to the
-    /// new vault.
+    /// An item with its history, and with files that fit to the new vault.
     fn copy_item(
         &mut self,
         (vault, id, item): (&Hash, &Id, &Item),
         new_vault: &Hash,
-        replaced: &BTreeMap<Hash, Hash>,
     ) -> Result<Item, Error> {
         let files = self.copy_attachments((vault, id, item), (new_vault, id))?;
         let old: Vec<String> = item
@@ -235,14 +218,6 @@ impl Client {
         }
         for file in files {
             writer.set(&Attachment::field_name(&file.id), file.to_value())?;
-        }
-        if let Some(Value::Array(vaults)) = item.get(VAULTS) {
-            let vaults = vaults.iter().map(|value| {
-                let id: Option<Hash> = value.clone().fixed().ok();
-                let new = id.and_then(|id| replaced.get(&id));
-                new.map_or(value.clone(), |id| Value::Bytes(id.to_vec()))
-            });
-            writer.set(VAULTS, Value::Array(vaults.collect()))?;
         }
         Ok(copy)
     }

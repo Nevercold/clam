@@ -6,9 +6,11 @@ use vault_state::{Hash, Id, Kind, Signed, fingerprint};
 use zeroize::Zeroizing;
 
 use crate::aead::{open, seal};
-use crate::kem::{DecryptionKey, SUITE, is_public_key};
+use crate::kem::{self, DecryptionKey, SUITE, Sealed, is_public_key};
 use crate::keys::random;
 use crate::{AccountKey, Error};
+
+const OWN_SECRET: &[u8] = b"vault/v1/own-secret";
 
 /// A user's private keys.
 pub struct Identity {
@@ -22,6 +24,15 @@ fn context(user_id: &Id, number: u64) -> Value {
         Value::Bytes(user_id.to_vec()),
         Value::Uint(number),
     ])
+}
+
+fn own_context(purpose: &str, subject: &[u8]) -> Vec<u8> {
+    let fields = [
+        Value::Uint(SUITE),
+        Value::Text(purpose.into()),
+        Value::Bytes(subject.to_vec()),
+    ];
+    Value::Array(fields.into()).encode()
 }
 
 impl Identity {
@@ -70,6 +81,38 @@ impl Identity {
             signing: SigningKey::from_bytes(&seed),
             decryption: DecryptionKey::from_bytes(decryption.fixed()?),
         })
+    }
+
+    /// Encrypts a secret for the user alone. Others can get the key of the vault
+    /// it is stored in. `purpose` and `subject` say what the secret is.
+    pub fn seal_own(&self, purpose: &str, subject: &[u8], secret: &[u8]) -> Result<Vec<u8>, Error> {
+        let context = own_context(purpose, subject);
+        let public_key = self.decryption.public_key()?;
+        let sealed = kem::seal(&public_key, OWN_SECRET, secret, &context)?;
+        let fields = [
+            Value::Uint(SUITE),
+            Value::Bytes(sealed.encapsulated),
+            Value::Bytes(sealed.ciphertext),
+        ];
+        Ok(record(fields).encode())
+    }
+
+    pub fn open_own(
+        &self,
+        purpose: &str,
+        subject: &[u8],
+        sealed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let [suite, encapsulated, ciphertext] = Value::decode(sealed)?.fields()?;
+        if suite.uint()? != SUITE {
+            return Err(Error::UnsupportedSuite);
+        }
+        let sealed = Sealed {
+            encapsulated: encapsulated.bytes()?,
+            ciphertext: ciphertext.bytes()?,
+        };
+        let context = own_context(purpose, subject);
+        self.decryption.open(&sealed, OWN_SECRET, &context)
     }
 
     pub fn key_bundle(&self, user_id: &Id, number: u64) -> Result<Signed, Error> {
@@ -150,5 +193,23 @@ impl KeyBundle {
 
     pub fn number(&self) -> u64 {
         self.number
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_secrets_need_the_same_identity_and_context() {
+        let identity = Identity::generate().unwrap();
+        let sealed = identity.seal_own("a", &[1], b"secret").unwrap();
+        let opened = identity.open_own("a", &[1], &sealed).unwrap();
+        assert_eq!(opened.as_slice(), b"secret");
+        assert!(identity.open_own("b", &[1], &sealed).is_err());
+        assert!(identity.open_own("a", &[2], &sealed).is_err());
+        let other = Identity::generate().unwrap();
+        assert!(other.open_own("a", &[1], &sealed).is_err());
     }
 }

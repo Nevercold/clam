@@ -228,7 +228,7 @@ A user replaces the identity key when someone else may have it, for example beca
 
 - The new key starts a new chain at 1. Its only device is the one that replaced the key. Other devices are set up again and MUST NOT adopt the new key on their own.
 - The genesis record of a vault names the old key, so every vault the user owns is replaced by a new one with new keys. Items keep their ids and their history. Attachments are encrypted again.
-- The new vault starts with the members of the old one whose fingerprint belongs to a contact of the user. Others are left out, because whoever has the old key could have added them.
+- The new vaults have no other members, no marks for [emergency access](keys.md#10-emergency-access), and none of the client's own records except the name of the vault and the item of the type `key-server`. Whoever has the old key could have added contacts, members, settings and organizations, and signed all of it. The user compares fingerprints again, shares the vaults again, and joins organizations with a new invitation.
 - The server replaces everything in one transaction and deletes the old vaults.
 - The user's role in the vaults of others stays with the old fingerprint. Once the owner, or a manager for roles below `manage`, has verified the new one, their client updates the entry and replaces the `vault_key`.
 - A client that has verified a newer fingerprint of an owner accepts no more changes to vaults of the old one.

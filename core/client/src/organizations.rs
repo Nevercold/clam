@@ -355,6 +355,14 @@ fn with_root(state: &OrgState, keys: &OrgKeys) -> Result<OrgState, Error> {
     })
 }
 
+/// Whether any state has had these keys.
+fn was_used(organization: &Organization, keys: &OrgKeys) -> bool {
+    let (root, recovery_key) = (keys.root(), keys.recovery_key().ok());
+    organization
+        .states()
+        .any(|state| state.root == root && Some(&state.recovery_key) == recovery_key.as_ref())
+}
+
 /// Whether an earlier state has an owner who is none in the current one.
 fn has_former_owner(earlier: &OrgState, current: &OrgState) -> bool {
     let mut owners = earlier.members.iter().filter(|m| m.role == OrgRole::Owner);
@@ -449,6 +457,11 @@ impl Client {
     /// Removes everything about an organization from this account.
     pub fn forget_organization(&mut self, org_id: &Hash) -> Result<(), Error> {
         self.forget_membership(org_id)?;
+        let copies: Vec<Id> = self.own_copies(org_id).map(|(id, _)| *id).collect();
+        for id in copies {
+            let home = self.home().ok_or(Error::NotFound)?;
+            self.delete_item(&home, &id)?;
+        }
         self.forget_history(org_id)
     }
 
@@ -469,10 +482,17 @@ impl Client {
             Some(_) => Some(bytes(item, "member")?),
             None => None,
         };
+        let Some(Value::Bytes(sealed)) = item.get("secret") else {
+            return None;
+        };
+        let secret = self
+            .identity
+            .open_own(INVITATION_TYPE, invitation_id, sealed)
+            .ok()?;
         Some(InvitationRecord {
             item_id: *id,
             note: item.text("title").unwrap_or_default().to_owned(),
-            secret: Zeroizing::new(bytes(item, "secret")?),
+            secret: Zeroizing::new(secret.as_slice().try_into().ok()?),
             member,
         })
     }
@@ -902,10 +922,8 @@ impl Client {
             if let Err(Error::Network(e)) = self.remove_deleted(&id) {
                 return Err(Error::Network(e));
             }
-            if let Err(Error::Network(e)) = self.keep_root_keys(&id) {
-                return Err(Error::Network(e));
-            }
-            match self.continue_replacement(&id) {
+            let kept = self.keep_root_keys(&id);
+            match kept.and_then(|()| self.continue_replacement(&id)) {
                 Ok(()) | Err(Error::Busy) => {}
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(Error::Refused(ErrorCode::Conflict | ErrorCode::LoginRequired)) => {}
@@ -1008,7 +1026,7 @@ impl Client {
     /// The private keys that belong to the newest state.
     fn org_keys(&self, id: &Hash) -> Result<OrgKeys, Error> {
         let state = self.organization(id)?.state.current();
-        let mut keys = self.all_keys(state).into_iter();
+        let mut keys = self.all_keys(state).into_values();
         let is_current = |keys: &OrgKeys| {
             keys.root() == state.root
                 && keys.recovery_key().ok().as_ref() == Some(&state.recovery_key)
@@ -1018,13 +1036,22 @@ impl Client {
 
     /// All private keys in the owners vault, also those of a change that never
     /// happened, and the user's own copies.
-    fn all_keys(&self, state: &OrgState) -> Vec<OrgKeys> {
+    fn all_keys(&self, state: &OrgState) -> BTreeMap<String, OrgKeys> {
         let vault = self.vaults.get(&state.owners_vault);
         let items = vault.into_iter().flat_map(LocalVault::items);
         let items = items.map(|(_, item, _)| item);
         let items = items.filter(|item| item.text("type") == Some(KEYS_TYPE));
-        let own = self.own_copies(&state.org_id).map(|(_, item)| item);
-        Self::read_keys(items.chain(own))
+        let mut found = Self::read_keys(items);
+        let own = self.own_copies(&state.org_id);
+        for (_, value) in own.flat_map(|(_, item)| item.fields()) {
+            if let Value::Bytes(sealed) = value
+                && let Ok(keys) = self.identity.open_own(KEYS_TYPE, &state.org_id, sealed)
+                && let Ok(keys) = OrgKeys::from_bytes(&keys)
+            {
+                found.insert(field_name(&keys), keys);
+            }
+        }
+        found
     }
 
     /// Items in the home vault with keys of an organization.
@@ -1035,7 +1062,9 @@ impl Client {
     }
 
     /// Stores keys in the home vault. Another owner could delete those in the
-    /// owners vault, and then be the only one who has them.
+    /// owners vault, and then be the only one who has them. They are encrypted
+    /// once more, because the user can give others the key of the home vault for
+    /// an emergency.
     fn keep_own_copy(&mut self, org_id: &Hash, keys: &OrgKeys) -> Result<(), Error> {
         let name = field_name(keys);
         let is_known = self
@@ -1044,42 +1073,57 @@ impl Client {
         if is_known {
             return Ok(());
         }
-        let known = self.own_copies(org_id).map(|(id, _)| *id).next();
-        let id = known.map_or_else(vault_crypto::random, Ok)?;
+        let sealed = self
+            .identity
+            .seal_own(KEYS_TYPE, org_id, &keys.to_bytes())?;
         let home = self.home().ok_or(Error::NotFound)?;
-        self.write(&home, id, |item| {
+        self.create_item(&home, |item| {
             item.set_text("type", KEYS_TYPE)?;
             item.set("organization", Value::Bytes(org_id.to_vec()))?;
-            item.set(&name, Value::Bytes(keys.to_bytes().to_vec()))
-        })
+            item.set(&name, Value::Bytes(sealed))
+        })?;
+        Ok(())
     }
 
-    /// Makes sure that the user has a copy of the current keys, and puts them
-    /// back if another owner has deleted them.
+    /// Makes sure that the user has a copy of all keys that were ever in use,
+    /// and puts them back if another owner has deleted them. Vaults without a
+    /// manager may still need the old ones.
     fn keep_root_keys(&mut self, id: &Hash) -> Result<(), Error> {
         self.require_one_history(id)?;
         let org = self.organization(id)?;
         let state = org.state.current();
-        if !org.data.available || self.own_role(state) != Some(OrgRole::Owner) {
+        let vault_id = state.owners_vault;
+        let vault = self.vaults.get(&vault_id).filter(|vault| vault.available);
+        // Someone who has just become an owner may not have the vault yet.
+        let Some(vault) = vault.filter(|_| org.data.available) else {
+            return Ok(());
+        };
+        if self.own_role(state) != Some(OrgRole::Owner) {
             return Ok(());
         }
-        let (vault_id, root) = (state.owners_vault, state.root);
+        self.org_keys(id)?;
         let is_safe = self.is_new_enough(&org.state);
-        let keys = self.org_keys(id)?;
-        self.keep_own_copy(id, &keys)?;
-        let items = self.vault(&vault_id)?.items();
-        let items = items.filter(|(_, item, deleted_at)| {
+        let items = vault.items().filter(|(_, item, deleted_at)| {
             deleted_at.is_none() && item.text("type") == Some(KEYS_TYPE)
         });
-        let mut stored = Self::read_keys(items.map(|(_, item, _)| item)).into_iter();
-        if is_safe && !stored.any(|keys| keys.root() == root) {
-            self.store_keys(&vault_id, vault_crypto::random()?, &keys, None)?;
-            self.sync_vault(&vault_id)?;
+        let stored = Self::read_keys(items.map(|(_, item, _)| item));
+        let mut used = self.all_keys(state);
+        used.retain(|_, keys| was_used(&org.state, keys));
+        for keys in used.values() {
+            self.keep_own_copy(id, keys)?;
         }
-        Ok(())
+        used.retain(|name, _| !stored.contains_key(name));
+        if !is_safe || used.is_empty() {
+            return Ok(());
+        }
+        for keys in used.values() {
+            self.store_keys(&vault_id, vault_crypto::random()?, keys, None)?;
+        }
+        self.sync_vault(&vault_id)
     }
 
-    fn read_keys<'a>(items: impl Iterator<Item = &'a crate::Item>) -> Vec<OrgKeys> {
+    /// The keys with the names of their fields.
+    fn read_keys<'a>(items: impl Iterator<Item = &'a crate::Item>) -> BTreeMap<String, OrgKeys> {
         let mut found = BTreeMap::new();
         for item in items {
             for (name, value) in item.fields() {
@@ -1095,12 +1139,12 @@ impl Client {
                     {
                         // An owner can have combined a known root key with
                         // another recovery key, which must not hide the right one.
-                        found.insert(bytes.clone(), keys);
+                        found.insert(field_name(&keys), keys);
                     }
                 }
             }
         }
-        found.into_values().collect()
+        found
     }
 
     /// New keys that a current owner has chosen. A former owner can have left
@@ -1188,7 +1232,7 @@ impl Client {
     fn recovery_keys(&self, id: &Hash) -> Result<Vec<OrgKeys>, Error> {
         let mut keys = vec![self.org_keys(id)?];
         let state = self.organization(id)?.state.current();
-        let others = self.all_keys(state).into_iter();
+        let others = self.all_keys(state).into_values();
         keys.extend(others.filter(|keys| keys.root() != state.root));
         Ok(keys)
     }
@@ -1604,6 +1648,14 @@ impl Client {
         let signed = keys.sign(Kind::OrgState, new.encode());
         self.keep_own_copy(id, &keys)?;
         self.keep_own_copy(id, &next)?;
+        let home = self.home().ok_or(Error::NotFound)?;
+        if self.vault(&home)?.has_changes() {
+            self.sync_vault(&home)?;
+        }
+        // The copies could get lost with this device as well.
+        if self.vault(&home)?.has_changes() {
+            return Ok(());
+        }
         let org = self.organization(id)?;
 
         let mut approvals = Vec::new();
@@ -1681,6 +1733,11 @@ impl Client {
         let home = self.home().ok_or(Error::NotFound)?;
         let invitation_id: Id = vault_crypto::random()?;
         let secret: Zeroizing<Hash> = Zeroizing::new(vault_crypto::random()?);
+        // Whoever can open the home vault in an emergency must not be able to
+        // join instead of the invited person.
+        let sealed = self
+            .identity
+            .seal_own(INVITATION_TYPE, &invitation_id, secret.as_slice())?;
         self.create_item(&home, |item| {
             item.set_text("type", INVITATION_TYPE)?;
             item.set_text("title", note)?;
@@ -1688,7 +1745,7 @@ impl Client {
             if let Some(member) = member {
                 item.set("member", Value::Bytes(member.to_vec()))?;
             }
-            item.set("secret", Value::Bytes(secret.to_vec()))
+            item.set("secret", Value::Bytes(sealed))
         })?;
         self.call(&api::CreateInvitation {
             org_id: (*id).into(),

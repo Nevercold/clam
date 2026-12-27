@@ -343,7 +343,7 @@ fn organizations_have_members_and_vaults() {
     let kit = new_emergency_kit().unwrap();
     cleo.replace_identity(PASSWORD, NEW_PASSWORD, kit).unwrap();
     cleo.sync().unwrap();
-    assert_eq!(organization(&cleo).role, None);
+    assert!(cleo.snapshot().organizations.is_empty());
     sync(&ada);
     let members = organization(&ada).members;
     let changed = members.iter().find(|m| m.has_new_keys).unwrap();

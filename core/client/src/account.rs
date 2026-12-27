@@ -963,7 +963,8 @@ impl Client {
                 root: None,
             };
             let prepared = vault.prepare(&self.store, &self.identity, change, now())?;
-            let mut grants = vault.shares(&self.identity, &prepared, &self.member_keys(id)?)?;
+            let bundles = self.entitled_keys(vault, vault.state.members())?;
+            let mut grants = vault.shares(&self.identity, &prepared, &bundles)?;
             grants.push(vault.own_grant(&prepared, &keys)?);
             let mut push = vault.push(&prepared, grants)?;
             self.upload_missing(id, &mut push)?;

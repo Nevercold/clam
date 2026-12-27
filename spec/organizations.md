@@ -100,7 +100,7 @@ An owner who removes another one, or takes this role from them, proceeds as foll
 
 The new keys are always created after the removal. A client only uses `next` if the approval in it is from a current owner, and if it is for the successor of a known state with the same root key since which nobody has lost the role `owner`. Otherwise someone could leave keys behind that they know. If a state with the current root key has an owner who is none anymore, and there are no such keys, for example because the client was interrupted after step 1, the next owner who syncs creates some. Before that, their client loads the newest state and the owners vault again. It waits if the member list of the vault names a state since which someone has lost the role `owner`, because that person knows the key of the vault. If the replacement fails for another reason, clients show it as a problem of the owners vault and try again with each sync.
 
-Any owner can delete the items in the owners vault, and would then be the only one who has the keys. So each owner's client also stores the current keys, and the next ones before it approves them, in the home vault, as an item of the type `organization-keys` with the additional field `organization`. If the current ones are missing in the owners vault or deleted there, it puts them back. It never approves keys from a deleted item.
+Any owner can delete the items in the owners vault, and would then be the only one who has the keys. So each owner's client also stores all keys that were ever in use, and the next ones before it approves them, in the home vault. Each pair has an item of the type `organization-keys` with the fields `organization` and `root.<hash>`, whose value is encrypted [for the user alone](keys.md#secrets-for-the-user-alone). The client only approves the next keys once the server has this copy. If keys that were in use are missing in the owners vault or deleted there, it puts them back, unless a former owner may know the key of the vault. It shows a problem if it does not have the current ones at all. It never approves keys from a deleted item.
 
 A client only approves keys when the server has the item with them. Otherwise they could get lost together with the device.
 
@@ -132,7 +132,7 @@ When someone leaves, the vaults they had access to get a new `vault_key`, a new 
 
 This also applies to people who have come back in the meantime. Managers therefore compare the member list with every state since the one it names, not only with the newest one, before they sign a new list.
 
-A manager may have to accept a change that someone made shortly before leaving. If rule 6 or 7 fails, their client checks both against the organization state named by the member list it knows, and by the newest list if it does not know the vault yet. It then has to publish a new list right away. From then on the list names a state without the former member. Until then, a former member who works together with the server can still change what they were allowed to change before.
+A manager may have to accept a change that someone made shortly before leaving. If rule 6 or 7 fails, their client checks both against the organization state named by the member list it knows, and by the newest list if it does not know the vault yet. It then has to publish a new list right away. From then on the list names a state without the former member. Until then, a former member who works together with the server can still read new changes, and change what they were allowed to change before. No client gives them a new key, not even one that cannot sign a new list.
 
 A client that receives a list referring to an organization state it does not know fetches the missing states first. The server cannot hide a removal from someone who sees newer changes to a vault.
 
@@ -168,7 +168,7 @@ An invitation is a link that the organization sends through its own channels, ne
 vault-invite:<org_id>.<H(newest state)>.<invitation_id>.<secret>@<server address>
 ```
 
-The link opens the app. It MUST NOT be a web address, because a page of the server could then read the secret. `secret` consists of 32 random bytes and is stored in the home vault of the admin who created the invitation. All values are base64url without padding.
+The link opens the app. It MUST NOT be a web address, because a page of the server could then read the secret. `secret` consists of 32 random bytes and is stored in the home vault of the admin who created the invitation, encrypted [for this admin alone](keys.md#secrets-for-the-user-alone). All values are base64url without padding.
 
 1. The new member's client loads the states and requires that the state with the hash from the link is one of them.
 2. It sends `user_id`, its fingerprint and `HMAC-SHA-256(secret, request)` to the server, where `request` is the CBOR array `["vault/v1/org-join", org_id, invitation_id, user_id, fingerprint]`.
