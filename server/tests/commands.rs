@@ -64,6 +64,10 @@ fn backups_can_be_verified_and_restored() {
     let (_, other_signer) = run(server(&other_data).arg("signer"));
     let (success, output) = signed_by("verify", &data, &identity, &other_signer);
     assert!(!success && output.contains("another server"), "{output}");
+    // Some of them look like an option.
+    let dashed = format!("-1{}", "A".repeat(41));
+    let (success, output) = signed_by("verify", &data, &identity, &dashed);
+    assert!(!success && output.contains("another server"), "{output}");
     let mut without = server(&data);
     without.arg("verify").arg(&backup).arg("--identity");
     assert!(!run(without.arg(&identity)).0);

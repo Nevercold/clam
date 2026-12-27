@@ -71,7 +71,8 @@ enum Command {
     Register {
         #[command(flatten)]
         account: Account,
-        #[arg(long)]
+        // Codes and ids can start with a dash.
+        #[arg(long, allow_hyphen_values = true)]
         invite: Option<String>,
     },
     /// Use an existing account on this device.
@@ -159,7 +160,10 @@ enum Command {
     /// Change the master password.
     Password,
     /// Remove a lost device and replace all keys.
-    RemoveDevice { id: String },
+    RemoveDevice {
+        #[arg(allow_hyphen_values = true)]
+        id: String,
+    },
     /// Replace all keys and the fingerprint, after someone had access to an
     /// unlocked device.
     ReplaceIdentity,

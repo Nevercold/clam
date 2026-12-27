@@ -94,7 +94,7 @@ struct StoredBackup {
     #[arg(long)]
     identity: PathBuf,
     /// Who has to have signed it, from `signer`.
-    #[arg(long, required_unless_present = "unsigned")]
+    #[arg(long, required_unless_present = "unsigned", allow_hyphen_values = true)]
     signer: Option<Hash>,
     /// Accept a backup from anyone. Whoever knows the public key could have
     /// made it.
