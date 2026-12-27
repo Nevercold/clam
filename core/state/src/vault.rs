@@ -18,6 +18,8 @@ pub enum Outcome {
         /// Whether the other head was signed by someone who may write
         /// according to the newest member list. Only then may it be merged.
         signer_may_write: bool,
+        /// The highest `key_epoch` of the states that both histories have.
+        common_epoch: u64,
     },
 }
 
@@ -205,6 +207,11 @@ impl Vault {
             check_list_name(&new, &known)?;
             return Ok(Outcome::Fork {
                 signer_may_write: may_write,
+                common_epoch: reached
+                    .iter()
+                    .filter_map(|hash| Some(self.history.get(hash)?.key_epoch))
+                    .max()
+                    .unwrap_or_default(),
             });
         }
         check_authority(&new, &signer, &list)?;

@@ -162,12 +162,19 @@ impl Client {
         if let Some(contact) = &existing
             && contact.person.fingerprint != person.fingerprint
         {
-            self.write_emergency_access(&home, contact, None)?;
+            self.write_emergency_access(&home, &contact.person.user_id, None)?;
         }
         let id = match existing {
             Some(contact) => contact.item_id,
             None => vault_crypto::random()?,
         };
+        // Devices that did not know of each other can have added someone twice.
+        for other in self.contacts() {
+            let is_same = other.person.user_id == person.user_id && other.item_id != id;
+            if is_same && other.person.fingerprint != person.fingerprint {
+                self.delete_item(&home, &other.item_id)?;
+            }
+        }
         self.write(&home, id, |item| {
             item.set_text("type", "contact")?;
             item.set_text("email", &person.email)?;
@@ -178,13 +185,19 @@ impl Client {
 
     pub fn remove_contact(&mut self, contact: &Contact) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
-        if contact.emergency.is_some() {
-            self.set_emergency_access(&contact.person.user_id, None)?;
+        let user_id = contact.person.user_id;
+        let mut same = self.contacts();
+        same.retain(|other| other.person.user_id == user_id);
+        if same.iter().any(|contact| contact.emergency.is_some()) {
+            self.set_emergency_access(&user_id, None)?;
         } else {
             // There may be settings that this device does not know.
-            self.write_emergency_access(&home, contact, None)?;
+            self.write_emergency_access(&home, &user_id, None)?;
         }
-        self.delete_item(&home, &contact.item_id)
+        for contact in same {
+            self.delete_item(&home, &contact.item_id)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn is_trusted(&self, fingerprint: &Hash) -> bool {

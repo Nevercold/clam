@@ -19,8 +19,10 @@ use crate::store::{Store, VaultData};
 
 /// The item that describes the vault itself.
 pub(crate) const ABOUT: Id = [0; 16];
-/// Fields of [`ABOUT`]. The vault needs a new key until both are the same.
-pub(crate) const KEY_OUTDATED: &str = "key.outdated";
+/// Starts the names of fields of [`ABOUT`], one for each time that someone who
+/// is not a member has lost access. They stay forever.
+pub(crate) const REVOKED: &str = "key.revoked.";
+/// Stands for all of them that knew the current key.
 pub(crate) const KEY_REPLACED: &str = "key.replaced";
 /// How long deleted items can be restored, in milliseconds.
 const RETENTION: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -622,22 +624,29 @@ impl LocalVault {
         self.items.insert(id, item);
     }
 
-    /// Whether someone has lost access to the current key who is not a member.
-    pub fn needs_new_key(&self) -> bool {
-        self.item(&ABOUT).is_some_and(|about| {
-            let outdated = about.get(KEY_OUTDATED);
-            outdated.is_some() && outdated != about.get(KEY_REPLACED)
-        })
+    /// Names of the fields of [`ABOUT`] that start with `prefix`.
+    pub fn about_fields(&self, prefix: &str) -> BTreeSet<String> {
+        let fields = self.item(&ABOUT).into_iter().flat_map(Item::fields);
+        let names = fields.map(|(name, _)| name.to_owned());
+        names.filter(|name| name.starts_with(prefix)).collect()
     }
 
-    /// The highest epoch that both histories have in common. `headers` are
-    /// those that only the other one has.
-    fn common_epoch(&self, headers: &[Vec<u8>], head: &Manifest) -> u64 {
-        let headers = headers.iter().filter_map(|h| Manifest::decode(h).ok());
-        let parents = headers.flat_map(|header| header.parents);
-        let parents: HashSet<Hash> = parents.chain(head.parents.iter().copied()).collect();
-        let common = self.state.headers().filter(|(id, _)| parents.contains(*id));
-        common.map(|(_, m)| m.key_epoch).max().unwrap_or_default()
+    /// All fields [`REVOKED`], even if someone has emptied one.
+    pub fn revocations(&self) -> BTreeSet<String> {
+        let names = self.item(&ABOUT).into_iter().flat_map(Item::names);
+        let names = names.filter(|name| name.starts_with(REVOKED));
+        names.map(str::to_owned).collect()
+    }
+
+    /// The value for [`KEY_REPLACED`] if the vault needs a new key, because
+    /// someone has lost access to the current one who is not a member.
+    pub fn outdated_key(&self) -> Option<Value> {
+        let revoked = self.revocations().into_iter().map(Value::Text);
+        let revoked = Value::Array(revoked.collect());
+        let expected = Value::Bytes(vault_crypto::blob_hash(&revoked.encode()).to_vec());
+        let replaced = self.item(&ABOUT).and_then(|about| about.get(KEY_REPLACED));
+        let is_outdated = revoked != Value::Array(Vec::new()) && replaced != Some(&expected);
+        is_outdated.then_some(expected)
     }
 
     /// Whether our newest state was signed by someone who may still write
@@ -706,11 +715,10 @@ impl LocalVault {
         let mut their_changes_count = match outcome {
             Outcome::Unchanged => return Ok(Received::Unchanged),
             Outcome::ServerBehind => return Ok(Received::ServerBehind),
-            Outcome::Advanced => true,
-            Outcome::Fork { signer_may_write } => signer_may_write,
+            Outcome::Advanced | Outcome::Fork { .. } => true,
         };
 
-        let (payload, _) = signed.verify(Kind::Manifest)?;
+        let (payload, signer) = signed.verify(Kind::Manifest)?;
         let theirs = Manifest::decode(payload)?;
         // Verified by now, also if the states have diverged.
         let newest = match lists.last().map(decode_list).transpose()? {
@@ -718,6 +726,11 @@ impl LocalVault {
             _ => self.state.members().clone(),
         };
         let mut forked = matches!(outcome, Outcome::Fork { .. });
+        if forked {
+            // By the same rules as for ours.
+            let organization = self.organization.as_deref();
+            their_changes_count = self.state.may_write(&signer, &newest, organization)?;
+        }
         let mut is_replaced = false;
         if forked && their_changes_count && !self.signer_may_write(&newest)? {
             // Someone who was removed made the last change that we know. The
@@ -761,7 +774,10 @@ impl LocalVault {
             // Those who are not in the newest list may know keys that are not
             // from its history. If both have a new key, each may be meant to
             // keep out someone who has the other one.
-            let common = self.common_epoch(&headers, &theirs);
+            let common = match outcome {
+                Outcome::Fork { common_epoch, .. } => common_epoch,
+                _ => 0,
+            };
             let ours = self.state.members().number == newest.number;
             let theirs = theirs.list_number == newest.number;
             if theirs && our_epoch == common {

@@ -213,7 +213,8 @@ fn merge_after_restore_is_accepted_by_every_device() {
     assert_eq!(
         result,
         Ok(Outcome::Fork {
-            signer_may_write: true
+            signer_may_write: true,
+            common_epoch: 1,
         })
     );
     assert_eq!(*b.head(), line[49].hash());
@@ -264,7 +265,8 @@ fn removed_member_cannot_write_with_the_old_list() {
     assert_eq!(
         result,
         Ok(Outcome::Fork {
-            signer_may_write: false
+            signer_may_write: false,
+            common_epoch: 1,
         })
     );
 }
@@ -423,7 +425,8 @@ fn higher_seq_without_common_line_is_a_fork() {
     assert_eq!(
         result,
         Ok(Outcome::Fork {
-            signer_may_write: true
+            signer_may_write: true,
+            common_epoch: 1,
         })
     );
     assert_eq!(*vault.head(), line[9].hash());

@@ -530,12 +530,35 @@ impl Client {
                 None => self.handle_missing_organization(&id),
             };
             match result {
-                Ok(()) => {}
+                Ok(()) => self.remember_newest_state(&id)?,
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(error) => report.problems.push((id, error)),
             }
         }
         self.save()
+    }
+
+    /// Lets the other devices of the user follow the same history.
+    fn remember_newest_state(&mut self, id: &Hash) -> Result<(), Error> {
+        let Some((_, confirmed, name)) = self.memberships().remove(id) else {
+            return Ok(());
+        };
+        let org = self.organizations.get(id);
+        match org.map(|org| (org, org.state.current().hash())) {
+            Some((org, newest)) if org.data.available && newest != confirmed => {
+                self.remember(id, &newest, &name)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A list of the members of this vault names a state of another history.
+    pub(crate) fn stop_organization_of(&mut self, vault: &Hash) {
+        let vault = self.vaults.get(vault);
+        let id = vault.and_then(|vault| vault.state.genesis().organization);
+        if let Some(org) = id.and_then(|id| self.organizations.get_mut(&id)) {
+            org.data.diverged = true;
+        }
     }
 
     /// Fetches new states, unless this is the version that is already known.
@@ -566,6 +589,7 @@ impl Client {
                 && !known.data.diverged
                 && version.is_some()
                 && known.data.version == version
+                && known.state.states().any(|s| s.hash() == *confirmed)
             {
                 return Ok(());
             }
@@ -580,7 +604,11 @@ impl Client {
             Some(known) => {
                 let mut organization = (*known.state).clone();
                 let result = organization.advance(&states, &approvals, Some(confirmed));
-                if matches!(result, Err(vault_state::Error::DivergedOrganization)) {
+                // Another device of the user knows a state that is not there.
+                let is_missing = |s: &Organization| s.states().all(|s| s.hash() != *confirmed);
+                if matches!(result, Err(vault_state::Error::DivergedOrganization))
+                    || result.is_err() && is_missing(&organization)
+                {
                     if let Some(org) = self.organizations.get_mut(id) {
                         org.data.diverged = true;
                     }

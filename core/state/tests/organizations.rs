@@ -570,6 +570,7 @@ fn a_removed_member_cannot_write() {
     let result = other.accept(&sign_manifest(&fork, MEMBER), &[], &[], Some(&organization));
     let expected = Outcome::Fork {
         signer_may_write: false,
+        common_epoch: 1,
     };
     assert_eq!(result, Ok(expected));
 }

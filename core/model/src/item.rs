@@ -65,6 +65,11 @@ impl Item {
             .filter_map(|name| Some((name.as_str(), self.get(name)?)))
     }
 
+    /// Names of all fields, also of those that were removed.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.fields.keys().map(String::as_str)
+    }
+
     /// Older values of a field, newest first.
     pub fn history(&self, name: &str) -> impl Iterator<Item = (&Clock, &Value)> {
         self.fields

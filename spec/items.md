@@ -100,7 +100,7 @@ The file is cut into blocks of 2^20 - 4 bytes. The last one may be shorter, and 
 
 Every vault has an item with the id zero and the type `vault`. Its `title` is the name of the vault.
 
-The fields `emergency.<hash>`, `key.outdated` and `key.replaced` of this item belong to [emergency access](keys.md#10-emergency-access).
+The fields `emergency.<hash>`, `key.revoked.<id>` and `key.replaced` of this item belong to [emergency access](keys.md#10-emergency-access).
 
 The first vault of an account is its home vault. In the item with the id zero it has the field `home` with an empty text. A client only treats a vault as home if the user is its only member, and never shares it. It contains two more kinds of data:
 

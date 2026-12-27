@@ -11,9 +11,7 @@ use crate::client::now;
 use crate::organizations::current_members;
 use crate::store::Store;
 use crate::transport::{Transport, all_pages, call};
-use crate::vault::{
-    ABOUT, Change, KEY_OUTDATED, KEY_REPLACED, LocalVault, Prepared, Received, own_grant,
-};
+use crate::vault::{ABOUT, Change, KEY_REPLACED, LocalVault, Prepared, Received, own_grant};
 use crate::{Client, Error, Person};
 
 const ATTEMPTS: usize = 5;
@@ -170,10 +168,27 @@ impl Client {
             match result {
                 Ok(()) => {}
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
-                Err(error) => report.problems.push((id, error)),
+                Err(error) => {
+                    if matches!(
+                        error,
+                        Error::State(vault_state::Error::DivergedOrganization)
+                    ) {
+                        self.stop_organization_of(&id);
+                    }
+                    report.problems.push((id, error));
+                }
             }
             if Some(id) == home {
                 self.sync_organizations(&mut report)?;
+                // The newest states are remembered there.
+                let has_problem = report.problems.iter().any(|(problem, _)| *problem == id);
+                if !has_problem && self.vault(&id)?.has_changes() {
+                    match self.sync_vault(&id) {
+                        Ok(()) => {}
+                        Err(Error::Network(e)) => return Err(Error::Network(e)),
+                        Err(error) => report.problems.push((id, error)),
+                    }
+                }
             }
         }
 
@@ -417,7 +432,7 @@ impl Client {
 
     /// Only the owner knows who had access in an emergency.
     fn needs_new_key(&self, vault: &LocalVault) -> bool {
-        vault.owner() == Some(&self.fingerprint()) && vault.needs_new_key()
+        vault.owner() == Some(&self.fingerprint()) && vault.outdated_key().is_some()
     }
 
     /// Publishes a change of the members. `keys` are the keys of everyone who
@@ -430,12 +445,11 @@ impl Client {
     ) -> Result<(), Error> {
         let vault = self.vaults.get(id).ok_or(Error::NotFound)?;
         if change.new_key
-            && vault.needs_new_key()
+            && let Some(replaced) = vault.outdated_key()
             && let Some(about) = vault.item(&ABOUT)
-            && let Some(outdated) = about.get(KEY_OUTDATED).cloned()
         {
             let mut about = about.clone();
-            ItemWriter::new(&mut about, &mut self.clock).set(KEY_REPLACED, outdated)?;
+            ItemWriter::new(&mut about, &mut self.clock).set(KEY_REPLACED, replaced)?;
             change.about = Some(about);
         }
         let prepared = vault.prepare(&self.store, &self.identity, change, now())?;

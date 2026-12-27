@@ -3814,6 +3814,64 @@ fn pull(hostile: &HostileServer, vault: &Hash) -> serde_json::Value {
 }
 
 #[test]
+fn devices_lead_each_other_to_the_same_history_of_an_organization() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut owner, kit) = register(&server, "ada@example.org");
+    let (mut admin, _) = register(&server, "ben@example.org");
+    let (mut member, _) = register(&server, "cleo@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    admit(&mut owner, &mut admin, OrgRole::Admin);
+    admit(&mut owner, &mut member, OrgRole::Member);
+    sync(&mut admin);
+    let vault = owner.create_organization_vault(&id, "Servers").unwrap();
+    owner
+        .share_organization_vault(&vault, &own_id(&admin), Role::Write)
+        .unwrap();
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut second);
+    server.url = direct;
+    let (ben, cleo) = (own_id(&admin), own_id(&member));
+    let old = server.remember("old.db");
+    owner.remove_organization_member(&id, &ben).unwrap();
+    sync(&mut owner);
+    let new_vault = pull(&hostile, &vault);
+    let new = server.remember("new.db");
+
+    // The removed admin goes on in another history.
+    server.show(&old);
+    admin.remove_organization_member(&id, &cleo).unwrap();
+    sync(&mut second);
+    assert_eq!(organization(&second).members.len(), 2);
+    // The vault gives it away.
+    freeze(&hostile, &vault, new_vault);
+    let problems = second.sync().unwrap().problems;
+    assert!(!problems.is_empty());
+    assert!(organization(&second).diverged, "{problems:?}");
+
+    // New devices do not start with it.
+    let call = api::GetOrganization {
+        org_id: id.into(),
+        known: 0,
+        invitation: None,
+    };
+    let hidden = serde_json::to_value(hostile.call(&call).unwrap()).unwrap();
+    server.show(&new);
+    hostile.handle(move |name, request, forward| {
+        if name == "organization/get" {
+            return hidden.clone();
+        }
+        forward(request)
+    });
+    server.url = hostile.url.clone();
+    let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert!(!third.sync().unwrap().problems.is_empty());
+    assert!(third.organizations().iter().all(|org| !org.available));
+    assert!(third.vaults().iter().all(|v| v.id != vault));
+}
+
+#[test]
 fn hidden_settings_give_no_emergency_access() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
@@ -3881,6 +3939,104 @@ fn hidden_settings_give_no_emergency_access() {
     fourth.sync().unwrap();
     assert!(fourth.emergency_contacts()[0].needs_confirmation);
     assert_eq!(server.count(given), 0);
+}
+
+#[test]
+fn newer_settings_end_with_an_older_revocation() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+    let (mut first, kit) = register(&server, "ada@example.org");
+    server.url = direct;
+    let (_bob, _) = register(&server, "bob@example.org");
+    let person = first.find_person("bob@example.org").unwrap();
+    first.add_contact(&person).unwrap();
+    let family = first.create_vault("Family").unwrap();
+    let home = first.home().unwrap();
+    let settings = |days| EmergencySettings {
+        days,
+        vaults: vec![family],
+    };
+    let bob_id = person.user_id;
+    first
+        .set_emergency_access(&bob_id, Some(settings(7)))
+        .unwrap();
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let given = "SELECT count(*) FROM emergency";
+
+    // Neither device knows what the other one does. The changes happen in both
+    // orders.
+    for is_last in [true, false] {
+        let copies = ["a.db", "b.db"].map(|name| server.remember(&format!("{is_last}-{name}")));
+        let mut newer = serde_json::Value::Null;
+        for is_change in [is_last, !is_last] {
+            server.show(&copies[usize::from(is_change)]);
+            if is_change {
+                first
+                    .set_emergency_access(&bob_id, Some(settings(30)))
+                    .unwrap();
+                newer = pull(&hostile, &home);
+            } else {
+                second.set_emergency_access(&bob_id, None).unwrap();
+            }
+        }
+        server.show(&copies[1]);
+        sync(&mut second);
+
+        // The server hides that from a new device, except for the new key.
+        freeze(&hostile, &home, newer);
+        let database = rusqlite::Connection::open(&server.database).unwrap();
+        database.execute("DELETE FROM emergency", []).unwrap();
+        let direct = std::mem::replace(&mut server.url, hostile.url.clone());
+        let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
+        third.sync().unwrap();
+        let contact = third.emergency_contacts().remove(0);
+        assert!(!contact.active && contact.needs_confirmation);
+        assert_eq!(server.count(given), 0);
+        server.url = direct;
+        hostile.behave();
+        sync(&mut first);
+        first
+            .set_emergency_access(&bob_id, Some(settings(7)))
+            .unwrap();
+        assert_eq!(server.count(given), 1);
+        sync(&mut second);
+    }
+}
+
+#[test]
+fn contacts_that_were_added_twice_lose_access_together() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut first, kit) = register(&server, "ada@example.org");
+    let (_bob, _) = register(&server, "bob@example.org");
+    let person = first.find_person("bob@example.org").unwrap();
+    let family = first.create_vault("Family").unwrap();
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let copies = ["a.db", "b.db"].map(|name| server.remember(name));
+    for (client, copy) in [&mut first, &mut second].into_iter().zip(&copies) {
+        server.show(copy);
+        client.add_contact(&person).unwrap();
+        let settings = EmergencySettings {
+            days: 7,
+            vaults: vec![family],
+        };
+        client
+            .set_emergency_access(&person.user_id, Some(settings))
+            .unwrap();
+    }
+    server.show(&copies[0]);
+    sync(&mut second);
+    assert_eq!(second.contacts().len(), 2);
+
+    let epoch = || server.count("SELECT max(key_epoch) FROM grants");
+    let old = epoch();
+    second.set_emergency_access(&person.user_id, None).unwrap();
+    assert!(second.emergency_contacts().is_empty());
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 0);
+    assert_eq!(epoch(), old + 1);
+    let contact = second.contacts().remove(0);
+    second.remove_contact(&contact).unwrap();
+    assert!(second.contacts().is_empty());
 }
 
 #[test]
@@ -4831,8 +4987,11 @@ fn only_owners_leave_approvals() {
 #[test]
 fn writers_do_not_choose_between_two_new_keys() {
     let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
     let (mut ada, kit) = register(&server, "ada@example.org");
+    let direct = std::mem::replace(&mut server.url, hostile.url.clone());
     let (mut ben, _) = register(&server, "ben@example.org");
+    server.url = direct;
     let (mut bob, _) = register(&server, "bob@example.org");
     introduce(&mut ada, &mut ben);
     introduce(&mut ada, &mut bob);
@@ -4861,6 +5020,29 @@ fn writers_do_not_choose_between_two_new_keys() {
     server.show(&copies[0]);
     let problems = ben.sync().unwrap().problems;
     assert!(matches!(problems[..], [(_, Error::VaultFork(_))]));
+    // Nor if the server claims that both histories have the same new key.
+    hostile.handle(move |name, request, forward| {
+        let mut answer = forward(request);
+        if name == "vault/pull"
+            && let Ok(head) = serde_json::from_value::<api::Hash>(request["known"].clone())
+        {
+            let header = Manifest {
+                vault_id: family,
+                seq: 1000,
+                key_epoch: 1,
+                parents: vec![head.0],
+                items_root: [0; 32],
+                list_number: 1,
+                list_hash: [0; 32],
+            };
+            let header = serde_json::to_value(api::Bytes::from(header.encode())).unwrap();
+            answer["headers"].as_array_mut().unwrap().push(header);
+        }
+        answer
+    });
+    let problems = ben.sync().unwrap().problems;
+    assert!(matches!(problems[..], [(_, Error::VaultFork(_))]));
+    hostile.behave();
     // The owner can settle it.
     sync(&mut ada);
     sync(&mut ben);
