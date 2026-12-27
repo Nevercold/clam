@@ -100,6 +100,8 @@ The file is cut into blocks of 2^20 - 4 bytes. The last one may be shorter, and 
 
 Every vault has an item with the id zero and the type `vault`. Its `title` is the name of the vault.
 
+The fields `emergency.<hash>`, `key.outdated` and `key.replaced` of this item belong to [emergency access](keys.md#10-emergency-access).
+
 The first vault of an account is its home vault. In the item with the id zero it has the field `home` with an empty text. A client only treats a vault as home if the user is its only member, and never shares it. It contains two more kinds of data:
 
 - Pinned contacts, as items of the type `contact` with the fields `email` (text), `user_id` and `fingerprint` (bytes). All devices of a user therefore trust the same contacts, and the server cannot change them. If a contact has [emergency access](keys.md#10-emergency-access), the item also has the fields `emergency.days` (unsigned integer), `emergency.vaults` (array of `vault_id`s) and `emergency.grant` (bytes).

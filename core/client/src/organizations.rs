@@ -59,7 +59,8 @@ pub(crate) struct Org {
 }
 
 impl Org {
-    /// Nobody can tell which of two histories is the right one.
+    /// Nobody can tell which of two histories is the right one. As long as the
+    /// server does not have ours, nothing is changed.
     fn require_one_history(&self) -> Result<(), Error> {
         if self.data.diverged {
             return Err(vault_state::Error::DivergedOrganization.into());
@@ -90,8 +91,8 @@ pub struct OrganizationInfo {
     /// False if the server no longer offers it, for example because someone
     /// removed the user.
     pub available: bool,
-    /// Whether there are two histories. The user has to forget the
-    /// organization and join it again then.
+    /// Whether the server has another history. If it does not come back to the
+    /// one of this device, the user has to join again.
     pub diverged: bool,
     pub members: Vec<OrgPerson>,
     /// People who have used an invitation of the user.
@@ -546,7 +547,6 @@ impl Client {
     ) -> Result<(), Error> {
         let known = self.organizations.get(id);
         if let Some(known) = known {
-            known.require_one_history()?;
             if self.state.offer_files {
                 let request = api::UpdateOrganization {
                     org_id: (*id).into(),
@@ -562,7 +562,11 @@ impl Client {
                         other?;
                     }
                 }
-            } else if known.data.available && version.is_some() && known.data.version == version {
+            } else if known.data.available
+                && !known.data.diverged
+                && version.is_some()
+                && known.data.version == version
+            {
                 return Ok(());
             }
         }
@@ -577,13 +581,6 @@ impl Client {
                 let mut organization = (*known.state).clone();
                 let result = organization.advance(&states, &approvals, Some(confirmed));
                 if matches!(result, Err(vault_state::Error::DivergedOrganization)) {
-                    // The answer only has what follows our newest state.
-                    let all = self.fetch_organization(id, 0, None)?;
-                    let (states, approvals) =
-                        (decode_all(&all.states)?, decode_all(&all.approvals)?);
-                    if !organization.is_contradicted_by(&states, &approvals) {
-                        return Err(vault_state::Error::DivergedOrganization.into());
-                    }
                     if let Some(org) = self.organizations.get_mut(id) {
                         org.data.diverged = true;
                     }
@@ -768,6 +765,7 @@ impl Client {
         }
         let keys = self.keys_for(id, &members)?;
         let change = Change {
+            about: None,
             members: Some(members),
             new_key: true,
             root: None,
@@ -968,6 +966,7 @@ impl Client {
             vault.organization = Some(advanced.clone());
             let keys = self.org_bundles(id, &new)?;
             let change = Change {
+                about: None,
                 new_key: old.iter().any(|owner| !new.contains(owner)),
                 members: Some(new),
                 root: None,
@@ -1826,6 +1825,7 @@ impl Client {
         let bundles = self.org_bundles(id, &members)?;
         self.vaults.insert(*vault_id, vault);
         let change = Change {
+            about: None,
             members: Some(members),
             new_key: true,
             root: Some(keys),

@@ -3758,8 +3758,6 @@ fn two_histories_of_an_organization_stop_all_changes() {
     };
     server.show(&new);
     assert_eq!(second.sync().unwrap().problems.len(), 1);
-    // It does not help to hide one of them again.
-    server.show(&hidden);
     let Device { directory, client } = second;
     drop(client);
     let mut second = Client::unlock(directory.path(), PASSWORD).unwrap();
@@ -3778,9 +3776,18 @@ fn two_histories_of_an_organization_stop_all_changes() {
     assert!(diverged(second.cancel_invitation(&id, &[1; 16])));
     assert!(diverged(second.set_provisioning(&id, true).map(|_| ())));
 
-    // The only way out is to start again.
     let info = organization(&second);
     assert!(info.diverged && !info.available);
+
+    // The server alone cannot make that last.
+    server.show(&hidden);
+    sync(&mut second);
+    let info = organization(&second);
+    assert!(!info.diverged && info.available);
+
+    // Otherwise the user has to start again.
+    server.show(&new);
+    assert_eq!(second.sync().unwrap().problems.len(), 1);
     second.leave_organization(&id).unwrap();
     assert!(second.organizations().is_empty());
     assert!(second.sync().unwrap().problems.is_empty());
@@ -3828,7 +3835,7 @@ fn hidden_settings_give_no_emergency_access() {
     sync(&mut second);
     assert!(second.emergency_contacts()[0].active);
     let home = creator.home().unwrap();
-    let old = pull(&hostile, &home);
+    let first = pull(&hostile, &home);
 
     server.url = direct;
     let mut third = sign_in(&server, "ada@example.org", &kit.secret_key);
@@ -3836,7 +3843,7 @@ fn hidden_settings_give_no_emergency_access() {
     // The access was changed, and then taken back.
     for (settings, expected) in [(Some(settings(30)), 1), (None, 0)] {
         third.set_emergency_access(&bob_id, settings).unwrap();
-        freeze(&hostile, &home, old.clone());
+        freeze(&hostile, &home, first.clone());
         let database = rusqlite::Connection::open(&server.database).unwrap();
         for client in [&mut creator, &mut second] {
             database.execute("DELETE FROM emergency", []).unwrap();
@@ -3853,10 +3860,31 @@ fn hidden_settings_give_no_emergency_access() {
         sync(client);
         assert!(client.emergency_contacts().is_empty());
     }
+
+    // One device takes back settings that another has replaced.
+    creator
+        .set_emergency_access(&bob_id, Some(settings(7)))
+        .unwrap();
+    let first = pull(&hostile, &home);
+    third
+        .set_emergency_access(&bob_id, Some(settings(30)))
+        .unwrap();
+    let newer = pull(&hostile, &home);
+    freeze(&hostile, &home, first.clone());
+    creator.set_emergency_access(&bob_id, None).unwrap_err();
+    // Whoever has seen the newer ones does not go on with them.
+    freeze(&hostile, &home, newer);
+    server.url = hostile.url.clone();
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    database.execute("DELETE FROM emergency", []).unwrap();
+    let mut fourth = sign_in(&server, "ada@example.org", &kit.secret_key);
+    fourth.sync().unwrap();
+    assert!(fourth.emergency_contacts()[0].needs_confirmation);
+    assert_eq!(server.count(given), 0);
 }
 
 #[test]
-fn contacts_with_a_new_identity_keep_their_emergency_access() {
+fn contacts_with_a_new_identity_lose_their_emergency_access() {
     let server = Server::new(RegistrationMode::Open);
     let (mut ada, _) = register(&server, "ada@example.org");
     let (mut bob, _) = register(&server, "bob@example.org");
@@ -3878,7 +3906,8 @@ fn contacts_with_a_new_identity_keep_their_emergency_access() {
     let person = ada.find_person("bob@example.org").unwrap();
     ada.add_contact(&person).unwrap();
     sync(&mut ada);
-    assert!(ada.emergency_contacts()[0].active);
+    assert!(ada.emergency_contacts().is_empty());
+    assert_eq!(server.count("SELECT count(*) FROM emergency"), 0);
     // Someone else may have the old identity.
     assert_eq!(epoch(), old + 1);
     sync(&mut ada);
@@ -3910,6 +3939,9 @@ fn keys_are_replaced_after_a_lost_connection() {
     });
     assert!(ada.set_emergency_access(&bob_id, None).is_err());
     assert_eq!(epoch(), old);
+    // The app shows it as long as the server refuses the new key.
+    add_login(&mut ada, &family, "Router", "x");
+    assert!(ada.sync().is_err() || ada.sync().is_ok_and(|r| !r.problems.is_empty()));
     hostile.behave();
     let Device { directory, client } = ada;
     drop(client);
@@ -4794,4 +4826,43 @@ fn only_owners_leave_approvals() {
     hostile.call(&update).unwrap();
     assert_eq!(server.count("SELECT count(*) FROM org_approvals"), 0);
     sync(&mut owner);
+}
+
+#[test]
+fn writers_do_not_choose_between_two_new_keys() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut bob, _) = register(&server, "bob@example.org");
+    introduce(&mut ada, &mut ben);
+    introduce(&mut ada, &mut bob);
+    let family = ada.create_vault("Family").unwrap();
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    let bob_id = ada.find_person("bob@example.org").unwrap().user_id;
+    ada.set_emergency_access(&bob_id, Some(settings)).unwrap();
+    let mut other = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ben);
+
+    // Each device gives the vault a new key.
+    let copies = ["first.db", "second.db"].map(|name| server.remember(name));
+    server.show(&copies[0]);
+    other.set_emergency_access(&bob_id, None).unwrap();
+    server.show(&copies[1]);
+    ada.set_emergency_access(&bob_id, None).unwrap();
+    add_login(&mut ada, &family, "Router", "x");
+    sync(&mut ada);
+    sync(&mut ben);
+
+    server.show(&copies[0]);
+    let problems = ben.sync().unwrap().problems;
+    assert!(matches!(problems[..], [(_, Error::VaultFork(_))]));
+    // The owner can settle it.
+    sync(&mut ada);
+    sync(&mut ben);
+    assert_eq!(titles(&ben, &family), ["Router"]);
 }

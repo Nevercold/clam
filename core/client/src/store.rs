@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -74,9 +74,6 @@ pub(crate) struct State {
     /// From the last sync.
     #[serde(default)]
     pub emergency: Emergency,
-    /// Vaults that an emergency contact has lost, until they have a new key.
-    #[serde(default)]
-    pub outdated_keys: BTreeSet<Hash>,
     /// Whether the server may have lost something that this device has.
     #[serde(default)]
     pub offer_files: bool,

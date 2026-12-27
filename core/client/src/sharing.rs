@@ -151,15 +151,20 @@ impl Client {
     }
 
     /// Trusts a person after the user has compared the fingerprint. Replaces
-    /// an older identity of the same person. Emergency access goes on with the
-    /// new one, and with new keys, because someone else may have the old one.
+    /// an older identity of the same person. That ends their emergency access,
+    /// because this device may not know the newest settings.
     pub fn add_contact(&mut self, person: &Person) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
         let existing = self
             .contacts()
             .into_iter()
             .find(|c| c.person.user_id == person.user_id || c.person.email == person.email);
-        let id = match &existing {
+        if let Some(contact) = &existing
+            && contact.person.fingerprint != person.fingerprint
+        {
+            self.write_emergency_access(&home, contact, None)?;
+        }
+        let id = match existing {
             Some(contact) => contact.item_id,
             None => vault_crypto::random()?,
         };
@@ -168,22 +173,16 @@ impl Client {
             item.set_text("email", &person.email)?;
             item.set("user_id", Value::Bytes(person.user_id.to_vec()))?;
             item.set("fingerprint", Value::Bytes(person.fingerprint.to_vec()))
-        })?;
-        match &existing {
-            Some(contact)
-                if contact.emergency.is_some()
-                    && contact.person.fingerprint != person.fingerprint =>
-            {
-                self.write_emergency_access(&home, contact, person, contact.emergency.as_ref())
-            }
-            _ => Ok(()),
-        }
+        })
     }
 
     pub fn remove_contact(&mut self, contact: &Contact) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
         if contact.emergency.is_some() {
             self.set_emergency_access(&contact.person.user_id, None)?;
+        } else {
+            // There may be settings that this device does not know.
+            self.write_emergency_access(&home, contact, None)?;
         }
         self.delete_item(&home, &contact.item_id)
     }
@@ -450,6 +449,7 @@ impl Client {
                 keys.insert(member.user_id, bundle.clone());
             }
             let change = Change {
+                about: None,
                 members: Some(members),
                 new_key,
                 root: None,

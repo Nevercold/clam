@@ -108,7 +108,7 @@ For a manifest M with parents P:
 | --- | --- |
 | M1 | `parents` is empty if and only if `seq` = 1 |
 | M2 | `seq` = max(P.seq) + 1 |
-| M3 | `key_epoch` ≥ max(P.key_epoch) |
+| M3 | `key_epoch` ≥ max(P.key_epoch), and at most one more. The first one is 1. |
 | M4 | member list number ≥ max(P.number) |
 | M5 | more than one parent only in a merge (section 7). Binds writers; readers cannot check it. |
 
@@ -163,6 +163,8 @@ If the manifest of the server names a member list that the client knows by numbe
 
 Otherwise nothing happens, and the client reports the fork to the user. So writers wait for a manager if someone went on with an old history after they were removed.
 
+In vaults of organizations, someone who has left the organization may not write either. If neither head counts, only a new vault with a copy of the items helps.
+
 This has two limits:
 
 - Only the signer of a head counts. If someone who may write has added to a change of a former member without knowing about the removal, that change stays. It cannot be told apart from one that was made before the removal.
@@ -173,7 +175,7 @@ To merge, or to end a history, the client signs a manifest with both heads as `p
 A former member may know the `vault_key` of either side:
 
 - Managers and owners create a new `vault_key` with an epoch above both, and send it to all members of the newest list. In organizations, only those get it who are still in the organization.
-- Writers use the `vault_key` of the history with the newest member list, if no other epoch is higher. If both have this list, they use the higher epoch. Otherwise they wait for a manager.
+- Writers use the `vault_key` of the history that has the newest member list, if the other one still has the `key_epoch` of the last common state. Otherwise they wait for a manager, because each of two new keys may be meant to keep out someone who knows the other one.
 
 Items that were encrypted with another `vault_key` are encrypted again.
 
@@ -272,6 +274,7 @@ The cases are implemented in `core/state/tests/state_model.rs`. Encoded objects 
 10. An account state with a returning `device_id` or a lower OPAQUE level.
 11. Member lists out of order, with the number 0 or sent twice, from the server and from storage.
 12. A fork that names an unknown member list, or a known one with another hash.
+13. A `key_epoch` that skips numbers.
 
 ## 12. Open questions
 

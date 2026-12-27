@@ -6,11 +6,14 @@ use vault_protocol as api;
 use vault_protocol::{ErrorCode, MAX_BLOB, MAX_FETCH};
 use vault_state::{Genesis, Hash, Id, MemberList, Role, Signed};
 
+use crate::client::ItemWriter;
 use crate::client::now;
 use crate::organizations::current_members;
 use crate::store::Store;
 use crate::transport::{Transport, all_pages, call};
-use crate::vault::{ABOUT, Change, LocalVault, Prepared, Received, own_grant};
+use crate::vault::{
+    ABOUT, Change, KEY_OUTDATED, KEY_REPLACED, LocalVault, Prepared, Received, own_grant,
+};
 use crate::{Client, Error, Person};
 
 const ATTEMPTS: usize = 5;
@@ -386,12 +389,22 @@ impl Client {
     /// Publishes local changes. Fails with `Conflict` if the server has newer
     /// ones.
     fn publish(&mut self, id: &Hash) -> Result<(), Error> {
-        if !self.vault(id)?.has_changes() {
+        let needs_work = |vault: &LocalVault| vault.has_changes() || self.needs_new_key(vault);
+        if !needs_work(self.vault(id)?) {
             return Ok(());
         }
         // Someone who has left may have chosen the current key.
         self.renew_org_vault(id)?;
         let vault = self.vault(id)?;
+        if self.needs_new_key(vault) {
+            // Nothing is written with the old key anymore.
+            let keys = self.member_keys(id)?;
+            let change = Change {
+                new_key: true,
+                ..Change::default()
+            };
+            return self.publish_members(id, change, &keys);
+        }
         if !vault.has_changes() {
             return Ok(());
         }
@@ -402,15 +415,29 @@ impl Client {
         self.commit(id, prepared, Vec::new())
     }
 
+    /// Only the owner knows who had access in an emergency.
+    fn needs_new_key(&self, vault: &LocalVault) -> bool {
+        vault.owner() == Some(&self.fingerprint()) && vault.needs_new_key()
+    }
+
     /// Publishes a change of the members. `keys` are the keys of everyone who
     /// needs a new share.
     pub(crate) fn publish_members(
         &mut self,
         id: &Hash,
-        change: Change,
+        mut change: Change,
         keys: &BTreeMap<Id, KeyBundle>,
     ) -> Result<(), Error> {
-        let vault = self.vault(id)?;
+        let vault = self.vaults.get(id).ok_or(Error::NotFound)?;
+        if change.new_key
+            && vault.needs_new_key()
+            && let Some(about) = vault.item(&ABOUT)
+            && let Some(outdated) = about.get(KEY_OUTDATED).cloned()
+        {
+            let mut about = about.clone();
+            ItemWriter::new(&mut about, &mut self.clock).set(KEY_REPLACED, outdated)?;
+            change.about = Some(about);
+        }
         let prepared = vault.prepare(&self.store, &self.identity, change, now())?;
         let mut grants = vault.shares(&self.identity, &prepared, keys)?;
         grants.push(vault.own_grant(&prepared, &self.keys())?);

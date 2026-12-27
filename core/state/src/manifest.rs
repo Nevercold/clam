@@ -76,10 +76,12 @@ impl Manifest {
 
     /// Checks rules M2 to M4 against all parents.
     pub(crate) fn check_parents(&self, parents: &[&Manifest]) -> Result<(), Error> {
-        let Some(max_seq) = parents.iter().map(|p| p.seq).max() else {
-            return Ok(());
-        };
+        let max_seq = parents.iter().map(|p| p.seq).max().unwrap_or_default();
+        let max_epoch = parents.iter().map(|p| p.key_epoch).max();
+        // Nobody can use up all numbers for new keys.
+        let max_epoch = max_epoch.unwrap_or_default().checked_add(1);
         let valid = Some(self.seq) == max_seq.checked_add(1)
+            && max_epoch.is_none_or(|max| self.key_epoch <= max)
             && parents.iter().all(|p| {
                 self.key_epoch >= p.key_epoch
                     && self.list_number >= p.list_number

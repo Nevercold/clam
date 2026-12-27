@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -352,7 +352,6 @@ impl Client {
                 },
                 vaults: BTreeMap::new(),
                 emergency: api::Emergency::default(),
-                outdated_keys: BTreeSet::new(),
                 offer_files: false,
                 organizations: BTreeMap::new(),
             },
@@ -480,7 +479,6 @@ impl Client {
                 account,
                 vaults: BTreeMap::new(),
                 emergency: api::Emergency::default(),
-                outdated_keys: BTreeSet::new(),
                 offer_files: false,
                 organizations: BTreeMap::new(),
             },
@@ -949,6 +947,7 @@ impl Client {
                 continue;
             }
             let change = Change {
+                about: None,
                 members: None,
                 new_key: true,
                 root: None,

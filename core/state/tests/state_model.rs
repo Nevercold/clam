@@ -269,6 +269,26 @@ fn removed_member_cannot_write_with_the_old_list() {
     );
 }
 
+// Case 13
+
+#[test]
+fn nobody_uses_up_the_epochs() {
+    let f = Fixture::new();
+    let first = f.first();
+    for (epoch, expected) in [
+        (2, Ok(Outcome::Advanced)),
+        (3, Err(Error::InvalidManifest)),
+        (u64::MAX, Err(Error::InvalidManifest)),
+    ] {
+        let next = Manifest {
+            key_epoch: epoch,
+            ..child(&[&first], 1)
+        };
+        let result = f.open(&first).accept(&sign(&next, WRITER), &[], &[], None);
+        assert_eq!(result, expected);
+    }
+}
+
 // Case 12
 
 #[test]

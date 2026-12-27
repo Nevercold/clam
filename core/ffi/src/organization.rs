@@ -98,8 +98,9 @@ pub struct Organization {
     pub allow_export: bool,
     /// False if the user was removed or the organization was deleted.
     pub is_available: bool,
-    /// Whether the server has shown two contradicting histories. The user has
-    /// to remove the organization and join it again then.
+    /// Whether the server shows a history that contradicts the one of this
+    /// device. If that stays, the user has to remove the organization and join
+    /// it again.
     pub is_diverged: bool,
     pub members: Vec<OrganizationMember>,
     /// People who have used an invitation of this user.

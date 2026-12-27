@@ -19,6 +19,9 @@ use crate::store::{Store, VaultData};
 
 /// The item that describes the vault itself.
 pub(crate) const ABOUT: Id = [0; 16];
+/// Fields of [`ABOUT`]. The vault needs a new key until both are the same.
+pub(crate) const KEY_OUTDATED: &str = "key.outdated";
+pub(crate) const KEY_REPLACED: &str = "key.replaced";
 /// How long deleted items can be restored, in milliseconds.
 const RETENTION: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -78,6 +81,8 @@ struct Other {
 pub(crate) struct Change {
     pub members: Option<Vec<Member>>,
     pub new_key: bool,
+    /// Replaces the item [`ABOUT`].
+    pub about: Option<Item>,
     /// Signs the new list if the user does not manage the vault yet.
     pub root: Option<OrgKeys>,
 }
@@ -617,12 +622,31 @@ impl LocalVault {
         self.items.insert(id, item);
     }
 
+    /// Whether someone has lost access to the current key who is not a member.
+    pub fn needs_new_key(&self) -> bool {
+        self.item(&ABOUT).is_some_and(|about| {
+            let outdated = about.get(KEY_OUTDATED);
+            outdated.is_some() && outdated != about.get(KEY_REPLACED)
+        })
+    }
+
+    /// The highest epoch that both histories have in common. `headers` are
+    /// those that only the other one has.
+    fn common_epoch(&self, headers: &[Vec<u8>], head: &Manifest) -> u64 {
+        let headers = headers.iter().filter_map(|h| Manifest::decode(h).ok());
+        let parents = headers.flat_map(|header| header.parents);
+        let parents: HashSet<Hash> = parents.chain(head.parents.iter().copied()).collect();
+        let common = self.state.headers().filter(|(id, _)| parents.contains(*id));
+        common.map(|(_, m)| m.key_epoch).max().unwrap_or_default()
+    }
+
     /// Whether our newest state was signed by someone who may still write
     /// according to `list`.
     fn signer_may_write(&self, list: &MemberList) -> Result<bool, Error> {
         let signed = Signed::decode(&self.manifest.0)?;
         let (_, signer) = signed.verify(Kind::Manifest)?;
-        Ok(list.role_of(&signer) >= Some(Role::Write))
+        let organization = self.organization.as_deref();
+        Ok(self.state.may_write(&signer, list, organization)?)
     }
 
     /// Key and items of a state from the server. After the histories have
@@ -735,12 +759,14 @@ impl LocalVault {
             next_key(our_epoch.max(their_epoch))?
         } else {
             // Those who are not in the newest list may know keys that are not
-            // from its history.
+            // from its history. If both have a new key, each may be meant to
+            // keep out someone who has the other one.
+            let common = self.common_epoch(&headers, &theirs);
             let ours = self.state.members().number == newest.number;
             let theirs = theirs.list_number == newest.number;
-            if theirs && their_epoch >= our_epoch {
+            if theirs && our_epoch == common {
                 (their_epoch, their_key.clone())
-            } else if ours && our_epoch > their_epoch {
+            } else if ours && their_epoch == common {
                 (our_epoch, our_key.clone())
             } else {
                 return Err(Error::VaultFork(*self.id()));
@@ -818,7 +844,8 @@ impl LocalVault {
             key = next_key(epoch)?;
             for (id, entry) in &mut list.entries {
                 // Unreadable items stay as they are.
-                let item = self.items.get(id).filter(|_| !entry.is_purged());
+                let about = change.about.as_ref().filter(|_| *id == ABOUT);
+                let item = about.or(self.items.get(id)).filter(|_| !entry.is_purged());
                 if let Some(item) = item {
                     let revision = next_revision(entry.revision)?;
                     let vault_id = *self.id();

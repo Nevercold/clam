@@ -157,7 +157,10 @@ impl Person {
     }
 
     fn save(&self, tx: &Transaction, org_id: &Hash) -> Result<(), Failure> {
-        if self.user_name.is_empty() {
+        let names = [Some(&self.user_name), self.external_id.as_ref()];
+        let is_hidden = |name: &String| name.contains(api::is_hidden);
+        let is_hidden = names.into_iter().flatten().any(is_hidden);
+        if self.user_name.is_empty() || self.active && is_hidden {
             return Err(Failure::Invalid);
         }
         let taken: bool = tx.query_row(

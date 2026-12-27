@@ -479,28 +479,6 @@ impl Organization {
         self.states().find(|s| s.number == number)
     }
 
-    /// Whether there is another valid successor of one of our states. The
-    /// server alone cannot make one up.
-    pub fn is_contradicted_by(&self, states: &[Signed], approvals: &[Signed]) -> bool {
-        let approvals = approvals.iter().filter_map(|a| verify_approval(a).ok());
-        let approvals: Vec<_> = approvals.collect();
-        states.iter().any(|signed| {
-            let Ok((payload, signer)) = signed.verify(Kind::OrgState) else {
-                return false;
-            };
-            let Ok(other) = OrgState::decode(payload) else {
-                return false;
-            };
-            let previous = self.states().find(|s| Some(s.hash()) == other.previous);
-            other.org_id == self.current.org_id
-                && self.state(other.number).is_some_and(|s| *s != other)
-                && previous.is_some_and(|previous| {
-                    let result = previous.check_successor(&other, &signer, &approvals, false);
-                    result.is_ok()
-                })
-        })
-    }
-
     /// Adopts all of `states`, in strictly ascending order, or none of them.
     /// States that are already known have to be the same.
     pub fn advance(

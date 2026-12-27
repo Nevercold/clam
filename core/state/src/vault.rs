@@ -130,6 +130,19 @@ impl Vault {
         &self.list
     }
 
+    /// Whether someone may write according to a member list, and has not left
+    /// the organization since.
+    pub fn may_write(
+        &self,
+        signer: &Hash,
+        list: &MemberList,
+        organization: Option<&Organization>,
+    ) -> Result<bool, Error> {
+        let organization = self.genesis.organization(organization)?;
+        Ok(is_current(signer, &list.vault_id, organization)
+            && list.role_of(signer) >= Some(Role::Write))
+    }
+
     /// Evaluates a manifest from the server. `headers` are manifest payloads
     /// between our history and the new manifest, in any order. State changes
     /// only if the result is [`Outcome::Advanced`].
@@ -178,13 +191,20 @@ impl Vault {
         }
 
         let list = MemberList::advance(&self.genesis, Some(&self.list), lists, organization)?;
+        let may_write = self.may_write(&signer, &list, organization)?;
         let organization = self.genesis.organization(organization)?;
         let is_current = is_current(&signer, &new.vault_id, organization);
         let (visited, reached) = walk(&self.history, new_hash, new.clone(), headers)?;
         if !reached.contains(&self.head) && !replace {
-            check_list_name(&new, &[&list, &self.list])?;
+            let known = lists.iter().map(|signed| {
+                let (payload, _) = signed.verify(Kind::MemberList)?;
+                MemberList::decode(payload)
+            });
+            let mut known = known.collect::<Result<Vec<_>, _>>()?;
+            known.extend([list, self.list.clone()]);
+            check_list_name(&new, &known)?;
             return Ok(Outcome::Fork {
-                signer_may_write: is_current && list.role_of(&signer) >= Some(Role::Write),
+                signer_may_write: may_write,
             });
         }
         check_authority(&new, &signer, &list)?;
@@ -252,12 +272,9 @@ fn is_current(signer: &Hash, vault_id: &Hash, organization: Option<&Organization
 }
 
 /// Whether a manifest names one of these lists if it has the same number, and
-/// no newer one than the first of them.
-fn check_list_name(manifest: &Manifest, lists: &[&MemberList]) -> Result<(), Error> {
-    if lists
-        .first()
-        .is_some_and(|newest| manifest.list_number > newest.number)
-    {
+/// none that is newer than all of them.
+fn check_list_name(manifest: &Manifest, lists: &[MemberList]) -> Result<(), Error> {
+    if lists.iter().all(|l| manifest.list_number > l.number) {
         return Err(Error::MissingMemberList);
     }
     let mut same = lists.iter().filter(|l| l.number == manifest.list_number);
