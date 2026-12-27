@@ -37,7 +37,7 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 
 The Docker image sets its own paths and listens on all interfaces of the container.
 
-With `VAULT_BEHIND_PROXY`, the server believes one proxy on the same machine or in a private network, and takes the last address in the header. With `VAULT_TRUSTED_PROXIES`, it believes only those, and takes the last address that is not one of them. Anyone else who can reach the server from a trusted network can choose their own address and avoid the rate limits, so do not let them. The proxy has to add the address of the client to the header:
+With `VAULT_BEHIND_PROXY`, the server believes one proxy on the same machine or in a private network, and takes the last address in the header. With `VAULT_TRUSTED_PROXIES`, it believes only those, and takes the last address that is not one of them. Anyone else who can reach the server from a trusted network can choose their own address and avoid the rate limits, so do not let them. If other machines or containers are in the same private network, name the proxy with `VAULT_TRUSTED_PROXIES`. The proxy has to add the address of the client to the header:
 
 ```
 # Caddy does it without a setting.

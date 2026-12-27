@@ -190,22 +190,27 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 
 | Limit | Value |
 | --- | --- |
-| Logins per email address and client address | 10 per minute |
-| Logins per email address | 100 per minute. Clients that have logged in to the account within 30 days do not count, as long as the server was not restarted |
-| Calls without a session per client address | 60 per minute |
+| Logins per email address and network | 10 per minute |
+| Logins per email address | 100 per minute. The last 10 networks from which someone has logged in to the account within 30 days do not count, as long as the server was not restarted |
+| Calls without a session | 60 per minute for a client address, and 600 for its network |
 | Open `changes` calls per user | 50 |
-| Unknown tokens per client address | 300 per minute |
-| Memory for calls with a session that are not complete | 1 GiB. A user can use a quarter of what is free, and always 512 KiB |
-| Memory for calls without a session that are not complete | 512 MiB. A client address can use a quarter of what is free, and always 512 KiB |
+| Unknown tokens per network | 300 per minute. After that, the server looks up one token after the other for the network, so valid ones still work |
+| Memory for calls with a session and their answers | 1 GiB, and a quarter of it for one user |
+| Memory for calls without a session | 512 MiB, and a quarter of it for one network |
 | Hashes in one list of blobs | 200,000 |
-| Open connections, or open requests behind a proxy | 10,000, and 500 per client address |
+| Open connections, or open requests behind a proxy | 10,000. Without a session, 500 for a client address |
 | Time for the headers of a request | 60 seconds |
 | Time for a body | 30 seconds, and one more for each 16 KiB that have arrived, but at most one for each 64 KiB that the call allows |
+| Time that a client can let the server wait while it takes an answer | 60 seconds, and one more for each 8 KiB it has taken |
 | States, member lists, manifests, grants, approvals and emergency access per account | 128 MiB |
 
-IPv6 addresses count as the same client if their first 64 bits are the same.
+IPv6 addresses count as the same client if their first 64 bits are the same, and as the same network if their first 48 bits are. An IPv4 address is a network of its own.
 
-If all connections are in use, a new one takes the place of another one. The server ends the oldest one without a session from the network that has the most, where IPv6 addresses belong together if their first 48 bits are the same. Connections with a session only end if there are no others.
+A new connection always gets a place. If an address already has 500 without a session, the new one takes the place of the oldest one. If all are in use, the server ends the oldest one of the network that has the most. A fifth of the places is only for connections without a session. If more than the rest have one, the user with the most loses their oldest one.
+
+When the memory is full, the server ends the largest call of whoever uses the most. A call that would make its own user the one with the most fails with `too_many_requests`.
+
+`vault/blobs/get` refuses a list that names the same blob twice.
 
 The admin can also limit the storage of each account. The item lists and blobs of a vault count for its owner. The members of an organization share the sum of their limits for its vaults, as soon as they have called `organization/get` for it themselves. Each user only counts for the first 10 organizations. A user can also create 10 organizations, and another one fails with `storage_full`. Requests that add up to 256 KiB may exceed the limit by 10 percent, so that passwords can be saved when attachments have filled it. Blobs that are not referred to only count towards a second limit, which is twice as high and includes everything. A request that needs no additional space always succeeds.
 

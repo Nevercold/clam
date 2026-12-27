@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Transaction;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use vault_crypto::opaque::{PendingLogin, Server as Opaque};
-use vault_http::{Proxies, RateLimit};
+use vault_http::{Proxies, RateLimit, site};
 use vault_protocol::{ErrorCode, RegistrationMode};
 use vault_sso::Verifier;
 use vault_state::{Hash, Id};
@@ -31,18 +31,16 @@ pub struct Config {
 
 /// How long blobs stay that nothing refers to, in seconds.
 pub(crate) const RETENTION: i64 = 30 * 24 * 60 * 60;
-/// For requests that are not complete yet, without and with a session.
+/// For requests and answers on their way, without and with a session.
 const PUBLIC_MEMORY: usize = 512 << 20;
 const MEMORY: usize = 1 << 30;
-/// What each client and each user can always use of it.
-const GUARANTEED_MEMORY: usize = 512 << 10;
 
 /// A login between its two steps.
 pub(crate) struct LoginAttempt {
     /// `None` for accounts that do not exist.
     pub user_id: Option<Id>,
     pub state: PendingLogin,
-    /// Email address and client address.
+    /// Email address, and the site it comes from.
     pub client: (String, IpAddr),
 }
 
@@ -55,15 +53,19 @@ pub struct App {
     pub(crate) challenges: Pending<Hash, Id>,
     pub(crate) pairings: Pairings,
     pub(crate) verifier: Verifier,
-    /// Per address and client, so that nobody can lock someone else out alone.
+    /// Per address and site, so that nobody can lock someone else out alone.
     pub(crate) attempts_by_login: RateLimit<(String, IpAddr)>,
     pub(crate) attempts_by_email: RateLimit<String>,
     /// Who has logged in before. Others cannot lock them out.
-    pub(crate) known_logins: Known<(String, IpAddr)>,
-    pub(crate) attempts_by_address: RateLimit<IpAddr>,
+    pub(crate) known_logins: Known,
+    attempts_by_address: RateLimit<IpAddr>,
+    attempts_by_site: RateLimit<IpAddr>,
     pub(crate) waiting: Arc<Waiting<Id>>,
-    /// Unknown tokens, so that nobody can keep the database busy with them.
+    /// Unknown tokens of each site.
     pub(crate) unknown_tokens: RateLimit<IpAddr>,
+    /// Sites with too many of them have to wait for each other, so that they
+    /// cannot keep the database busy.
+    pub(crate) token_queue: Semaphore,
     pub(crate) memory: Arc<Memory<Id>>,
     pub(crate) public_memory: Arc<Memory<IpAddr>>,
     backup_signer: Signer,
@@ -88,16 +90,23 @@ impl App {
             verifier: Verifier::default(),
             attempts_by_login: RateLimit::new(10, minute),
             attempts_by_email: RateLimit::new(100, minute),
-            known_logins: Known::new(Duration::from_secs(30 * 24 * 60 * 60), 100_000),
+            known_logins: Known::new(Duration::from_secs(30 * 24 * 60 * 60), 100_000, 10),
             attempts_by_address: RateLimit::new(60, minute),
+            attempts_by_site: RateLimit::new(600, minute),
             waiting: Arc::default(),
             unknown_tokens: RateLimit::new(300, minute),
-            memory: Memory::new(MEMORY, GUARANTEED_MEMORY),
-            public_memory: Memory::new(PUBLIC_MEMORY, GUARANTEED_MEMORY),
+            token_queue: Semaphore::new(1),
+            memory: Memory::new(MEMORY),
+            public_memory: Memory::new(PUBLIC_MEMORY),
             backup_signer: Signer::load(&database.0)?,
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))
+    }
+
+    /// Whether a client may send another request without a session.
+    pub(crate) fn admits(&self, address: IpAddr) -> bool {
+        self.attempts_by_address.allow(address) && self.attempts_by_site.allow(site(address))
     }
 
     /// Runs `f` in a transaction that is rolled back if it fails.

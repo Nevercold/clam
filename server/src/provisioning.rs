@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
@@ -271,8 +271,10 @@ impl Caller {
             .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
             .ok_or(Failure::Unauthorized)?;
         let token: Hash = Sha256::digest(token.trim()).into();
-        let Json(_) = check_token(app, client, move |app| {
-            app.transaction(|tx| find_organization(tx, &token))
+        check_token(app, client, move |app| {
+            let org_id = app.transaction(|tx| find_organization(tx, &token))?;
+            let id = org_id.first_chunk().copied();
+            id.ok_or_else(|| Error::Internal("the id is too short".into()))
         })
         .await?;
         let app = app.clone();

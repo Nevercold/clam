@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::{Server as Opaque, Slot, session_token};
 use vault_crypto::{DeviceLogin, DeviceSession, KeyBundle, Level};
+use vault_http::site;
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::Value;
@@ -413,10 +414,10 @@ impl App {
         request: api::LoginStart,
     ) -> Result<api::LoginStarted, Error> {
         let email = normalize_email(&request.email)?;
-        let client = (email.clone(), address);
+        let client = (email.clone(), site(address));
         ensure(
             self.attempts_by_login.allow(client.clone())
-                && (self.known_logins.contains(&client)
+                && (self.known_logins.contains(&client.0, client.1)
                     || self.attempts_by_email.allow(email.clone())),
             ErrorCode::TooManyRequests,
         )?;
@@ -499,7 +500,8 @@ impl App {
             session: DeviceSession::Token(sha256(token)),
         };
         Session::create(tx, &token, &login, request.device_proof)?;
-        self.known_logins.insert(attempt.client);
+        let (email, site) = attempt.client;
+        self.known_logins.insert(email, site);
         Ok(api::Empty {})
     }
 

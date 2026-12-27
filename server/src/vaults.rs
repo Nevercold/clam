@@ -587,7 +587,12 @@ pub(crate) fn blobs(
     request: api::FetchBlobs,
 ) -> Result<api::Blobs, Error> {
     require_read(tx, &request.vault_id.0, user_id)?;
-    ensure(request.hashes.len() <= api::MAX_FETCH, ErrorCode::Invalid)?;
+    // The same one many times would only make the answer larger.
+    let different: HashSet<&Hash> = request.hashes.iter().map(|hash| &hash.0).collect();
+    ensure(
+        request.hashes.len() <= api::MAX_FETCH && different.len() == request.hashes.len(),
+        ErrorCode::Invalid,
+    )?;
     let mut query = tx.prepare("SELECT data FROM blobs WHERE vault_id = ?1 AND hash = ?2")?;
     let mut blobs = Vec::new();
     for hash in &request.hashes {

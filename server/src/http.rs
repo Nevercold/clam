@@ -6,12 +6,12 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
-use axum::response::Json;
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use rusqlite::Transaction;
 use tokio::net::TcpListener;
-use vault_http::{Client, discard_body, read_body_with};
+use vault_http::{Client, Hold, discard_body, read_body_with, site};
 use vault_protocol as api;
 use vault_protocol::{Call, ErrorCode};
 use vault_state::Id;
@@ -29,6 +29,9 @@ const POLL: Duration = Duration::from_secs(25);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Requests for changes that one user can keep open, about one per device.
 const MAX_WAITING: usize = 50;
+
+/// Larger answers count as memory of the user until they have taken them.
+const SMALL_ANSWER: usize = 16 << 10;
 
 pub(crate) type Reply<T> = Result<Json<T>, Error>;
 pub(crate) type Routes = Router<Arc<App>>;
@@ -163,7 +166,7 @@ where
                         Extension(client): Extension<Client>,
                         body: Body| async move {
         let address = client.address;
-        let (body, _share) = receive_public::<C>(&app, address, body).await?;
+        let (body, _share) = receive_public::<C>(&app, &client, body).await?;
         blocking(app, move |app| {
             let call = api::parse_request(&body)?;
             Ok(app.transaction(|tx| f(app, tx, address, call))??)
@@ -174,12 +177,14 @@ where
 }
 
 /// Reads the body of a call. The second value has to be kept as long as it.
-async fn read<C: Call, K: Copy + Eq + Hash>(
+async fn read<C: Call, K: Copy + Hash + Ord>(
     memory: &Arc<Memory<K>>,
     key: K,
+    client: &Client,
     body: Body,
 ) -> Result<(Bytes, Share<K>), Error> {
-    let mut share = memory.enter(key);
+    let client = client.clone();
+    let mut share = memory.enter(key, move || client.end());
     let mut is_full = false;
     let body = read_body_with(body, C::MAX_REQUEST, |length| {
         is_full = !share.grow(length);
@@ -192,14 +197,14 @@ async fn read<C: Call, K: Copy + Eq + Hash>(
 
 async fn receive_public<C: Call>(
     app: &App,
-    address: IpAddr,
+    client: &Client,
     body: Body,
 ) -> Result<(Bytes, Share<IpAddr>), Error> {
-    if !app.attempts_by_address.allow(address) {
+    if !app.admits(client.address) {
         discard_body(body, C::MAX_REQUEST).await;
         return Err(ErrorCode::TooManyRequests.into());
     }
-    read::<C, _>(&app.public_memory, address, body).await
+    read::<C, _>(&app.public_memory, site(client.address), client, body).await
 }
 
 /// A request of someone who has a session.
@@ -207,7 +212,7 @@ struct Received {
     token: [u8; 32],
     user_id: Id,
     body: Bytes,
-    _share: Share<Id>,
+    share: Share<Id>,
 }
 
 async fn receive<C: Call>(
@@ -218,7 +223,7 @@ async fn receive<C: Call>(
 ) -> Result<Received, Error> {
     let find = async {
         let token = token(headers)?;
-        let Json(user_id) = check_token(app, client, move |app| {
+        let user_id = check_token(app, client, move |app| {
             app.transaction(|tx| Ok(Session::find_any(tx, &token)?.user_id))
         })
         .await?;
@@ -226,12 +231,12 @@ async fn receive<C: Call>(
     };
     match find.await {
         Ok((token, user_id)) => {
-            let (body, _share) = read::<C, _>(&app.memory, user_id, body).await?;
+            let (body, share) = read::<C, _>(&app.memory, user_id, client, body).await?;
             Ok(Received {
                 token,
                 user_id,
                 body,
-                _share,
+                share,
             })
         }
         Err(error) => {
@@ -241,23 +246,31 @@ async fn receive<C: Call>(
     }
 }
 
-/// Looks up a token before anything else of the request is read.
-pub(crate) async fn check_token<T: Send + 'static>(
+/// Looks up whom a token belongs to before anything else of the request is
+/// read. A valid one always works, whatever others at the same address do.
+pub(crate) async fn check_token(
     app: &Arc<App>,
     client: &Client,
-    find: impl FnOnce(&App) -> Result<T, Error> + Send + 'static,
-) -> Reply<T> {
-    let is_spent = app.unknown_tokens.is_spent(&client.address);
-    ensure(!is_spent, ErrorCode::TooManyRequests)?;
-    let found = blocking(app.clone(), find).await;
-    match &found {
-        Ok(_) => client.has_session(),
-        Err(Error::Rejected(ErrorCode::Unauthorized)) => {
-            app.unknown_tokens.allow(client.address);
+    find: impl FnOnce(&App) -> Result<Id, Error> + Send + 'static,
+) -> Result<Id, Error> {
+    let site = site(client.address);
+    let _turn = if app.unknown_tokens.is_spent(&site) {
+        app.token_queue.acquire().await.ok()
+    } else {
+        None
+    };
+    match blocking(app.clone(), find).await {
+        Ok(Json(account)) => {
+            client.has_session(account);
+            Ok(account)
         }
-        Err(_) => {}
+        Err(error) => {
+            if matches!(error, Error::Rejected(ErrorCode::Unauthorized)) {
+                app.unknown_tokens.allow(site);
+            }
+            Err(error)
+        }
     }
-    found
 }
 
 type FindSession = fn(&Transaction, &[u8; 32]) -> Result<Session, Error>;
@@ -291,13 +304,27 @@ where
                         headers: HeaderMap,
                         body: Body| async move {
         let received = receive::<C>(&app, &client, &headers, body).await?;
-        blocking(app, move |app| {
+        let Received {
+            token,
+            body,
+            mut share,
+            ..
+        } = received;
+        let Json(answer) = blocking(app, move |app| {
             // Large bodies take a while, so nobody else waits for this one.
-            let call = api::parse_request(&received.body)?;
-            let token = received.token;
-            app.transaction(|tx| f(app, tx, &find(tx, &token)?, call))
+            let call = api::parse_request(&body)?;
+            drop(body);
+            let answer = app.transaction(|tx| f(app, tx, &find(tx, &token)?, call))?;
+            let answer = serde_json::to_vec(&answer).map_err(|e| Error::Internal(e.to_string()))?;
+            // Calls that change something have small ones.
+            let fits = answer.len() <= SMALL_ANSWER || share.grow(answer.len());
+            ensure(fits, ErrorCode::TooManyRequests)?;
+            Ok((answer, Hold::new(share)))
         })
-        .await
+        .await?;
+        let (answer, held) = answer;
+        let kind = [(header::CONTENT_TYPE, "application/json")];
+        Ok::<Response, Error>((Extension(held), kind, answer).into_response())
     };
     router.route(C::PATH, post(handler))
 }
@@ -367,7 +394,7 @@ async fn receive_pairing(
     Extension(client): Extension<Client>,
     body: Body,
 ) -> Reply<api::PairingMessage> {
-    let (body, _) = receive_public::<api::ReceivePairing>(&app, client.address, body).await?;
+    let (body, _) = receive_public::<api::ReceivePairing>(&app, &client, body).await?;
     let call = api::parse_request::<api::ReceivePairing>(&body)?;
     let mut changes = app.pairings.subscribe();
     let deadline = tokio::time::Instant::now() + POLL;

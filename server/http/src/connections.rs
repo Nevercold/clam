@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::{Pin, pin};
@@ -6,35 +7,34 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Sleep;
 use tower_service::Service;
 
+use crate::answers::{self, Patience};
 use crate::clients::{Client, Clients, Entry};
 use crate::limits::{Proxies, network};
 
 /// Connections, or open requests behind a proxy. Each device keeps one open
 /// while it waits for changes.
 const MAX_CLIENTS: usize = 10_000;
-/// The same for one client.
+/// Those without a session from one address.
 const MAX_PER_ADDRESS: usize = 500;
 /// Also counts connections that are about to end, and those of a proxy that it
 /// does not use at the moment.
 const MAX_CONNECTIONS: u32 = 12_000;
 /// For the start of a request, and between two of them.
 const HEADER_TIME: Duration = Duration::from_secs(60);
-/// How long a client may take none of the answer.
-const WRITE_TIME: Duration = Duration::from_secs(60);
+/// What is kept of requests and answers for each connection.
+const BUFFER: usize = 64 << 10;
 const WARNING_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// For requests that are not finished when the server stops.
 const GRACE: Duration = Duration::from_secs(2);
@@ -67,10 +67,7 @@ async fn run(
             if !matches!(*proxies, Proxies::None) && !peer.ip().is_loopback() {
                 warn_about(peer.ip());
             }
-            match clients.enter(network(peer.ip())) {
-                Some(entry) => Source::Client(Arc::new(entry)),
-                None => continue,
-            }
+            Source::Client(Arc::new(clients.enter(network(peer.ip()))))
         };
         let (router, stopped) = (router.clone(), stopped.clone());
         tokio::spawn(async move {
@@ -112,10 +109,13 @@ enum Source {
     Proxy(IpAddr, Arc<Proxies>, Arc<Clients>),
 }
 
+/// The place of the answer that a proxy takes at the moment.
+type Current = watch::Sender<Option<Arc<Notify>>>;
+
 impl Source {
-    fn enter(&self, request: &hyper::Request<Incoming>) -> Option<Arc<Entry>> {
+    fn enter(&self, request: &hyper::Request<Incoming>) -> Arc<Entry> {
         let (peer, proxies, clients) = match self {
-            Source::Client(entry) => return Some(entry.clone()),
+            Source::Client(entry) => return entry.clone(),
             Source::Proxy(peer, proxies, clients) => (peer, proxies, clients),
         };
         let client = proxies.client(request.headers());
@@ -123,15 +123,27 @@ impl Source {
         if client.is_none() && request.uri().path() != "/healthz" {
             warn_about(*peer);
         }
-        let entry = clients.enter(network(client.unwrap_or(*peer)));
-        entry.map(Arc::new)
+        Arc::new(clients.enter(network(client.unwrap_or(*peer))))
     }
 
     /// Waits until the connection has to make room for another one.
-    async fn ended(&self) {
-        match self {
-            Source::Client(entry) => entry.ended().await,
-            Source::Proxy(..) => std::future::pending().await,
+    async fn ended(&self, current: &Current) {
+        if let Source::Client(entry) = self {
+            return entry.ended().await;
+        }
+        let mut current = current.subscribe();
+        loop {
+            let end = current.borrow_and_update().clone();
+            let ended = async {
+                match end {
+                    Some(end) => end.notified().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = ended => return,
+                _ = current.changed() => {}
+            }
         }
     }
 }
@@ -158,57 +170,49 @@ async fn answer(
 ) {
     let _ = stream.set_nodelay(true);
     let requests = source.clone();
+    let current = Arc::new(Current::new(None));
+    let answers = current.clone();
     let service = service_fn(move |mut request: hyper::Request<Incoming>| {
         let entry = requests.enter(&request);
         let is_proxy = matches!(requests, Source::Proxy(..));
-        let answer = entry.map(|entry| {
-            let client = Client::new(entry.clone());
-            request.extensions_mut().insert(client);
-            (router.clone().call(request), entry)
-        });
+        request.extensions_mut().insert(Client::new(entry.clone()));
+        let answer = router.clone().call(request);
+        let answers = answers.clone();
         async move {
-            match answer {
-                Some((answer, entry)) if is_proxy => answer_client(answer, entry).await,
-                Some((answer, _)) => answer.await,
-                None => Ok(too_many_requests()),
-            }
+            let answer = if is_proxy {
+                // Before that, others can use the connection for something else.
+                answers.send_replace(None);
+                let answer = tokio::select! {
+                    answer = answer => answer?,
+                    () = entry.ended() => return Ok(too_many_requests()),
+                };
+                answers.send_replace(Some(entry.end.clone()));
+                answer
+            } else {
+                answer.await?
+            };
+            Ok::<_, Infallible>(answers::hold(answer, entry))
         }
     });
     let stream = TokioIo::new(Connection {
         stream,
+        patience: Patience::new(),
         stalled: None,
     });
     let mut connection = pin!(
         http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(HEADER_TIME)
+            .max_buf_size(BUFFER)
             .serve_connection(stream, service)
     );
     // Errors are up to the client, for example when it has gone away.
     tokio::select! {
         _ = &mut connection => return,
-        () = source.ended() => return,
+        () = source.ended(&current) => return,
         _ = stopped.changed() => connection.as_mut().graceful_shutdown(),
     }
     let _ = connection.await;
-}
-
-/// Answers a request behind a proxy, unless someone else gets its place. The
-/// place is only free again when the whole answer is written.
-async fn answer_client<E>(
-    answer: impl Future<Output = Result<Response, E>>,
-    entry: Arc<Entry>,
-) -> Result<Response, E> {
-    let answer = tokio::select! {
-        answer = answer => answer?,
-        () = entry.ended() => return Ok(too_many_requests()),
-    };
-    Ok(answer.map(|body| {
-        Body::new(body.map_frame(move |frame| {
-            let _place = &entry;
-            frame
-        }))
-    }))
 }
 
 /// Also ends the connection, so that nobody reads the body.
@@ -232,25 +236,28 @@ fn stop_signal() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
-/// Ends when the client takes no data for a while.
+/// Ends when the client takes data too slowly.
 struct Connection {
     stream: TcpStream,
+    patience: Patience,
     stalled: Option<Pin<Box<Sleep>>>,
 }
 
 impl Connection {
-    fn watch<T>(
+    fn watch(
         &mut self,
         context: &mut Context,
-        result: Poll<io::Result<T>>,
-    ) -> Poll<io::Result<T>> {
-        if result.is_ready() {
+        result: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if let Poll::Ready(written) = &result {
             self.stalled = None;
+            self.patience.has_taken(*written.as_ref().unwrap_or(&0));
             return result;
         }
+        let end = self.patience.wait();
         let stalled = self
             .stalled
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_TIME)));
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(end)));
         stalled
             .as_mut()
             .poll(context)
@@ -288,21 +295,33 @@ impl AsyncWrite for Connection {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use axum::Extension;
     use axum::body::Body;
     use axum::routing::{get, post};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::Instant;
 
     use super::*;
+    use crate::Hold;
+
+    static HELD: LazyLock<Arc<()>> = LazyLock::new(Arc::default);
 
     async fn start(proxies: Proxies, limit: usize) -> SocketAddr {
         let read = |body: Body| async {
             let body = crate::read_body(body, 1000).await;
             body.map_or("refused".into(), |body| body.len().to_string())
         };
+        // More than fits into the buffers of the system.
+        let large = || async {
+            let held = Hold::new(HELD.clone());
+            (Extension(held), vec![7; 32 << 20])
+        };
         let router = Router::new()
+            .route("/large", get(large))
             .route("/", get(|| async { "hello" }))
             .route("/read", post(read));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -343,6 +362,54 @@ mod tests {
         assert!(start.elapsed() < HEADER_TIME * 2);
     }
 
+    /// One test after the other, because they share what is held.
+    #[tokio::test]
+    async fn large_answers_do_not_stay_forever() {
+        let request = "GET /large HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n";
+        let open = async |address| {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            stream.read_exact(&mut [0; 100]).await.unwrap();
+            assert_eq!(Arc::strong_count(&HELD), 2);
+            stream
+        };
+        let gone = async || {
+            while Arc::strong_count(&HELD) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        for proxies in [Proxies::None, Proxies::Private] {
+            let address = start(proxies, 1).await;
+            // Whoever takes all of it gets it.
+            let mut stream = open(address).await;
+            let mut rest = 32 << 20;
+            let mut buffer = vec![0; 1 << 20];
+            while rest > 0 {
+                rest -= stream.read(&mut buffer).await.unwrap().min(rest);
+            }
+            gone().await;
+
+            // Someone else gets the place of a client that takes nothing.
+            let _stalled = open(address).await;
+            let other = "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 192.0.2.2\r\n\
+                         Connection: close\r\n\r\n";
+            assert!(send(address, other).await.ends_with("hello"));
+            let wait = tokio::time::timeout(Duration::from_secs(5), gone());
+            wait.await.unwrap();
+
+            // It has to go in any case after a while.
+            let mut slow = open(address).await;
+            tokio::time::pause();
+            let start = Instant::now();
+            while Arc::strong_count(&HELD) > 1 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = slow.read(&mut [0; 1]).await;
+            }
+            assert!(start.elapsed() < Duration::from_secs(90));
+            tokio::time::resume();
+        }
+    }
+
     #[tokio::test]
     async fn clients_behind_a_proxy_have_a_limit() {
         let address = start(Proxies::Private, 10).await;
@@ -358,11 +425,16 @@ mod tests {
             open.push(stream);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        // The connection ends, although the client did not ask for that.
-        let refused = send(address, &request("192.0.2.1")).await;
+        // The oldest one ends, although the client did not ask for that.
+        let new = request("192.0.2.1").replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
+        assert!(send(address, &new).await.ends_with("hello"));
+        let mut refused = String::new();
+        open[0].read_to_string(&mut refused).await.unwrap();
         assert!(refused.starts_with("HTTP/1.1 429"));
-        let other = request("192.0.2.2").replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
-        assert!(send(address, &other).await.ends_with("hello"));
+        let mut buffer = [0; 1];
+        let end = open[1].read(&mut buffer);
+        let end = tokio::time::timeout(Duration::from_millis(100), end);
+        assert!(end.await.is_err());
     }
 
     #[tokio::test]
@@ -401,10 +473,10 @@ mod tests {
             open.push(TcpStream::connect(address).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        // They have used up what they can, whatever they claim to be.
-        let mut stream = TcpStream::connect(address).await.unwrap();
-        let request = "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 192.0.2.9\r\n\r\n";
-        let _ = stream.write_all(request.as_bytes()).await;
-        assert_eq!(stream.read(&mut [0; 10]).await.unwrap_or(0), 0);
+        // They replace their own connections, whatever they claim to be.
+        let request = "GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 192.0.2.9\r\n\
+                       Connection: close\r\n\r\n";
+        assert!(send(address, request).await.ends_with("hello"));
+        assert_eq!(open[0].read(&mut [0; 10]).await.unwrap_or(0), 0);
     }
 }

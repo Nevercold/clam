@@ -1244,6 +1244,47 @@ fn damaged_entries_do_not_prevent_a_restore() {
 }
 
 #[test]
+fn wrong_tokens_of_others_do_not_matter() {
+    let server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let http = Http::new(&server.url).unwrap();
+    let wrong = api::Hash::from([1; 32]).to_string();
+    for _ in 0..320 {
+        let answer = http.send(
+            <api::ListVaults as api::Call>::PATH,
+            Some(&wrong),
+            Some(b"{}"),
+        );
+        assert_eq!(answer.unwrap().0, 401);
+    }
+    sync(&mut ada);
+}
+
+#[test]
+fn answers_have_a_limit() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let home = ada.home().unwrap();
+    let id = add_login(&mut ada, &home, "Mail", "x");
+    attach(&mut ada, &home, &id, "a.bin", &pattern(1000));
+    sync(&mut ada);
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let find = "SELECT hash FROM blobs LIMIT 1";
+    let hash: vault_state::Hash = database.query_row(find, [], |row| row.get(0)).unwrap();
+    let fetch = |count| {
+        let request = api::FetchBlobs {
+            vault_id: home.into(),
+            hashes: vec![hash.into(); count],
+        };
+        hostile.call(&request).map(|answer| answer.blobs.len())
+    };
+    assert_eq!(fetch(1), Ok(1));
+    assert_eq!(fetch(2), Err(ErrorCode::Invalid));
+}
+
+#[test]
 fn former_managers_learn_nothing_after_a_restore() {
     let mut server = Server::new(RegistrationMode::Open);
     let (mut ada, _) = register(&server, "ada@example.org");

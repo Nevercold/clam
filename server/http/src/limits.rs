@@ -141,7 +141,7 @@ impl Proxies {
     /// one that is no proxy are true. Returns nothing without such an entry.
     pub(crate) fn client(&self, headers: &HeaderMap) -> Option<IpAddr> {
         let values = headers.get_all("x-forwarded-for").iter().rev();
-        let mut entries = values.flat_map(|value| value.to_str().unwrap_or("").rsplit(','));
+        let mut entries = values.flat_map(|value| text(value.as_bytes()).rsplit(','));
         let mut last = None;
         loop {
             let Some(address) = entries.next().and_then(parse_address) else {
@@ -154,6 +154,15 @@ impl Proxies {
             last = Some(address);
         }
     }
+}
+
+/// Nothing before the last comma can hide what the proxy has added.
+fn text(value: &[u8]) -> &str {
+    let start = value.iter().rposition(|byte| !byte.is_ascii());
+    let ascii = value.get(start.map_or(0, |start| start + 1)..);
+    ascii
+        .and_then(|ascii| str::from_utf8(ascii).ok())
+        .unwrap_or("")
 }
 
 /// Some proxies add the port.
@@ -185,8 +194,9 @@ pub(crate) fn network(address: IpAddr) -> IpAddr {
     first_bits(address, 64)
 }
 
-/// One customer of a provider can have this many networks.
-pub(crate) fn site(address: IpAddr) -> IpAddr {
+/// One customer of a provider can have this many networks. Everyone with IPv4 is
+/// a site of their own.
+pub fn site(address: IpAddr) -> IpAddr {
     first_bits(address, 48)
 }
 
@@ -202,6 +212,8 @@ fn first_bits(address: IpAddr, length: u32) -> IpAddr {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use axum::http::HeaderValue;
+
     use super::*;
 
     #[test]
@@ -247,7 +259,8 @@ mod tests {
     fn client(proxies: &Proxies, values: &[&str]) -> Option<String> {
         let mut headers = HeaderMap::new();
         for value in values {
-            headers.append("x-forwarded-for", value.parse().unwrap());
+            let value = HeaderValue::from_bytes(value.as_bytes()).unwrap();
+            headers.append("x-forwarded-for", value);
         }
         proxies.client(&headers).map(|address| address.to_string())
     }
@@ -275,6 +288,8 @@ mod tests {
             assert_eq!(client(&[text]), "2001:db8::1");
         }
         assert_eq!(client(&["192.0.2.1, unknown"]), "");
+        assert_eq!(client(&["\u{e4}, 192.0.2.2"]), "192.0.2.2");
+        assert_eq!(client(&["192.0.2.2, \u{e4}"]), "");
         assert_eq!(client(&[]), "");
     }
 
