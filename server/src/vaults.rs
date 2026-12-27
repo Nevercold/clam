@@ -30,11 +30,16 @@ fn require_read(tx: &Transaction, vault_id: &Hash, user_id: &Id) -> Result<(), E
 }
 
 /// Owners of an organization can take over its vaults, so they have access to all
-/// of them. People who left it have none, even if they are still in a list.
+/// of them. People who left it have none, even if they are still in a list, and
+/// those who are no admins anymore manage nothing.
 pub(crate) fn role(tx: &Transaction, vault_id: &Hash, user_id: &Id) -> Result<Role, Error> {
     let found: Option<(Option<i64>, bool)> = tx
         .query_row(
-            "SELECT CASE WHEN org_access.role = ?3 THEN ?4 ELSE members.role END,
+            "SELECT CASE
+                    WHEN org_access.role = ?3 THEN ?4
+                    WHEN org_access.role != ?5 THEN min(members.role, ?6)
+                    ELSE members.role
+                END,
                 COALESCE(login_required, 0)
              FROM vaults
              LEFT JOIN members ON vault_id = vaults.id AND members.user_id = ?2
@@ -45,7 +50,9 @@ pub(crate) fn role(tx: &Transaction, vault_id: &Hash, user_id: &Id) -> Result<Ro
                 vault_id,
                 user_id,
                 OrgRole::Owner as i64,
-                Role::Manage as i64
+                Role::Manage as i64,
+                OrgRole::Admin as i64,
+                Role::Write as i64
             ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -198,6 +205,7 @@ fn insert(
         |row| row.get(0),
     )?;
     ensure(!exists, ErrorCode::Taken)?;
+    db::require_not_deleted(tx, &request.vault_id)?;
     let organization = org_id.map(|id| organizations::load(tx, &id)).transpose()?;
     let push = request.push;
     check_hashes(&push)?;
@@ -410,14 +418,16 @@ fn store(
             vault_id: *vault_id,
             key_epoch: manifest.key_epoch,
         };
-        store_recovery(tx, &expected, push.recovery)?;
+        store_recovery(tx, role, &expected, push.recovery)?;
     }
     Ok(api::Empty {})
 }
 
-/// Makes sure that the owners could recover the vault.
+/// Makes sure that the owners could recover the vault. The server cannot check
+/// the key in there, so only managers can replace one.
 fn store_recovery(
     tx: &Transaction,
+    role: Role,
     expected: &OrgRecovery,
     recovery: Option<api::Bytes>,
 ) -> Result<(), Error> {
@@ -425,9 +435,15 @@ fn store_recovery(
         let read = OrgRecovery::read(&Signed::decode(&recovery.0)?)?;
         ensure(read == *expected, ErrorCode::Invalid)?;
         tx.execute(
-            "INSERT OR REPLACE INTO vault_recovery (vault_id, key_epoch, data)
-             VALUES (?1, ?2, ?3)",
-            params![expected.vault_id, expected.key_epoch as i64, recovery.0],
+            "INSERT INTO vault_recovery (vault_id, key_epoch, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO UPDATE SET key_epoch = excluded.key_epoch, data = excluded.data
+             WHERE key_epoch != excluded.key_epoch OR ?4",
+            params![
+                expected.vault_id,
+                expected.key_epoch as i64,
+                recovery.0,
+                role >= Role::Manage
+            ],
         )?;
         return Ok(());
     }
@@ -758,7 +774,9 @@ pub(crate) fn delete(
 ) -> Result<api::Empty, Error> {
     let vault_id = request.vault_id.0;
     let role = role(tx, &vault_id, user_id)?;
-    let allowed = match organization(tx, load(tx, &vault_id)?.genesis())? {
+    let organization = organization(tx, load(tx, &vault_id)?.genesis())?;
+    let is_shared = organization.is_some();
+    let allowed = match organization {
         None => role == Role::Owner,
         Some(organization) => {
             role == Role::Manage
@@ -767,6 +785,9 @@ pub(crate) fn delete(
         }
     };
     ensure(allowed, ErrorCode::Forbidden)?;
+    if is_shared {
+        db::set_deleted(tx, &request.vault_id)?;
+    }
     tx.execute("DELETE FROM vaults WHERE id = ?1", [vault_id])?;
     Ok(api::Empty {})
 }

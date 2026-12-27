@@ -117,7 +117,9 @@ final class OrganizationViewTests: ViewTests {
         try ben.joinOrganization(link: link, token: nil)
         await model.syncAndWait()
         let request = try XCTUnwrap(model.snapshot.organizations.first?.requests.first)
-        try await model.perform { try $0.acceptRequest(id: id, invitationId: request.invitationId) }
+        try await model.perform {
+            try $0.acceptRequest(id: id, invitationId: request.invitationId, fingerprint: request.fingerprint)
+        }
         func contradict() {
             model.snapshot.organizations[0].isDiverged = true
             model.snapshot.organizations[0].isAvailable = false
@@ -126,6 +128,7 @@ final class OrganizationViewTests: ViewTests {
         await model.syncAndWait()
         let screen = try show(OrganizationView(id: id), for: model)
         contradict()
+        try await screen.waitFor(request.fingerprint)
         try await screen.tap(text("Replace Keys…"))
         try await screen.answer(text("Replace Keys"))
         try await wait("the new keys") { model.snapshot.organizations.first?.isDiverged == false }
@@ -156,7 +159,9 @@ final class OrganizationViewTests: ViewTests {
         let main = try show(RootView(), for: model)
         try await main.waitFor(text("\(ben.email()) wants to join “\("Example")”"))
         let request = try XCTUnwrap(model.snapshot.organizations.first?.requests.first)
-        try await model.perform { try $0.acceptRequest(id: id, invitationId: request.invitationId) }
+        try await model.perform {
+            try $0.acceptRequest(id: id, invitationId: request.invitationId, fingerprint: request.fingerprint)
+        }
         let user = try XCTUnwrap(model.snapshot.organizations.first?.members.first { !$0.isSelf }?.userId)
 
         model.sheet = .newVault
@@ -171,7 +176,9 @@ final class OrganizationViewTests: ViewTests {
         try await wait("the member") { model.vault(vault.id)?.members.count == 2 }
 
         // An owner can get access to the vaults of admins.
-        try await model.perform { try $0.setOrganizationRole(id: id, userId: user, role: .admin) }
+        try await model.perform {
+            try $0.setOrganizationRole(id: id, userId: user, fingerprint: request.fingerprint, role: .admin)
+        }
         _ = try ben.sync()
         _ = try ben.createOrganizationVault(id: id, name: "Offices")
         _ = try ben.sync()

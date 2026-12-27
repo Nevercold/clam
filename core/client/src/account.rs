@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_state::cbor::{Value, record};
 use vault_state::{
-    AccountChain, AccountState, Device, Hash, Id, Kind, OrgRole, Role, Signed, account_deletion,
+    AccountChain, AccountState, Device, Hash, Id, Kind, OrgRole, Signed, account_deletion,
 };
 use zeroize::Zeroizing;
 
@@ -65,6 +65,13 @@ fn state_payloads(states: &[api::Bytes]) -> Result<Vec<Vec<u8>>, Error> {
         .iter()
         .map(|s| Ok(s.verify(Kind::AccountState)?.0.to_vec()))
         .collect()
+}
+
+/// Whether the server has the same state of a vault.
+fn is_offered(heads: &[api::Head], vault: &LocalVault) -> bool {
+    heads
+        .iter()
+        .any(|h| h.vault_id.0 == *vault.id() && h.manifest.0 == *vault.state.head())
 }
 
 struct LoggedIn {
@@ -343,6 +350,8 @@ impl Client {
                 account_password: passwords.account.as_ref().map(|p| p.to_string()),
                 password_refused: false,
                 next_login: None,
+                managed_by: None,
+                unfinished_keys: BTreeSet::new(),
                 device_key: device_key.to_bytes().to_vec().into(),
                 account: api::Account {
                     user_id: user_id.into(),
@@ -431,8 +440,8 @@ impl Client {
         let passwords = Passwords::new(kind, new_password, email)?;
         let credential = Credential::Recovery(recovery_key.clone());
         let mut client = Self::add_device(directory, server, email, credential, |_| Ok(()))?;
-        client.sync_all()?;
-        client.replace_keys(&passwords, kit, &[])?;
+        let waiting = client.sync_for_new_keys()?;
+        client.replace_keys(&passwords, kit, &[], &waiting)?;
         Ok(client)
     }
 
@@ -478,6 +487,8 @@ impl Client {
                 account_password: None,
                 password_refused: false,
                 next_login: None,
+                managed_by: None,
+                unfinished_keys: BTreeSet::new(),
                 device_key: device_key.to_bytes().to_vec().into(),
                 account,
                 vaults: BTreeMap::new(),
@@ -758,13 +769,18 @@ impl Client {
             .states
             .get(account.states.len()..)
             .unwrap_or_default();
+        let pushes = self.own_grants(&self.account_key)?;
+        let sent: BTreeSet<api::Hash> = pushes.iter().map(|push| push.vault_id).collect();
         let request = api::ReplaceCredentials {
             credentials: self.state.account.credentials.clone(),
             states: missing.to_vec(),
-            pushes: self.own_grants(&self.account_key)?,
+            pushes,
         };
         self.call(&request)?;
-        Ok(())
+        let all = self.vaults.keys().map(|id| api::Hash::from(*id));
+        let others = all.filter(|id| !sent.contains(id));
+        self.state.unfinished_keys.extend(others);
+        self.save()
     }
 
     /// Current keys of all vaults, wrapped for the user's own devices.
@@ -775,12 +791,8 @@ impl Client {
         let available = self.call(&api::ListVaults {})?.vaults;
         self.vaults
             .values()
-            .filter(|vault| {
-                // The server ignores its own state here, so it has to match.
-                available
-                    .iter()
-                    .any(|h| h.vault_id.0 == *vault.id() && h.manifest.0 == *vault.state.head())
-            })
+            // The server ignores its own state here, so it has to match.
+            .filter(|vault| is_offered(&available, vault) && !self.needs_login(vault))
             .map(|vault| self.regrant(vault, account_key))
             .collect()
     }
@@ -869,10 +881,13 @@ impl Client {
         let stays = kind == PasswordKind::Device && self.is_managed();
         if stays {
             self.require_key_login()?;
+        } else if self.is_managed() {
+            // The organization has the old one.
+            self.require_new_secret_key(kit)?;
         }
         self.reconnect(old_password, None)?;
-        self.sync_all()?;
-        self.replace_keys(&passwords, kit, &[])?;
+        let waiting = self.sync_for_new_keys()?;
+        self.replace_keys(&passwords, kit, &[], &waiting)?;
         if !stays {
             // The keys on the key server are worthless now.
             self.forget_key_server()?;
@@ -904,11 +919,11 @@ impl Client {
         self.reconnect(password, None)?;
         // One of them may stop an organization on all devices.
         self.leaving = devices.to_vec();
-        let synced = self.sync_all();
+        let synced = self.sync_for_new_keys();
         self.leaving.clear();
-        synced?;
+        let waiting = synced?;
         let passwords = Passwords::new(self.password_kind(), password, &self.profile.email)?;
-        self.replace_keys(&passwords, kit, devices)
+        self.replace_keys(&passwords, kit, devices, &waiting)
     }
 
     /// A lost device knows the old one.
@@ -920,12 +935,14 @@ impl Client {
     }
 
     /// Replaces the `account_key` and all credentials, and rotates the keys of
-    /// all vaults the user manages, in one transaction.
+    /// all vaults the user manages, in one transaction. Those in `waiting` get
+    /// theirs as soon as their problem is solved.
     fn replace_keys(
         &mut self,
         passwords: &Passwords,
         kit: &Kit,
         removed_devices: &[Id],
+        waiting: &BTreeSet<Hash>,
     ) -> Result<(), Error> {
         let account_key = AccountKey::generate()?;
         let user_id = self.user_id();
@@ -951,8 +968,16 @@ impl Client {
 
         let mut pushes = Vec::new();
         let mut rotated = Vec::new();
-        for (id, vault) in self.vaults.iter().filter(|(_, v)| v.available) {
-            if vault.role(&self.fingerprint()) < Some(Role::Manage) {
+        let offered = self.call(&api::ListVaults {})?.vaults;
+        for (id, vault) in &self.vaults {
+            if waiting.contains(id) {
+                // The user's own copy of the key is still possible.
+                if is_offered(&offered, vault) && !self.needs_login(vault) {
+                    pushes.push(self.regrant(vault, &account_key)?);
+                }
+                continue;
+            }
+            if !self.may_rotate(vault) {
                 pushes.push(self.regrant(vault, &account_key)?);
                 continue;
             }
@@ -979,6 +1004,11 @@ impl Client {
         profile.password_kind = passwords.kind;
         profile.protect(passwords.local, &kit.secret_key, &account_key)?;
         self.store_new_keys(passwords, kit, state.hash())?;
+        if !waiting.is_empty() {
+            let waiting = waiting.iter().map(|id| api::Hash::from(*id));
+            self.state.unfinished_keys.extend(waiting);
+            self.save()?;
+        }
         if passwords.account.is_some() || self.state.account_password.is_some() {
             // The user could not enter it if the answer gets lost.
             self.state.next_login = Some(NextLogin {

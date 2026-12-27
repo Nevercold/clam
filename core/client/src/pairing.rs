@@ -16,6 +16,7 @@ use vault_state::cbor::{Value, record};
 use vault_state::{Hash, Id};
 use zeroize::Zeroizing;
 
+use crate::key_server::ManagedBy;
 use crate::transport::{Http, Transport, call};
 use crate::vault::descends_from;
 use crate::{Client, Error, PasswordKind, check_password};
@@ -30,6 +31,7 @@ struct Package {
     vaults: Vec<(Hash, Hash)>,
     /// If the user does not know it.
     password: Option<Zeroizing<String>>,
+    managed_by: Option<ManagedBy>,
 }
 
 impl Package {
@@ -39,7 +41,7 @@ impl Package {
             .iter()
             .map(|(id, head)| record([Value::Bytes(id.to_vec()), Value::Bytes(head.to_vec())]));
         let package = record([
-            Value::Uint(2),
+            Value::Uint(3),
             Value::Text(self.email.clone()),
             Value::Bytes(self.secret_key.expose().to_vec()),
             Value::Bytes(self.fingerprint.to_vec()),
@@ -49,6 +51,9 @@ impl Package {
                 Some(password) => Value::Text(password.to_string()),
                 None => Value::Null,
             },
+            self.managed_by
+                .as_ref()
+                .map_or(Value::Null, ManagedBy::to_value),
         ]);
         Zeroizing::new(package.encode())
     }
@@ -62,8 +67,9 @@ impl Package {
             state,
             vaults,
             password,
+            managed_by,
         ] = Value::decode(input)?.fields()?;
-        let (2, Value::Text(email)) = (version.uint()?, email) else {
+        let (3, Value::Text(email)) = (version.uint()?, email) else {
             return Err(Error::Response);
         };
         let vaults = vaults.array()?.into_iter().map(|vault| {
@@ -80,6 +86,10 @@ impl Package {
                 Value::Null => None,
                 Value::Text(password) => Some(password.into()),
                 _ => return Err(Error::Response),
+            },
+            managed_by: match managed_by {
+                Value::Null => None,
+                managed_by => Some(ManagedBy::from_value(managed_by)?),
             },
         })
     }
@@ -151,6 +161,7 @@ impl Client {
                 .map(|vault| (*vault.id(), *vault.state.head()))
                 .collect(),
             password: self.state.account_password.clone().map(Zeroizing::new),
+            managed_by: self.state.managed_by.clone(),
         };
         let code = PairingCode::generate()?;
         let (sender, message) = PairingSender::new(&code)?;
@@ -271,6 +282,7 @@ impl DeviceRequest {
         if let Some(account) = &package.password {
             client.state.account_password = Some(account.to_string());
             client.profile.password_kind = PasswordKind::Device;
+            client.state.managed_by = package.managed_by.clone();
         }
         client.protect(password, &package.secret_key)?;
         Ok(client)

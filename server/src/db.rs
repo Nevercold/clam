@@ -8,7 +8,7 @@ use vault_crypto::opaque::Server as Opaque;
 use vault_protocol as api;
 
 use crate::Error;
-use crate::app::{now, random};
+use crate::app::{ensure, now, random};
 use crate::backup::Signer;
 
 /// Changes the version of an organization with every row that belongs to it. The
@@ -327,6 +327,10 @@ const MIGRATIONS: &[&str] = &[
     );
     UPDATE orgs SET version = randomblob(16);
 ",
+    // Organizations and their vaults that someone has deleted for all members.
+    "
+    CREATE TABLE deleted_shares (id BLOB PRIMARY KEY) STRICT;
+",
 ];
 
 pub struct Database(pub(crate) Connection);
@@ -510,6 +514,25 @@ pub(crate) fn is_catching_up(connection: &Connection) -> Result<bool, Error> {
     Ok(restored_at.is_some_and(|time| now() < i64::from_be_bytes(time) + CATCHING_UP))
 }
 
+/// Remembers that an organization or one of its vaults was deleted.
+pub(crate) fn set_deleted(connection: &Connection, id: &api::Hash) -> Result<(), Error> {
+    connection.execute(
+        "INSERT OR IGNORE INTO deleted_shares (id) VALUES (?1)",
+        [id.0],
+    )?;
+    Ok(())
+}
+
+/// A device that still has something must not bring it back for everyone.
+pub(crate) fn require_not_deleted(connection: &Connection, id: &api::Hash) -> Result<(), Error> {
+    let is_deleted: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deleted_shares WHERE id = ?1)",
+        [id.0],
+        |row| row.get(0),
+    )?;
+    ensure(!is_deleted, api::ErrorCode::Forbidden)
+}
+
 pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Vec<u8>, Error> {
     connection
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -581,10 +604,11 @@ mod tests {
     #[test]
     fn only_people_who_use_an_organization_count_for_it() {
         let connection = Connection::open_in_memory().unwrap();
-        let (last, before) = MIGRATIONS.split_last().unwrap();
-        for migration in before {
+        let is_other = |migration: &&&str| !migration.contains("DELETE FROM org_users");
+        for migration in MIGRATIONS.iter().take_while(is_other) {
             connection.execute_batch(migration).unwrap();
         }
+        let tested = MIGRATIONS.iter().find(|migration| !is_other(migration));
         connection
             .execute_batch(
                 "PRAGMA foreign_keys = OFF;
@@ -597,7 +621,7 @@ mod tests {
                      (x'05', x'04', 1, 'share', x'');",
             )
             .unwrap();
-        connection.execute_batch(last).unwrap();
+        connection.execute_batch(tested.unwrap()).unwrap();
         let count = |query| connection.query_row(query, [], |row| row.get::<_, i64>(0));
         let left = "SELECT count(*) FROM org_users WHERE user_id IN (x'02', x'03')";
         assert_eq!(count(left), Ok(2));

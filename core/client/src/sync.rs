@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use vault_crypto::{KeyBundle, blob_hash};
 use vault_protocol as api;
 use vault_protocol::{ErrorCode, MAX_BLOB, MAX_FETCH, MAX_HASHES};
-use vault_state::{Genesis, Hash, Id, MemberList, Role, Signed};
+use vault_state::{Genesis, Hash, Id, MemberList, OrgRole, Role, Signed};
 
 use crate::client::ItemWriter;
 use crate::client::now;
@@ -147,6 +147,32 @@ impl Client {
         self.collect_garbage()?;
         self.forget_old_keys();
         Ok(report)
+    }
+
+    /// Before the keys of the account are replaced. Others can cause a problem
+    /// with a vault or an organization, and nobody should have to keep a stolen
+    /// device because of that, or log in somewhere first. Returns the vaults
+    /// whose keys have to wait. Problems with the user's own vaults are errors.
+    pub(crate) fn sync_for_new_keys(&mut self) -> Result<BTreeSet<Hash>, Error> {
+        let report = self.sync()?;
+        let own = self.fingerprint();
+        let mut waiting = BTreeSet::new();
+        for (id, error) in report.problems {
+            if report.unfinished.contains(&id) || self.organizations.contains_key(&id) {
+                continue;
+            }
+            match self.vaults.get(&id) {
+                Some(vault) if vault.owner() != Some(&own) => waiting.insert(id),
+                // One that this device has never opened may lose its key.
+                _ => return Err(error),
+            };
+        }
+        for (id, vault) in &self.vaults {
+            if !self.has_one_history(vault) || !vault.available || self.needs_login(vault) {
+                waiting.insert(*id);
+            }
+        }
+        Ok(waiting)
     }
 
     /// Like [`Self::sync`], but fails if any vault has a problem. Nobody has to
@@ -397,6 +423,9 @@ impl Client {
                     if prepared.new_key {
                         let bundles = self.entitled_keys(&vault, &prepared.members)?;
                         grants.extend(vault.shares(&self.identity, &prepared, &bundles)?);
+                    } else {
+                        // It has changes that nobody has published yet.
+                        self.require_current_members(&vault, &prepared.members)?;
                     }
                     let mut push = vault.merge_push(&prepared, grants)?;
                     self.upload_missing(id, &mut push)?;
@@ -419,6 +448,34 @@ impl Client {
             }
         }
         Err(Error::Busy)
+    }
+
+    /// Makes up for vaults that had a problem when the keys of the account were
+    /// replaced. A removed device may still know their keys.
+    fn finish_keys(&mut self, id: &Hash) -> Result<(), Error> {
+        self.renew_org_vault(id)?;
+        let vault = self.vault(id)?;
+        if self.may_rotate(vault) {
+            let keys = self.entitled_keys(vault, vault.state.members())?;
+            let change = Change {
+                new_key: true,
+                ..Change::default()
+            };
+            self.publish_members(id, change, &keys)?;
+        } else {
+            self.store_own_key(vault)?;
+        }
+        self.state.unfinished_keys.remove(&(*id).into());
+        self.save()
+    }
+
+    /// Whether the user may give the members of a vault a new key.
+    pub(crate) fn may_rotate(&self, vault: &LocalVault) -> bool {
+        let own = self.fingerprint();
+        let is_admin = |organization: &std::sync::Arc<vault_state::Organization>| {
+            organization.current().role_of(&own) >= Some(OrgRole::Admin)
+        };
+        vault.role(&own) >= Some(Role::Manage) && vault.organization.as_ref().is_none_or(is_admin)
     }
 
     /// The keys of those members who may have the key of a vault now.
@@ -545,6 +602,11 @@ impl Client {
     /// ones.
     fn publish(&mut self, id: &Hash) -> Result<(), Error> {
         self.replace_large_about(id)?;
+        if self.state.unfinished_keys.contains(&(*id).into())
+            && self.has_one_history(self.vault(id)?)
+        {
+            self.finish_keys(id)?;
+        }
         let needs_work = |vault: &LocalVault| vault.has_changes() || self.needs_new_key(vault);
         if !needs_work(self.vault(id)?) {
             return Ok(());
@@ -567,8 +629,15 @@ impl Client {
         if vault.role(&self.fingerprint()) < Some(Role::Write) {
             return Err(Error::NotPermitted);
         }
+        self.require_current_members(vault, vault.state.members())?;
         let prepared = vault.prepare(&self.store, &self.identity, Change::default(), now())?;
         self.commit(id, prepared, Vec::new())
+    }
+
+    /// False if nobody knows who belongs to the organization of a vault.
+    pub(crate) fn has_one_history(&self, vault: &LocalVault) -> bool {
+        let organization = vault.state.genesis().organization;
+        organization.is_none_or(|id| self.require_one_history(&id).is_ok())
     }
 
     /// Only the owner knows who had access in an emergency.
@@ -724,20 +793,38 @@ impl Client {
         let vault = self.vault(id)?;
         // Someone else may have deleted a vault of an organization. It is only
         // put back if the server may have lost it.
+        let in_organization = vault.organization.is_some();
         let role = vault.role(&self.fingerprint());
-        let restore = match &vault.organization {
-            None => role == Some(Role::Owner),
-            Some(_) => role == Some(Role::Manage) && self.state.offer_files,
+        let (restore, is_possible) = match &vault.organization {
+            None => (role == Some(Role::Owner), true),
+            Some(organization) => {
+                let may_be_lost =
+                    self.state.offer_files || self.state.unfinished_keys.contains(&(*id).into());
+                let org = self.organizations.get(&organization.current().org_id);
+                let is_there = org.is_some_and(|org| org.data.available);
+                (role == Some(Role::Manage) && may_be_lost, is_there)
+            }
         };
-        if restore {
+        if restore && !is_possible {
+            // An owner has to put the organization back first.
+            self.state.unfinished_keys.insert((*id).into());
+        } else if restore {
             let (epoch, key) = vault.key()?;
             let grant = own_grant(&self.account_key, &self.user_id(), id, epoch, key)?;
             let mut request = vault.create_request(&self.identity, vec![grant.clone()])?;
             // The server only takes blobs for vaults it knows.
             request.push.blobs.clear();
-            self.call(&request)?;
-            self.catch_up(id, self.vault(id)?.state.head())?;
-            return self.sync_vault(id);
+            match self.call(&request) {
+                // Someone has deleted it.
+                Err(Error::Refused(ErrorCode::Forbidden)) if in_organization => {
+                    self.state.unfinished_keys.remove(&(*id).into());
+                }
+                result => {
+                    result?;
+                    self.catch_up(id, self.vault(id)?.state.head())?;
+                    return self.sync_vault(id);
+                }
+            }
         }
         if let Some(vault) = self.vaults.get_mut(id) {
             vault.available = false;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use vault_client::{Client, OrgLogin, OrgRole, OrgSso};
 
-use crate::{Result, Role, Session, fingerprint, from_hex, to_hex};
+use crate::{Result, Role, Session, fingerprint, from_hex, read_fingerprint, to_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum OrganizationRole {
@@ -143,8 +143,10 @@ pub struct JoinRequest {
     pub email: Option<String>,
     /// Of the key that the member gets with this request.
     pub fingerprint: String,
-    /// Verified name from the identity provider.
+    /// Name from the identity provider.
     pub login: Option<String>,
+    /// False if people may have chosen that name themselves.
+    pub is_login_verified: bool,
     /// Whom the invitation was for.
     pub note: String,
     /// Role of the member who would get new keys.
@@ -221,6 +223,7 @@ pub(crate) fn organizations(client: &Client) -> Vec<Organization> {
                     email: request.email,
                     fingerprint: fingerprint(&request.fingerprint),
                     login: request.login,
+                    is_login_verified: request.is_login_verified,
                     note: request.note,
                     replaces: request.replaces.map(OrganizationRole::from),
                     is_expected: request.is_expected,
@@ -271,14 +274,17 @@ impl Session {
         self.update(|client| client.set_allow_export(&id, allow))
     }
 
+    /// Fails if the member has another fingerprint than the user has seen.
     pub fn set_organization_role(
         &self,
         id: &str,
         user_id: &str,
+        fingerprint: &str,
         role: OrganizationRole,
     ) -> Result<()> {
         let (id, user) = (from_hex(id)?, from_hex(user_id)?);
-        self.update(|client| client.set_organization_role(&id, &user, role.into()))
+        let seen = read_fingerprint(fingerprint)?;
+        self.update(|client| client.set_organization_role(&id, &user, &seen, role.into()))
     }
 
     /// The vaults this person had access to get new keys.
@@ -334,16 +340,19 @@ impl Session {
         self.update(|client| client.cancel_invitation(&id, &invitation))
     }
 
-    /// Adds the person who has used an invitation.
-    pub fn accept_request(&self, id: &str, invitation_id: &str) -> Result<()> {
+    /// Adds the person who has used an invitation. Fails if the request has
+    /// another fingerprint than the user has seen.
+    pub fn accept_request(&self, id: &str, invitation_id: &str, fingerprint: &str) -> Result<()> {
         let (id, invitation) = (from_hex(id)?, from_hex(invitation_id)?);
-        self.update(|client| client.accept_request(&id, &invitation))
+        let seen = read_fingerprint(fingerprint)?;
+        self.update(|client| client.accept_request(&id, &invitation, &seen))
     }
 
     /// Makes the account that has used an invitation a confirmation service.
-    pub fn accept_service(&self, id: &str, invitation_id: &str) -> Result<()> {
+    pub fn accept_service(&self, id: &str, invitation_id: &str, fingerprint: &str) -> Result<()> {
         let (id, invitation) = (from_hex(id)?, from_hex(invitation_id)?);
-        self.update(|client| client.accept_service(&id, &invitation))
+        let seen = read_fingerprint(fingerprint)?;
+        self.update(|client| client.accept_service(&id, &invitation, &seen))
     }
 
     pub fn preview_invitation(&self, link: &str) -> Result<OrganizationPreview> {

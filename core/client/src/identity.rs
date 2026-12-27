@@ -14,7 +14,6 @@ use vault_state::{AccountChain, AccountState, Device, Hash, Id, Kind};
 
 use crate::account::NewCredentials;
 use crate::client::ItemWriter;
-use crate::key_server::RECORD_TYPE;
 use crate::kit::Passwords;
 use crate::organizations::is_record;
 use crate::vault::{ABOUT, Keys, LocalVault, seal_item};
@@ -161,7 +160,7 @@ impl Client {
                 for (item_id, item, deleted_at) in old.items() {
                     let copy = if *item_id == ABOUT {
                         self.copy_about(id, item)?
-                    } else if !is_record(item) || item.text("type") == Some(RECORD_TYPE) {
+                    } else if !is_record(item) {
                         self.copy_item((id, item_id, item), new_id)?
                     } else {
                         continue;

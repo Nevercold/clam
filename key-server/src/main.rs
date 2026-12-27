@@ -1,6 +1,6 @@
 use std::io::{IsTerminal, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,14 +19,10 @@ struct Arguments {
     /// Directory for the database.
     #[arg(long, env = "VAULT_KEYS_DATA", default_value = "keys")]
     data: PathBuf,
-    /// File with the key for the database, from `new-key`. Keep a copy of it
-    /// in another place than the backups of the database.
-    #[arg(
-        long,
-        env = "VAULT_KEYS_KEY_FILE",
-        default_value = "key-server.key",
-        global = true
-    )]
+    /// File with the key for the database, from `new-key`. It cannot be in the
+    /// directory of the database. Keep a copy of it in another place than the
+    /// backups of the database.
+    #[arg(long, env = "VAULT_KEYS_KEY_FILE")]
     key_file: PathBuf,
     #[command(subcommand)]
     command: Command,
@@ -99,15 +95,41 @@ fn read_key(path: &Path) -> Result<StorageKey, Error> {
     Ok(StorageKey::from_bytes(key.0))
 }
 
-fn run(arguments: Arguments) -> Result<(), Error> {
-    if let Command::NewKey = arguments.command {
-        return create_key(&arguments.key_file);
+/// Whoever gets a copy of the database would otherwise have the key as well.
+fn require_other_directory(key_file: &Path, data: &Path) -> Result<(), Error> {
+    let directory = match key_file.parent() {
+        Some(parent) if parent != Path::new("") => parent,
+        _ => Path::new("."),
+    };
+    if directory.canonicalize()?.starts_with(data.canonicalize()?) {
+        return Err(Error::Internal(
+            "the key must not be in the directory of the database".into(),
+        ));
     }
-    let key = read_key(&arguments.key_file)?;
+    Ok(())
+}
+
+/// Secrets that a container gets are often readable for everyone in it, so this
+/// is no error.
+fn warn_about_mode(path: &Path) -> Result<(), Error> {
+    if path.metadata()?.permissions().mode() & 0o077 != 0 {
+        tracing::warn!("{} is open to other users of this machine", path.display());
+    }
+    Ok(())
+}
+
+fn run(arguments: Arguments) -> Result<(), Error> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&arguments.data)?;
+    require_other_directory(&arguments.key_file, &arguments.data)?;
+    if let Command::NewKey = arguments.command {
+        return create_key(&arguments.key_file);
+    }
+    let key = read_key(&arguments.key_file)?;
+    warn_about_mode(&arguments.key_file)?;
+    warn_about_mode(&arguments.data)?;
     let database = open_database(&arguments.data.join("keys.db"), &key)?;
     match arguments.command {
         Command::NewKey => Ok(()),

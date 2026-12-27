@@ -29,7 +29,9 @@ It takes at most 60 requests per minute from each client. `--behind-proxy` makes
 
 Every connection needs an open file. Allow the process at least 20,000 of them, for example with `LimitNOFILE=20000` in a systemd unit or `--ulimit nofile=20000` in Docker. Otherwise a few clients can keep all others out.
 
-Back up the key and the database, but not in the same place. Without them, people who lose all their devices lose their accounts.
+The key must not be in the directory of the database, because whoever gets a copy of that would have both. The key server refuses to start then. It also logs a warning if other users of the machine can read the key.
+
+Back up the key and the database, but not in the same place. Without them, people who lose all their devices lose their accounts. After you have restored a backup, the keys of people who have replaced them since are missing. They can go on using their devices, but not set up new ones with the login alone. The next login for the key server from one of their devices puts the keys back, for example when they remove a device.
 
 An owner then enters the address in the app, below the identity provider. New people choose "Set Up with Your Organization" in the app and enter an invitation link. The same link works for their other devices. With `VAULT_REGISTRATION=organizations` on the server, they need no code to create the account.
 

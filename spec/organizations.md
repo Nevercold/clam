@@ -136,6 +136,8 @@ A manager may have to accept a change that someone made shortly before leaving. 
 
 A client that receives a list referring to an organization state it does not know fetches the missing states first. The server cannot hide a removal from someone who sees newer changes to a vault.
 
+A member who is no manager cannot replace the key. As long as the list they know names someone who is not in the newest state anymore, or has another fingerprint there, their client MUST NOT publish changes of its own, also not as part of a merge. It keeps them and tells the user. As soon as a client of a manager has synced, it sends them.
+
 People who delete their account sign a [statement](state-model.md#deleting-the-account). Clients of admins and owners then remove them without asking, as far as the rules in section 3 allow it. Owners cannot delete their account.
 
 ## 6. Recovery
@@ -180,7 +182,7 @@ Whoever has the link chooses the `user_id` in the request, and the server says w
 
 Members who have replaced their identity need an invitation that was made for them. The admin's client stores their `user_id` with the secret, refuses requests with another one, and replaces the fingerprint in their entry after the admin has confirmed that. It shows the new fingerprint before. The role stays the same. Owners cannot be replaced this way. They are removed, which also replaces the root key, and then invited as new members.
 
-The link authenticates both sides: the organization through the hash, and the new member through the secret. Whoever sees the link before it is used can take the place of the invited person, so admins see the email address of the account before they confirm.
+The link authenticates both sides: the organization through the hash, and the new member through the secret. Whoever sees the link before it is used can take the place of the invited person, so admins see the email address and the fingerprint of the account before they confirm. That person can also ask again with another key, and the server chooses which request it shows. The client therefore only accepts a request with the fingerprint that the admin has seen, even if it has loaded the requests again since. The same goes for the fingerprint of a member who gets another role.
 
 The state only has the `user_id` and the fingerprint of each member. The email addresses come from the server, which could exchange them, so that an owner appoints the wrong person. Clients show the address that the user has stored for a contact with this fingerprint, and never show the address of a contact for anyone else. This includes addresses that only look the same, for example with invisible characters or letters of another alphabet. Before the user makes someone an admin or owner who is not a contact, clients SHOULD show the fingerprint.
 
@@ -205,7 +207,7 @@ The app compares `state` in the address it is called back with, and `iss` as des
 
 Whoever checks an ID token gets the keys of the provider themselves, over TLS from the address in the state. They check the signature, `iss`, `aud`, `azp`, `nonce` and `iat`. The algorithm has to fit the key. Supported are RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 and EdDSA.
 
-1. Joining: the new member adds an ID token to their request. The admin's client accepts it for 8 days and shows the email address or user name in it, but an address only if `email_verified` is true. Without a valid token it refuses to add the member.
+1. Joining: the new member adds an ID token to their request. The admin's client accepts it for 8 days and shows the email address or user name in it, but an address only if `email_verified` is true. With a user name, it says that this is not verified, because in many places people can choose one that looks like the address of someone else. Without a valid token it refuses to add the member.
 2. Syncing: members send an ID token that is at most 10 minutes old. The server then gives them access for the hours in the state. The first login of a member decides which subject belongs to them, and a subject belongs to one member only.
 
 Owners need no login. Otherwise a broken or hostile provider could lock everyone out. Without a login, members can still read what is on their device.

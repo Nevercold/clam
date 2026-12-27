@@ -755,7 +755,10 @@ impl Session {
         }
         out!("Imported {} items.", import.drafts.len());
         if import.skipped > 0 {
-            out!("Skipped {} unknown or empty entries.", import.skipped);
+            out!(
+                "Skipped {} unknown, damaged or empty entries. Check what is missing before you delete the file.",
+                import.skipped
+            );
         }
         out!("The file still contains your passwords. Delete it if you do not need it.");
         Ok(())
@@ -768,6 +771,13 @@ impl Session {
                 "Without the vault {}, its organization does not allow exports.",
                 printable(&vault)
             );
+        }
+        let has_attachments = |item: &&Item| {
+            let mut names = item.fields().map(|(name, _)| name);
+            names.any(|name| name.starts_with("attachment."))
+        };
+        if items.iter().any(has_attachments) {
+            note!("Attachments are not included. Save them separately.");
         }
         let items = items.into_iter();
         let contents = if plain {

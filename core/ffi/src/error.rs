@@ -40,6 +40,9 @@ pub enum VaultError {
     /// People need an account before they can join this organization.
     #[error("this organization has no key server")]
     NoKeyServer,
+    /// The changes of the user are kept until then.
+    #[error("someone who has left can still open this vault, until an admin has synced")]
+    MembersOutdated,
     #[error("the email address is already in use")]
     EmailTaken,
     #[error("the server does not accept new accounts without an invitation")]
@@ -126,6 +129,7 @@ impl From<Error> for VaultError {
             Error::DeletionUnconfirmed => VaultError::DeletionUnconfirmed,
             Error::OwnerNotBack => VaultError::OwnerNotBack,
             Error::NoKeyServer => VaultError::NoKeyServer,
+            Error::MembersOutdated => VaultError::MembersOutdated,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
             Error::AccountFork
             | Error::VaultFork(_)
@@ -202,6 +206,7 @@ mod tests {
             Error::OwnerNotBack => VaultError::OwnerNotBack,
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
+            Error::MembersOutdated => VaultError::MembersOutdated,
             Error::InUse => VaultError::Other(_),
             vault_exchange::Error::Encrypted => VaultError::EncryptedFile,
             vault_exchange::Error::WrongPassword => VaultError::WrongPassword,

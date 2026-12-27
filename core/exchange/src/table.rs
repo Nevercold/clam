@@ -49,7 +49,10 @@ pub(crate) fn read(contents: &[u8]) -> Result<Import, Error> {
                 .find(|(column, value)| field(column) == Some(name) && !value.is_empty())
                 .map_or("", |(_, value)| value)
         };
-        if row.iter().all(str::is_empty) {
+        // Without quotes, a comma in a password moves everything after it to
+        // another column. Nobody could tell what belongs where.
+        let is_shifted = row.iter().skip(columns.len()).any(|v| !v.is_empty());
+        if is_shifted || row.iter().all(str::is_empty) {
             import.skipped += 1;
             continue;
         }
@@ -70,9 +73,18 @@ pub(crate) fn read(contents: &[u8]) -> Result<Import, Error> {
         draft.tag(get("tag"));
         for (column, value) in columns.iter().zip(&row) {
             let name = column.trim();
-            if field(name).is_none() && !IGNORED.contains(&name.to_lowercase().as_str()) {
+            match field(name) {
+                // Only one column of each kind has been used so far.
+                Some(known) if value == get(known) => {}
+                Some("url") => {
+                    for url in value.split([',', '\n']) {
+                        draft.url(url.trim(), UrlRule::ExactHost)?;
+                    }
+                }
+                Some("tag") => draft.tag(value),
+                None if IGNORED.contains(&name.to_lowercase().as_str()) => {}
                 // It may be a PIN or the answer to a security question.
-                draft.custom(name, value, true)?;
+                _ => draft.custom(name, value, true)?,
             }
         }
         import.drafts.push(draft);
@@ -125,6 +137,28 @@ mod tests {
         assert_eq!(custom.len(), 1);
         let [_, _, hidden] = custom[0].1.clone().fields().unwrap();
         assert_eq!(hidden, Value::Uint(1));
+    }
+
+    #[test]
+    fn nothing_is_lost_without_a_word() {
+        let file = "name,title,username,password,url,login_uri,folder,tags\n\
+                    Mail,Work mail,ada,a,b,c,d,e,f\n\
+                    Mail,Work mail,ada,a,https://a.example,https://b.example,Work,Old,\n\
+                    Mail,,ada,a\n\
+                    Mail,Mail,ada,a,https://a.example,https://a.example,,\n";
+        let import = read(file.as_bytes()).unwrap();
+        // The password of the first one was `a,b`.
+        assert_eq!((import.drafts.len(), import.skipped), (3, 1));
+        let count = |draft: &Draft, prefix| {
+            let names = draft.fields.iter().map(|(name, _)| name);
+            names.filter(|name| name.starts_with(prefix)).count()
+        };
+        let kept = ["url.", "tag.", "custom."];
+        let first = &import.drafts[0];
+        assert_eq!(kept.map(|prefix| count(first, prefix)), [2, 2, 1]);
+        assert_eq!(text(first, "title"), Some("Mail"));
+        assert_eq!(kept.map(|p| count(&import.drafts[1], p)), [0, 0, 0]);
+        assert_eq!(kept.map(|p| count(&import.drafts[2], p)), [1, 0, 0]);
     }
 
     #[test]

@@ -80,6 +80,10 @@ pub enum Error {
     /// its author may not write or this device may not.
     #[error("the server has a different history of a vault")]
     VaultFork(Hash),
+    /// Nobody writes something new for people who are not members of the
+    /// organization anymore. The changes stay on this device until then.
+    #[error("someone who has left can still open this vault, until an admin has synced")]
+    MembersOutdated,
     #[error("the server keeps changing, try again")]
     Busy,
     #[error(transparent)]

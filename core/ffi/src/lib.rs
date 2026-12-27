@@ -45,6 +45,10 @@ fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
 }
 
 /// Groups of four digits are easier to compare.
+fn read_fingerprint(text: &str) -> Result<Hash> {
+    from_hex(&text.replace(' ', ""))
+}
+
 fn fingerprint(hash: &Hash) -> String {
     let groups: Vec<String> = hash.chunks(2).map(to_hex).collect();
     groups.join(" ")
@@ -1037,7 +1041,7 @@ impl Session {
         let person = Person {
             email: contact.email,
             user_id: from_hex(&contact.user_id)?,
-            fingerprint: from_hex(&contact.fingerprint.replace(' ', ""))?,
+            fingerprint: read_fingerprint(&contact.fingerprint)?,
         };
         self.update(|client| client.add_contact(&person))
     }

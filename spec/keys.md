@@ -170,13 +170,22 @@ sealed = {
 }
 
 device-package = {
-  1: 2,
+  1: 3,
   2: tstr,                            ; email address
   3: bytes .size 16,                  ; secret_key
   4: fingerprint,                     ; identity of the user
   5: hash,                            ; newest account state
   6: [* { 1: hash, 2: hash }],        ; vault_id and hash of its manifest
   7: tstr / null,                     ; password of the account, if the user does not know it
+  8: managed-by / null,               ; if a key server has the keys, see section 11
+}
+
+managed-by = {
+  1: hash,                            ; org_id
+  2: tstr,                            ; address of the key server
+  3: tstr,                            ; issuer of the identity provider
+  4: tstr,                            ; client ID
+  5: tstr,                            ; subject of the user there
 }
 ```
 
@@ -258,7 +267,11 @@ When a user deletes the account, the client needs a ticket first. It makes sure 
 
 The key server encrypts what it stores with XChaCha20-Poly1305 and the associated data `["vault/v1/key-server/account", subject]`. It MUST NOT keep the key together with the database.
 
-An item of the type `key-server` in the home vault tells all devices of an account where its keys are, and in the field `subject` who the person is at the identity provider. If the key server has no keys of the account anymore, a client only stores them again after a login with this subject or with the verified address of the account. When the user chooses a master password, the client replaces all keys and deletes this item. The logins on the key server are worthless then. The recovery key of such an account is random and nobody gets it.
+Each device stores for itself where the keys of the account are, and the subject of the person at the identity provider. It has this from the login with which it was set up, or from the package of the device that did it. As long as it knows the organization with this `org_id`, it takes the address, the issuer and the client ID from the newest state it has verified. It MUST NOT take any of this from the home vault. Someone with a stolen device could otherwise name another key server there, which would get the new keys as soon as the user replaces them because of the theft.
+
+A client only stores keys after a login with the known subject, or with the verified address of the account if the organization has changed to another provider. If the key server was restored from a backup and has no login of the account, or only those that belong to earlier account states, the client stores the current one after such a login. It changes nothing if it does not know the state of a stored login, because another device may have replaced the keys. Until a device has done that, nobody can set up another one with the key server alone.
+
+When the user chooses a master password, the client replaces all keys and forgets the key server. The new Secret Key MUST be another one, because the key server has the old one. The logins there are worthless then. The recovery key of such an account is random and nobody gets it.
 
 The nonce for joining an organization differs from this one, so the main server cannot use tokens it has seen to ask for keys.
 

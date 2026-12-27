@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use vault_crypto::blob_hash;
 use vault_protocol::{Account, Bytes, Emergency, Fixed, Hash, Id, OrgInvitation, User};
 
+use crate::key_server::ManagedBy;
 use crate::{Error, PasswordKind};
 
 const ACCOUNT: &str = "account.json";
@@ -67,6 +68,14 @@ pub(crate) struct State {
     /// New credentials that the server may or may not have accepted.
     #[serde(default)]
     pub next_login: Option<NextLogin>,
+    /// If an organization has the keys of this account.
+    #[serde(default)]
+    pub managed_by: Option<ManagedBy>,
+    /// Vaults that still have to get a new key, or this user's own copy of the
+    /// key, because that was not possible when the keys of the account were
+    /// replaced. Also those that a restored server cannot take yet.
+    #[serde(default)]
+    pub unfinished_keys: BTreeSet<Hash>,
     pub device_key: Bytes,
     /// The newest verified account.
     pub account: Account,
@@ -126,6 +135,9 @@ pub(crate) struct OrgData {
     /// identity provider. Missing if it could not be reached.
     #[serde(default)]
     pub logins: Option<BTreeMap<Id, String>>,
+    /// Those of them whose name the provider has not confirmed.
+    #[serde(default)]
+    pub unverified_logins: BTreeSet<Id>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

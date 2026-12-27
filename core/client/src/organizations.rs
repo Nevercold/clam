@@ -16,7 +16,7 @@ use vault_state::{
 use zeroize::Zeroizing;
 
 use crate::client::now;
-use crate::key_server::{RECORD_TYPE, check_address};
+use crate::key_server::check_address;
 use crate::sharing::{find_deletion, is_deleted, looks_like, verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
@@ -54,7 +54,7 @@ const MAX_SERVICE_LOGIN_AGE: u64 = 24 * 60 * 60;
 pub fn is_record(item: &crate::Item) -> bool {
     matches!(
         item.text("type"),
-        Some("vault" | "contact" | KEYS_TYPE | MEMBERSHIP_TYPE | INVITATION_TYPE | RECORD_TYPE)
+        Some("vault" | "contact" | KEYS_TYPE | MEMBERSHIP_TYPE | INVITATION_TYPE)
     )
 }
 
@@ -162,8 +162,12 @@ pub struct OrgRequest {
     pub email: Option<String>,
     pub user_id: Id,
     pub fingerprint: Hash,
-    /// Verified name from the identity provider.
+    /// Name from the identity provider.
     pub login: Option<String>,
+    /// Whether that is an address that belongs to them. In many places, people
+    /// can choose their user name, also one that looks like the address of
+    /// someone else.
+    pub is_login_verified: bool,
     /// What the user has noted when they created the invitation.
     pub note: String,
     /// Role of the member whose identity would be replaced.
@@ -495,6 +499,14 @@ impl Client {
             secret: Zeroizing::new(secret.as_slice().try_into().ok()?),
             member,
         })
+    }
+
+    /// Whether the server refuses everything about a vault until the user has
+    /// logged in to its organization.
+    pub(crate) fn needs_login(&self, vault: &LocalVault) -> bool {
+        let id = vault.state.genesis().organization;
+        let organization = id.and_then(|id| self.organizations.get(&id));
+        organization.is_some_and(|org| org.data.login_required)
     }
 
     /// Fails if nobody knows who belongs to the organization.
@@ -838,6 +850,8 @@ impl Client {
         let first_new = states.len() + all.len() - organization.states().count();
         all.extend(remote.states.into_iter().skip(first_new));
         let logins = self.verify_logins(id, organization.current(), &remote.invitations);
+        let is_complete = logins.is_some();
+        let (logins, unverified_logins) = logins.unzip();
         let org = Org {
             state: Arc::new(organization),
             data: OrgData {
@@ -848,7 +862,7 @@ impl Client {
                 invitations: remote.invitations,
                 proposal: remote.proposal,
                 // Tried again with the next sync.
-                version: version.filter(|_| logins.is_some()),
+                version: version.filter(|_| is_complete),
                 available: true,
                 diverged: false,
                 contradictions,
@@ -858,6 +872,7 @@ impl Client {
                 expected: remote.expected,
                 provisioning: remote.provisioning,
                 logins,
+                unverified_logins: unverified_logins.unwrap_or_default(),
             },
         };
         self.organizations.insert(*id, org);
@@ -898,14 +913,20 @@ impl Client {
         };
         org.require_one_history()?;
         if self.state.offer_files && self.own_role(org.state.current()) == Some(OrgRole::Owner) {
-            self.call(&api::CreateOrganization {
+            let created = self.call(&api::CreateOrganization {
                 org_id: (*id).into(),
                 genesis: org.data.genesis.clone(),
                 states: org.data.states.clone(),
                 approvals: org.data.approvals.clone(),
                 vaults: Vec::new(),
-            })?;
-        } else if let Some(org) = self.organizations.get_mut(id) {
+            });
+            match created {
+                // Another owner has deleted it.
+                Err(Error::Refused(ErrorCode::Forbidden)) => {}
+                result => return result.map(drop),
+            }
+        }
+        if let Some(org) = self.organizations.get_mut(id) {
             org.data.available = false;
         }
         Ok(())
@@ -1019,6 +1040,28 @@ impl Client {
             root: None,
         };
         self.publish_members(id, change, &keys)
+    }
+
+    /// Fails if someone who is in the list of a vault has left the
+    /// organization. Only a manager can take the key from them.
+    pub(crate) fn require_current_members(
+        &self,
+        vault: &LocalVault,
+        list: &MemberList,
+    ) -> Result<(), Error> {
+        let Some(organization) = &vault.organization else {
+            return Ok(());
+        };
+        let current = current_members(list, organization);
+        let is_current = |member: &Member| {
+            let mut current = current.iter();
+            current.any(|m| m.user_id == member.user_id && m.fingerprint == member.fingerprint)
+        };
+        if list.members.iter().all(is_current) {
+            Ok(())
+        } else {
+            Err(Error::MembersOutdated)
+        }
     }
 
     // Changes
@@ -1287,6 +1330,7 @@ impl Client {
             expected: Vec::new(),
             provisioning: false,
             logins: None,
+            unverified_logins: BTreeSet::new(),
         };
         let request = api::CreateOrganization {
             org_id: org_id.into(),
@@ -1448,10 +1492,13 @@ impl Client {
 
     /// Changes the role of a member. A former owner knows the root key, so it
     /// is replaced.
+    /// The user has seen this fingerprint. An admin could replace the entry
+    /// just before someone else makes the member an owner.
     pub fn set_organization_role(
         &mut self,
         id: &Hash,
         user_id: &Id,
+        fingerprint: &Hash,
         role: OrgRole,
     ) -> Result<(), Error> {
         let was_owner = self.is_owner(id, user_id)?;
@@ -1460,6 +1507,9 @@ impl Client {
             let member = members
                 .find(|m| m.user_id == *user_id)
                 .ok_or(Error::NotFound)?;
+            if member.fingerprint != *fingerprint {
+                return Err(Error::ChangedIdentity);
+            }
             member.role = role;
             Ok(())
         })?;
@@ -1503,7 +1553,9 @@ impl Client {
             let field = self.device_state();
             states.retain(|(name, _)| *name != field);
             if states.iter().all(|(name, _)| name == STATE) {
-                return self.forget_organization(id);
+                // The copies of the keys stay. They may be the only ones.
+                self.forget_membership(id)?;
+                return self.forget_history(id);
             }
             // The other devices of the user go on with theirs, and this one
             // starts again with what they know.
@@ -1918,6 +1970,7 @@ impl Client {
                         .logins
                         .as_ref()
                         .and_then(|logins| logins.get(&user_id.into()).cloned()),
+                    is_login_verified: !org.data.unverified_logins.contains(&user_id.into()),
                     note: record.note,
                     replaces: entry.map(|m| m.role),
                     is_expected,
@@ -1927,24 +1980,44 @@ impl Client {
     }
 
     /// Adds a person who has used an invitation, or confirms the new identity
-    /// of a member.
-    pub fn accept_request(&mut self, id: &Hash, invitation_id: &Id) -> Result<(), Error> {
-        self.accept_as(id, invitation_id, OrgRole::Member)
+    /// of a member. The user has seen this fingerprint. Whoever has the link
+    /// could work with the server and ask again with another key.
+    pub fn accept_request(
+        &mut self,
+        id: &Hash,
+        invitation_id: &Id,
+        fingerprint: &Hash,
+    ) -> Result<(), Error> {
+        self.accept_as(id, invitation_id, fingerprint, OrgRole::Member)
     }
 
     /// Lets the account that has used an invitation add members on its own,
     /// after it has checked their logins. Only owners can do this.
-    pub fn accept_service(&mut self, id: &Hash, invitation_id: &Id) -> Result<(), Error> {
-        self.accept_as(id, invitation_id, OrgRole::Confirmer)
+    pub fn accept_service(
+        &mut self,
+        id: &Hash,
+        invitation_id: &Id,
+        fingerprint: &Hash,
+    ) -> Result<(), Error> {
+        self.accept_as(id, invitation_id, fingerprint, OrgRole::Confirmer)
     }
 
-    fn accept_as(&mut self, id: &Hash, invitation_id: &Id, role: OrgRole) -> Result<(), Error> {
+    fn accept_as(
+        &mut self,
+        id: &Hash,
+        invitation_id: &Id,
+        fingerprint: &Hash,
+        role: OrgRole,
+    ) -> Result<(), Error> {
         self.refresh_organization(id)?;
         let requests = self.requests(id, self.organization(id)?);
         let request = requests
             .into_iter()
             .find(|r| r.invitation_id == *invitation_id)
             .ok_or(Error::NotFound)?;
+        if request.fingerprint != *fingerprint {
+            return Err(Error::ChangedIdentity);
+        }
         if !request.is_expected {
             return Err(Error::OtherInvitation);
         }
@@ -2095,10 +2168,10 @@ impl Client {
         org_id: &Hash,
         state: &OrgState,
         invitations: &[api::OrgInvitation],
-    ) -> Option<BTreeMap<api::Id, String>> {
-        let mut names = BTreeMap::new();
+    ) -> Option<(BTreeMap<api::Id, String>, BTreeSet<api::Id>)> {
+        let (mut names, mut unverified) = (BTreeMap::new(), BTreeSet::new());
         let Some(sso) = &state.sso else {
-            return Some(names);
+            return Some((names, unverified));
         };
         let max_age = if self.own_role(state) == Some(OrgRole::Confirmer) {
             MAX_SERVICE_LOGIN_AGE
@@ -2129,9 +2202,12 @@ impl Client {
             };
             if let Ok(claims) = vault_sso::verify(token, keys.as_ref()?, &expected) {
                 names.insert(request.user.user_id, claims.name().to_owned());
+                if claims.email.is_none() {
+                    unverified.insert(request.user.user_id);
+                }
             }
         }
-        Some(names)
+        Some((names, unverified))
     }
 
     /// Makes everyone except owners log in at an identity provider, or ends

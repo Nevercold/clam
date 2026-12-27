@@ -550,7 +550,9 @@ fn a_service_confirms_new_members() {
     );
     owner.sync().unwrap();
     let request = owner.organizations()[0].requests[0].clone();
-    owner.accept_service(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_service(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
 
     let mut process = service
         .command(&["confirm", "run"])

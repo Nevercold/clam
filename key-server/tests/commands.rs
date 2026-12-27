@@ -117,6 +117,43 @@ fn keys_are_never_replaced() {
 }
 
 #[test]
+fn the_key_is_not_kept_with_the_database() {
+    let operator = Operator::new();
+    let in_data = operator.path("data").join("key");
+    let (success, output) = run(operator.command(&in_data).arg("new-key"));
+    assert!(
+        !success && output.contains("directory of the database"),
+        "{output}"
+    );
+    assert!(!in_data.exists());
+    // Also not with a detour, or if someone has moved it there.
+    std::fs::copy(operator.path("key"), &in_data).unwrap();
+    let detour = operator.path("data").join("../data/key");
+    for key in [&in_data, &detour] {
+        let (success, output) = run(operator.command(key).arg("list"));
+        assert!(
+            !success && output.contains("directory of the database"),
+            "{output}"
+        );
+    }
+    // There is no default for it.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vault-key-server"));
+    command.env_remove("VAULT_KEYS_KEY_FILE");
+    let (success, output) = run(command.arg("list").current_dir(operator.directory.path()));
+    assert!(!success && output.contains("--key-file"), "{output}");
+
+    let (_, output) = run(operator.command(&operator.path("key")).arg("list"));
+    assert!(!output.contains("open to other users"), "{output}");
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+    std::fs::set_permissions(operator.path("key"), open).unwrap();
+    let (success, output) = run(operator.command(&operator.path("key")).arg("list"));
+    assert!(
+        success && output.contains("open to other users"),
+        "{output}"
+    );
+}
+
+#[test]
 fn operators_see_and_remove_stored_accounts() {
     let provider = IdentityProvider::start();
     let operator = Operator::new();

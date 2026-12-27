@@ -15,7 +15,7 @@ use vault_state::{
 
 use crate::app::{App, LoginAttempt, ensure, now, random};
 use crate::organizations;
-use crate::{Error, backup, push, vaults};
+use crate::{Error, backup, db, push, vaults};
 
 const SESSION_LIFETIME: i64 = 30 * 24 * 60 * 60;
 /// How long a login counts as fresh, in seconds. Devices that are not in the
@@ -157,6 +157,40 @@ fn is_pending(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
     )?)
 }
 
+fn is_active(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status = 'active')",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Ends the sessions of devices that are not in the account state.
+fn end_sessions(tx: &Transaction, state: &AccountState) -> Result<(), Error> {
+    let mut query = tx.prepare(
+        "SELECT device_id FROM sessions WHERE user_id = ?1
+         UNION SELECT device_id FROM push_handles WHERE user_id = ?1",
+    )?;
+    let known: Vec<Id> = query
+        .query_map([state.user_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for device_id in known {
+        if state.devices.iter().all(|device| device.id != device_id) {
+            end_session(tx, &state.user_id, &device_id)?;
+        }
+    }
+    Ok(())
+}
+
+fn end_session(tx: &Transaction, user_id: &Id, device_id: &Id) -> Result<(), Error> {
+    tx.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2",
+        params![user_id, device_id],
+    )?;
+    push::forget(tx, user_id, device_id)?;
+    Ok(())
+}
+
 fn records(tx: &Transaction, user_id: &Id) -> Result<(Vec<u8>, Vec<u8>), Error> {
     Ok(tx.query_row(
         "SELECT password_record, recovery_record FROM users WHERE id = ?1",
@@ -278,11 +312,7 @@ fn append_states(
         session.require_fresh()?;
     }
     for device in removed {
-        tx.execute(
-            "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2",
-            params![session.user_id, device.id],
-        )?;
-        push::forget(tx, &session.user_id, &device.id)?;
+        end_session(tx, &session.user_id, &device.id)?;
     }
     Ok(state)
 }
@@ -515,7 +545,12 @@ impl App {
         request: api::ReconcileStart,
     ) -> Result<api::ReconcileStarted, Error> {
         let user_id = request.user_id.0;
-        ensure(is_pending(tx, &user_id)?, ErrorCode::Forbidden)?;
+        // After a restore, the answer does not depend on the account, because
+        // active ones may have to do this as well.
+        ensure(
+            is_pending(tx, &user_id)? || db::is_catching_up(tx)?,
+            ErrorCode::Forbidden,
+        )?;
         let nonce: Hash = random()?;
         self.challenges.insert(nonce, user_id);
         Ok(api::ReconcileStarted {
@@ -532,7 +567,13 @@ impl App {
         request: api::ReconcileFinish,
     ) -> Result<Result<api::Reconciled, ErrorCode>, Error> {
         let user_id = request.user_id.0;
-        ensure(is_pending(tx, &user_id)?, ErrorCode::Forbidden)?;
+        // Another device may have been faster, but with an older state. It can
+        // even have been removed since.
+        let is_pending = is_pending(tx, &user_id)?;
+        ensure(
+            is_pending || is_active(tx, &user_id)? && db::is_catching_up(tx)?,
+            ErrorCode::Forbidden,
+        )?;
 
         let signed = Signed::decode(&request.challenge.0)?;
         let (payload, signer) = signed.verify(Kind::ServerChallenge)?;
@@ -554,7 +595,10 @@ impl App {
         let stored = stored_states(tx, &user_id)?;
         if !starts_with(&request.states, &stored)? {
             // The device may simply have an older state than the server.
-            ensure(!starts_with(&stored, &request.states)?, ErrorCode::Conflict)?;
+            let is_older = starts_with(&stored, &request.states)?;
+            ensure(is_pending || !is_older, ErrorCode::Forbidden)?;
+            // A removed device could otherwise block an account that is in use.
+            ensure(is_pending && !is_older, ErrorCode::Conflict)?;
             // Only a valid chain of the account proves that there are two.
             AccountChain::open(&user_id, &fingerprint, &decode_all(&request.states)?)?;
             tx.execute(
@@ -563,6 +607,8 @@ impl App {
             )?;
             return Ok(Err(ErrorCode::AccountBlocked));
         }
+        let has_more = request.states.len() > stored.len();
+        ensure(is_pending || has_more, ErrorCode::Forbidden)?;
         let state = replace_states(tx, &user_id, &fingerprint, &request.states)?;
         let login = DeviceLogin {
             user_id,
@@ -580,12 +626,12 @@ impl App {
         ensure(is_proven, ErrorCode::Unauthorized)?;
         let (opaque_record, recovery_record) = records(tx, &user_id)?;
         let current = records_match(&state, &opaque_record, &recovery_record);
-        if current {
-            tx.execute(
-                "UPDATE users SET status = 'active' WHERE id = ?1",
-                [user_id],
-            )?;
-        }
+        // Nobody can log in with old credentials until the new ones are there.
+        tx.execute(
+            "UPDATE users SET status = ?2 WHERE id = ?1",
+            params![user_id, if current { "active" } else { "pending" }],
+        )?;
+        end_sessions(tx, &state)?;
         let token: Hash = random()?;
         Session::create(tx, &token, &login, proof)?;
         Ok(Ok(api::Reconciled {

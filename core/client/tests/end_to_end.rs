@@ -2027,6 +2027,12 @@ fn own_id(client: &Client) -> Id {
     member.unwrap().user_id
 }
 
+fn set_role(client: &mut Client, user_id: &Id, role: OrgRole) -> Result<(), Error> {
+    let OrganizationInfo { id, members, .. } = organization(client);
+    let member = members.iter().find(|m| m.user_id == *user_id).unwrap();
+    client.set_organization_role(&id, user_id, &member.fingerprint, role)
+}
+
 /// Invites someone and gives them a role.
 fn admit(owner: &mut Client, guest: &mut Client, role: OrgRole) {
     let id = organization(owner).id;
@@ -2035,11 +2041,11 @@ fn admit(owner: &mut Client, guest: &mut Client, role: OrgRole) {
     sync(owner);
     let request = organization(owner).requests.remove(0);
     assert_eq!(request.email.as_deref(), Some(guest.email()));
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     if role != OrgRole::Member {
-        owner
-            .set_organization_role(&id, &request.user_id, role)
-            .unwrap();
+        set_role(owner, &request.user_id, role).unwrap();
     }
     sync(guest);
     assert_eq!(organization(guest).role, Some(role));
@@ -2083,7 +2089,7 @@ fn members_share_vaults_of_their_organization() {
     assert!(member.create_organization_vault(&id, "Mine").is_err());
     assert!(member.invite(&id, "").is_err());
     assert!(admin.rename_organization(&id, "Other").is_err());
-    let promoted = admin.set_organization_role(&id, &own_id(&member), OrgRole::Admin);
+    let promoted = set_role(&mut admin, &own_id(&member), OrgRole::Admin);
     assert!(promoted.is_err());
 
     owner.rename_organization(&id, "Renamed").unwrap();
@@ -2151,7 +2157,9 @@ fn invitations_work_for_one_person() {
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
     assert_eq!(request.fingerprint, ben.fingerprint());
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     assert!(organization(&owner).requests.is_empty());
     assert!(cleo.join_organization(&link, None).is_err());
 
@@ -2465,7 +2473,9 @@ fn the_storage_of_organizations_is_limited() {
     guest.join_organization(&link, None).unwrap();
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     assert_eq!(server.count("SELECT count(*) FROM org_members"), 2);
     // The guest has asked for it. The owner alone cannot say that.
     assert_eq!(joined(), 2);
@@ -2562,8 +2572,7 @@ fn keys_are_replaced_when_an_owner_leaves() {
     let id = organization(&ada).id;
     for client in [&mut ben, &mut cleo] {
         let user = own_id(client);
-        ada.set_organization_role(&id, &user, OrgRole::Owner)
-            .unwrap();
+        set_role(&mut ada, &user, OrgRole::Owner).unwrap();
         sync(client);
     }
     let vault = ben.create_organization_vault(&id, "Servers").unwrap();
@@ -2661,7 +2670,7 @@ fn a_new_identity_needs_a_new_invitation() {
     assert_eq!(request.replaces, Some(OrgRole::Member));
     assert!(!request.is_expected);
     assert!(matches!(
-        admin.accept_request(&id, &request.invitation_id),
+        admin.accept_request(&id, &request.invitation_id, &request.fingerprint),
         Err(Error::OtherInvitation)
     ));
     admin
@@ -2675,7 +2684,9 @@ fn a_new_identity_needs_a_new_invitation() {
     sync(&mut admin);
     let request = organization(&admin).requests.remove(0);
     assert!(request.is_expected);
-    admin.accept_request(&id, &request.invitation_id).unwrap();
+    admin
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     assert!(
         organization(&admin)
             .members
@@ -2902,7 +2913,9 @@ fn a_login_is_enough_with_a_key_server() {
     first.join_organization(&link, Some(token.clone())).unwrap();
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     first.sync().unwrap();
     let home = first.home().unwrap();
     add_login(&mut first, &home, "Mail", "one");
@@ -3275,7 +3288,7 @@ fn admins_see_who_wants_to_join() {
     let request = organization(&owner).requests.remove(0);
     assert_eq!(request.login, None);
     assert!(matches!(
-        owner.accept_request(&id, &request.invitation_id),
+        owner.accept_request(&id, &request.invitation_id, &request.fingerprint),
         Err(Error::MissingLogin)
     ));
 
@@ -3286,7 +3299,9 @@ fn admins_see_who_wants_to_join() {
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
     assert_eq!(request.login.as_deref(), Some("cleo@example.org"));
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     sync(&mut member);
     assert!(organization(&member).login_required);
     log_in(&mut member, &provider, &id).unwrap();
@@ -3308,7 +3323,9 @@ fn a_service_adds_people_after_their_login() {
     service.join_as_service(&link).unwrap();
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
-    owner.accept_service(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_service(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     sync(&mut service);
     assert_eq!(organization(&service).role, Some(OrgRole::Confirmer));
     assert!(!organization(&service).login_required);
@@ -3709,9 +3726,7 @@ fn servers_cannot_bring_back_old_states_of_an_organization() {
     let [mut owner, mut second, _member] = team(&server);
     let id = organization(&owner).id;
     let lost = own_id(&second);
-    owner
-        .set_organization_role(&id, &lost, OrgRole::Owner)
-        .unwrap();
+    set_role(&mut owner, &lost, OrgRole::Owner).unwrap();
     sync(&mut second);
     let states = Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
     let known = states.clone();
@@ -4246,10 +4261,9 @@ fn owners_learn_that_the_root_keys_are_missing() {
     let hostile = HostileServer::start(&server.url);
     let (mut ada, ada_kit) = register(&server, "ada@example.org");
     let (mut ben, _) = register(&server, "ben@example.org");
-    let id = ada.create_organization("Example").unwrap();
+    ada.create_organization("Example").unwrap();
     admit(&mut ada, &mut ben, OrgRole::Member);
-    ada.set_organization_role(&id, &own_id(&ben), OrgRole::Owner)
-        .unwrap();
+    set_role(&mut ada, &own_id(&ben), OrgRole::Owner).unwrap();
     server.url = hostile.url.clone();
     let _other = sign_in(&server, "ada@example.org", &ada_kit.secret_key);
     let own = own_keys(&hostile, "ada@example.org", &ada_kit);
@@ -4368,8 +4382,7 @@ fn people_who_have_left_get_no_keys_when_a_device_is_removed() {
     sync(&mut cleo);
 
     // Ben stays the only manager, but cannot sign a new list anymore.
-    ada.set_organization_role(&id, &own_id(&ben), OrgRole::Member)
-        .unwrap();
+    set_role(&mut ada, &own_id(&ben), OrgRole::Member).unwrap();
     cleo.leave_organization(&id).unwrap();
     let hex = |id: &[u8]| -> String { id.iter().map(|b| format!("{b:02x}")).collect() };
     let newest = format!(
@@ -4381,7 +4394,8 @@ fn people_who_have_left_get_no_keys_when_a_device_is_removed() {
     let device = ben.devices().into_iter().find(|(_, own)| !own).unwrap().0;
     let kit = Kit::generate().unwrap();
     ben.remove_devices(&[device], PASSWORD, &kit).unwrap();
-    assert!(server.count(&newest) > before);
+    // Someone who is no admin anymore cannot give anyone a new key.
+    assert_eq!(server.count(&newest), before);
     assert!(server.count(&format!("SELECT coalesce(({of_cleo}), 0)")) <= before);
 }
 
@@ -5695,9 +5709,7 @@ fn keys_of_people_who_have_left_are_not_used_again() {
     let server = Server::new(RegistrationMode::Open);
     let [mut owner, mut admin, mut member] = team(&server);
     let id = organization(&owner).id;
-    owner
-        .set_organization_role(&id, &own_id(&member), OrgRole::Admin)
-        .unwrap();
+    set_role(&mut owner, &own_id(&member), OrgRole::Admin).unwrap();
     for client in [&mut owner, &mut admin, &mut member] {
         sync(client);
     }
@@ -5854,6 +5866,64 @@ fn recovery_needs_a_key_from_a_member() {
 }
 
 #[test]
+fn admins_accept_the_key_they_have_seen() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    let link = ada.invite(&id, "Ben").unwrap();
+    ben.join_organization(&link, None).unwrap();
+    sync(&mut ada);
+    let seen = organization(&ada).requests.remove(0);
+    assert_eq!(seen.fingerprint, ben.fingerprint());
+
+    // Someone who has read the link asks with a key of their own while the
+    // admin compares the fingerprint.
+    let parts: Vec<&str> = link.split(['.', '@']).collect();
+    let invitation_id: api::Id = parts[2].parse().unwrap();
+    let secret: api::Hash = parts[3].parse().unwrap();
+    let identity = Identity::generate().unwrap();
+    let request = vault_crypto::JoinRequest {
+        org_id: id,
+        invitation_id: invitation_id.0,
+        user_id: seen.user_id,
+        fingerprint: identity.fingerprint(),
+    };
+    let code: api::Hash = request.code(&secret.0).unwrap().into();
+    let bundle = identity.key_bundle(&seen.user_id, 1).unwrap();
+    let bundle: api::Bytes = bundle.encode().into();
+    hostile.change_answers(move |name, answer| {
+        if name == "organization/get" {
+            for invitation in answer["invitations"].as_array_mut().unwrap() {
+                let request = &mut invitation["request"];
+                request["code"] = serde_json::to_value(code).unwrap();
+                request["user"]["key_bundle"] = serde_json::to_value(&bundle).unwrap();
+            }
+        }
+    });
+    for as_service in [false, true] {
+        let result = if as_service {
+            ada.accept_service(&id, &seen.invitation_id, &seen.fingerprint)
+        } else {
+            ada.accept_request(&id, &seen.invitation_id, &seen.fingerprint)
+        };
+        assert!(matches!(result, Err(Error::ChangedIdentity)), "{result:?}");
+        assert_eq!(organization(&ada).members.len(), 1);
+    }
+
+    hostile.behave();
+    ada.accept_request(&id, &seen.invitation_id, &seen.fingerprint)
+        .unwrap();
+    // The same goes for changes of the role.
+    let other = identity.fingerprint();
+    let result = ada.set_organization_role(&id, &seen.user_id, &other, OrgRole::Owner);
+    assert!(matches!(result, Err(Error::ChangedIdentity)), "{result:?}");
+    set_role(&mut ada, &seen.user_id, OrgRole::Owner).unwrap();
+}
+
+#[test]
 fn an_invited_person_cannot_take_the_place_of_an_owner() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);
@@ -5898,8 +5968,14 @@ fn an_invited_person_cannot_take_the_place_of_an_owner() {
     let found = organization(&ada).requests.remove(0);
     assert_eq!(found.email.as_deref(), Some("eve@example.org"));
     assert_eq!(found.replaces, Some(OrgRole::Owner));
-    assert!(ada.accept_request(&id, &found.invitation_id).is_err());
-    assert!(ada.accept_service(&id, &found.invitation_id).is_err());
+    assert!(
+        ada.accept_request(&id, &found.invitation_id, &found.fingerprint)
+            .is_err()
+    );
+    assert!(
+        ada.accept_service(&id, &found.invitation_id, &found.fingerprint)
+            .is_err()
+    );
     let members = organization(&ada).members;
     let owner = members.iter().find(|m| m.user_id == target).unwrap();
     assert_eq!(owner.fingerprint, ben.fingerprint());
@@ -6580,4 +6656,549 @@ fn writers_do_not_choose_between_two_new_keys() {
     sync(&mut ada);
     sync(&mut ben);
     assert_eq!(titles(&ben, &family), ["Router"]);
+}
+
+/// An organization with a key server, and a link for a member.
+fn managed(server: &Server, provider: &IdentityProvider, key_server: String) -> (Device, String) {
+    let (mut owner, _) = register(server, "ada@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    let settings = OrgSso {
+        key_server: Some(key_server),
+        ..sso(provider)
+    };
+    owner.set_sso(&id, Some(settings)).unwrap();
+    let link = owner.invite(&id, "Bob").unwrap();
+    provider.set_user("bob", "bob@example.org");
+    (owner, link)
+}
+
+fn set_up(provider: &IdentityProvider, link: &str) -> Result<Device, Error> {
+    let mut setup = ManagedSetup::start(link).unwrap();
+    setup.finish(&provider.browse(setup.url())).unwrap();
+    let directory = TempDir::new().unwrap();
+    let client = setup.open(directory.path(), "bob@example.org", PASSWORD, None)?;
+    Ok(Device { directory, client })
+}
+
+fn log_in_for_keys(client: &mut Client, provider: &IdentityProvider) {
+    let login = client.start_key_login().unwrap();
+    let callback = provider.browse(login.url());
+    client.finish_key_login(&login, &callback).unwrap();
+}
+
+fn other_device(client: &Client) -> Id {
+    client
+        .devices()
+        .into_iter()
+        .find(|(_, own)| !own)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn stolen_devices_cannot_name_another_key_server() {
+    let provider = IdentityProvider::start();
+    let attacker = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let runtime = Runtime::new().unwrap();
+    let (keys, other_keys) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let real = key_server(&provider, &runtime, &keys);
+    let fake = key_server(&attacker, &runtime, &other_keys);
+    let (_owner, link) = managed(&server, &provider, real);
+    let mut stolen = set_up(&provider, &link).unwrap();
+    // One that was set up by another device knows it as well.
+    let directory = TempDir::new().unwrap();
+    let request = pair(&server, &mut stolen);
+    let client = request.sign_in(directory.path(), NEW_PASSWORD).unwrap();
+    let mut second = Device { directory, client };
+    assert!(second.is_managed());
+
+    let home = stolen.home().unwrap();
+    for _ in 0..8 {
+        stolen
+            .create_item(&home, |item| {
+                item.set_text("type", "key-server")?;
+                item.set("organization", Value::Bytes(vec![1; 32]))?;
+                item.set_text("address", &fake)?;
+                item.set_text("issuer", &attacker.issuer)?;
+                item.set_text("subject", "bob")?;
+                item.set_text("client-id", "vault")
+            })
+            .unwrap();
+    }
+    sync(&mut stolen);
+    sync(&mut second);
+    let login = second.start_key_login().unwrap();
+    assert!(login.url().starts_with(&provider.issuer), "{}", login.url());
+    log_in_for_keys(&mut second, &provider);
+    let kit = Kit::generate().unwrap();
+    second
+        .replace_identity(NEW_PASSWORD, NEW_PASSWORD, &kit)
+        .unwrap();
+    assert!(second.is_managed());
+    // The right key server has the new keys, also without the organization.
+    drop(set_up(&provider, &link).unwrap());
+    log_in_for_keys(&mut second, &provider);
+}
+
+#[test]
+fn the_secret_key_changes_when_the_organization_gives_up_an_account() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (runtime, keys) = (Runtime::new().unwrap(), TempDir::new().unwrap());
+    let (_owner, link) = managed(&server, &provider, key_server(&provider, &runtime, &keys));
+    let mut client = set_up(&provider, &link).unwrap();
+    let kit = Kit {
+        secret_key: client.secret_key(),
+        ..Kit::generate().unwrap()
+    };
+    let result = client.change_password(PASSWORD, NEW_PASSWORD, &kit);
+    assert!(matches!(result, Err(Error::NotPermitted)));
+    let kit = Kit::generate().unwrap();
+    client
+        .change_password(PASSWORD, NEW_PASSWORD, &kit)
+        .unwrap();
+    assert!(!client.is_managed());
+}
+
+#[test]
+fn restored_key_servers_get_the_keys_back() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (runtime, keys) = (Runtime::new().unwrap(), TempDir::new().unwrap());
+    let (_owner, link) = managed(&server, &provider, key_server(&provider, &runtime, &keys));
+    let mut first = set_up(&provider, &link).unwrap();
+    let mut second = set_up(&provider, &link).unwrap();
+    let database = rusqlite::Connection::open(keys.path().join("keys.db")).unwrap();
+    let stored = || -> Vec<u8> {
+        let query = "SELECT data FROM accounts";
+        database.query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    let old = stored();
+
+    // The first device knows nothing of the change, so it does not count.
+    log_in_for_keys(&mut second, &provider);
+    let lost = other_device(&second);
+    let kit = Kit::generate().unwrap();
+    second.remove_devices(&[lost], PASSWORD, &kit).unwrap();
+    let new = stored();
+    log_in_for_keys(&mut first, &provider);
+    assert_eq!(stored(), new);
+
+    // A backup from before the change, and one from before the account.
+    database
+        .execute("UPDATE accounts SET data = ?1", [&old])
+        .unwrap();
+    assert!(matches!(set_up(&provider, &link), Err(Error::KeysReplaced)));
+    log_in_for_keys(&mut second, &provider);
+    set_up(&provider, &link).unwrap();
+    database.execute("DELETE FROM accounts", []).unwrap();
+    log_in_for_keys(&mut second, &provider);
+    set_up(&provider, &link).unwrap();
+}
+
+#[test]
+fn removed_devices_do_not_win_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let mut lost = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let backup = server.back_up();
+    let device = other_device(&ada);
+    let kit = Kit::generate().unwrap();
+    ada.remove_devices(&[device], PASSWORD, &kit).unwrap();
+
+    // The server does not know yet that it was removed.
+    server.restore(&backup);
+    lost.reconnect(PASSWORD, None).unwrap();
+    sync(&mut lost);
+    ada.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ada);
+    assert!(lost.sync().is_err());
+    assert!(lost.reconnect(PASSWORD, None).is_err());
+    assert_eq!(
+        server.count("SELECT count(DISTINCT device_id) FROM sessions"),
+        1
+    );
+
+    // It cannot get the account blocked either.
+    let status = "SELECT count(*) FROM users WHERE status = 'active'";
+    assert_eq!(server.count(status), 1);
+    sync(&mut ada);
+    assert_eq!(ada.devices().len(), 1);
+    sign_in(&server, "ada@example.org", &kit.secret_key);
+
+    // After some time, only the password counts again.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let query = "UPDATE meta SET value = x'0000000000000000' WHERE key = 'restored_at'";
+    assert_eq!(database.execute(query, []).unwrap(), 1);
+    assert!(matches!(
+        lost.reconnect(PASSWORD, None),
+        Err(Error::WrongPassword)
+    ));
+}
+
+#[test]
+fn nobody_writes_for_people_who_have_left() {
+    let server = Server::new(RegistrationMode::Open);
+    let [mut ada, mut ben, mut cleo] = team(&server);
+    let id = organization(&ada).id;
+    let vault = ada.create_organization_vault(&id, "Servers").unwrap();
+    for person in [own_id(&ben), own_id(&cleo)] {
+        ada.share_organization_vault(&vault, &person, Role::Write)
+            .unwrap();
+    }
+    sync(&mut ben);
+    sync(&mut cleo);
+
+    // Only Ada could replace the key now.
+    cleo.leave_organization(&id).unwrap();
+    let router = add_login(&mut ben, &vault, "Router", "secret");
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let changes = format!("SELECT count(*) FROM headers WHERE vault_id = x'{hex}'");
+    let before = server.count(&changes);
+    let problems = ben.sync().unwrap().problems;
+    assert!(
+        matches!(problems[..], [(id, Error::MembersOutdated)] if id == vault),
+        "{problems:?}"
+    );
+    assert_eq!(server.count(&changes), before);
+    assert_eq!(text(&ben, &vault, &router, "password"), "secret");
+
+    sync(&mut ada);
+    sync(&mut ben);
+    sync(&mut ada);
+    assert_eq!(text(&ada, &vault, &router, "password"), "secret");
+}
+
+#[test]
+fn merges_do_not_reach_people_who_have_left() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let [mut ada, mut ben, mut cleo] = team(&server);
+    let id = organization(&ada).id;
+    let vault = ada.create_organization_vault(&id, "Servers").unwrap();
+    for person in [own_id(&ben), own_id(&cleo)] {
+        ada.share_organization_vault(&vault, &person, Role::Write)
+            .unwrap();
+    }
+    sync(&mut ada);
+    sync(&mut ben);
+    sync(&mut cleo);
+
+    // The restored server gets another change than the one Ben has made.
+    let backup = server.back_up();
+    add_login(&mut ben, &vault, "Switch", "x");
+    sync(&mut ben);
+    server.restore(&backup);
+    ada.reconnect(PASSWORD, None).unwrap();
+    add_login(&mut ada, &vault, "Printer", "x");
+    sync(&mut ada);
+    cleo.reconnect(PASSWORD, None).unwrap();
+    cleo.leave_organization(&id).unwrap();
+
+    add_login(&mut ben, &vault, "Router", "secret");
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let changes = format!("SELECT count(*) FROM headers WHERE vault_id = x'{hex}'");
+    let before = server.count(&changes);
+    ben.reconnect(PASSWORD, None).unwrap();
+    let problems = ben.sync().unwrap().problems;
+    assert!(
+        matches!(problems[..], [(id, Error::MembersOutdated)] if id == vault),
+        "{problems:?}"
+    );
+    assert_eq!(server.count(&changes), before);
+
+    sync(&mut ada);
+    sync(&mut ben);
+    sync(&mut ada);
+    for client in [&ada, &ben] {
+        let mut titles = titles(client, &vault);
+        titles.sort();
+        assert_eq!(titles, ["Printer", "Router", "Switch"]);
+    }
+}
+
+#[test]
+fn problems_with_vaults_of_others_do_not_protect_a_stolen_device() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut stolen, kit) = register(&server, "ada@example.org");
+    let family = ben.create_vault("Family").unwrap();
+    add_login(&mut ben, &family, "Router", "x");
+    sync(&mut ben);
+    let ben_as_seen = stolen.find_person("ben@example.org").unwrap();
+    stolen.add_contact(&ben_as_seen).unwrap();
+    let ada_as_seen = ben.find_person("ada@example.org").unwrap();
+    ben.add_contact(&ada_as_seen).unwrap();
+    ben.share_vault(&family, "ada@example.org", Role::Manage)
+        .unwrap();
+    sync(&mut stolen);
+    server.url = hostile.url.clone();
+    let mut ada = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+
+    let family_id = serde_json::to_value(api::Hash::from(family)).unwrap();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/pull" && request["vault_id"] == family_id {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    assert_eq!(ada.sync().unwrap().problems.len(), 1);
+    let hex: String = family.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let before = server.count(&epoch);
+    let device = other_device(&ada);
+    let kit = Kit::generate().unwrap();
+    ada.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    assert_eq!(ada.devices().len(), 1);
+    assert_eq!(server.count(&epoch), before);
+
+    // The key is replaced as soon as that is possible, also after a restart.
+    hostile.behave();
+    let Device { directory, client } = ada;
+    drop(client);
+    let mut ada = Client::unlock(directory.path(), PASSWORD).unwrap();
+    sync(&mut ada);
+    assert_eq!(server.count(&epoch), before + 1);
+    sync(&mut ada);
+    assert_eq!(server.count(&epoch), before + 1);
+    sync(&mut ben);
+    assert_eq!(titles(&ben, &family), ["Router"]);
+    let other = sign_in(&server, "ada@example.org", &kit.secret_key);
+    assert_eq!(titles(&other, &family), ["Router"]);
+}
+
+#[test]
+fn two_histories_of_an_organization_do_not_protect_a_stolen_device() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let [mut owner, _ben, _cleo] = team(&server);
+    let (mut stolen, kit) = register(&server, "dora@example.org");
+    admit(&mut owner, &mut stolen, OrgRole::Admin);
+    let id = organization(&owner).id;
+    let vault = stolen.create_organization_vault(&id, "Servers").unwrap();
+    server.url = hostile.url.clone();
+    let mut dora = sign_in(&server, "dora@example.org", &kit.secret_key);
+    sync(&mut dora);
+
+    // The server hides a state that the device has seen.
+    let old = Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let known = old.clone();
+    hostile.handle(move |name, request, forward| {
+        if name == "organization/get" {
+            request["known"] = 0.into();
+            let answer = forward(request);
+            *known.lock().unwrap() = answer["states"].clone();
+            return answer;
+        }
+        forward(request)
+    });
+    owner.rename_organization(&id, "Renamed").unwrap();
+    dora.sync().unwrap();
+    let mut states = old.lock().unwrap().as_array().unwrap().clone();
+    states.pop();
+    // Another device of Dora has seen one that nobody else has.
+    let home = dora.home().unwrap();
+    let keys = own_keys(&hostile, "dora@example.org", &kit);
+    let mut found = false;
+    for item in item_ids(&hostile, &home, &keys) {
+        let is_membership = dora
+            .item(&home, &item)
+            .is_ok_and(|item| item.text("type") == Some("organization"));
+        if is_membership {
+            found = true;
+            stolen.sync().unwrap();
+            stolen
+                .edit_item(&home, &item, |item| {
+                    item.set("state.AAAAAAAAAAAAAAAAAAAAAA", Value::Bytes(vec![7; 32]))
+                })
+                .unwrap();
+            stolen.sync().unwrap();
+        }
+    }
+    assert!(found && !states.is_empty());
+    hostile.behave();
+    assert!(!dora.sync().unwrap().problems.is_empty());
+    assert!(organization(&dora).diverged);
+
+    let device = other_device(&dora);
+    let kit = Kit::generate().unwrap();
+    dora.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    assert_eq!(dora.devices().len(), 1);
+    assert!(stolen.sync().is_err());
+    assert!(dora.vaults().iter().any(|v| v.id == vault));
+}
+
+#[test]
+fn former_admins_manage_nothing_on_the_server() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let [mut ada, mut ben, _cleo] = team(&server);
+    let id = organization(&ada).id;
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    add_login(&mut ben, &vault, "Router", "x");
+    sync(&mut ben);
+    // Nobody else could replace the list of the vault.
+    set_role(&mut ada, &own_id(&ben), OrgRole::Member).unwrap();
+    drop(ben.log_out());
+    let Device { directory, client } = ben;
+    drop(client);
+    let path = directory.path().join("account.json");
+    let profile = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, profile.replace(&server.url, &hostile.url)).unwrap();
+    server.url = hostile.url.clone();
+    let mut ben = Client::unlock(directory.path(), PASSWORD).unwrap();
+    ben.reconnect(PASSWORD, None).unwrap();
+    let request = api::DeleteVault {
+        vault_id: vault.into(),
+    };
+    assert_eq!(hostile.call(&request).err(), Some(ErrorCode::Forbidden));
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let query = format!("SELECT count(*) FROM vaults WHERE id = x'{hex}'");
+    assert_eq!(server.count(&query), 1);
+}
+
+#[test]
+fn nobody_has_to_log_in_to_an_organization_to_remove_a_device() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let [mut ada, _ben, _cleo] = team(&server);
+    let (mut dora, kit) = register(&server, "dora@example.org");
+    admit(&mut ada, &mut dora, OrgRole::Admin);
+    let id = organization(&ada).id;
+    let vault = dora.create_organization_vault(&id, "Servers").unwrap();
+    add_login(&mut dora, &vault, "Router", "x");
+    sync(&mut dora);
+    let _stolen = sign_in(&server, "dora@example.org", &kit.secret_key);
+    ada.set_sso(&id, Some(sso(&provider))).unwrap();
+    sync(&mut dora);
+    assert!(organization(&dora).login_required);
+
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let before = server.count(&epoch);
+    let device = other_device(&dora);
+    let kit = Kit::generate().unwrap();
+    dora.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    provider.set_user("4", "dora@example.org");
+    log_in(&mut dora, &provider, &id).unwrap();
+    sync(&mut dora);
+    assert!(server.count(&epoch) > before);
+    let second = sign_in(&server, "dora@example.org", &kit.secret_key);
+    assert_eq!(titles(&second, &vault), ["Router"]);
+}
+
+#[test]
+fn managers_can_be_back_before_the_owners_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let backup = server.back_up();
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Admin);
+    // Nobody else has this one.
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    add_login(&mut ben, &vault, "Router", "x");
+    sync(&mut ben);
+
+    server.restore(&backup);
+    ben.reconnect(PASSWORD, None).unwrap();
+    for _ in 0..2 {
+        ben.sync().unwrap();
+    }
+    ada.reconnect(PASSWORD, None).unwrap();
+    ada.sync().unwrap();
+    ben.sync().unwrap();
+    sync(&mut ben);
+    let restored = ben.vaults().into_iter().find(|v| v.id == vault).unwrap();
+    assert!(restored.available);
+    sync(&mut ada);
+    ada.take_over_vault(&id, &vault).unwrap();
+    assert_eq!(titles(&ada, &vault), ["Router"]);
+}
+
+#[test]
+fn deleted_organizations_stay_deleted() {
+    let server = Server::new(RegistrationMode::Open);
+    let [mut ada, mut ben, _cleo] = team(&server);
+    let id = organization(&ada).id;
+    set_role(&mut ada, &own_id(&ben), OrgRole::Owner).unwrap();
+    sync(&mut ben);
+    ada.delete_organization(&id, PASSWORD).unwrap();
+    ben.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ben);
+    assert_eq!(server.count("SELECT count(*) FROM orgs"), 0);
+    assert!(!organization(&ben).available);
+}
+
+#[test]
+fn deleted_vaults_of_an_organization_stay_deleted() {
+    let server = Server::new(RegistrationMode::Open);
+    let [mut ada, mut ben, _cleo] = team(&server);
+    let id = organization(&ada).id;
+    let vault = ada.create_organization_vault(&id, "Servers").unwrap();
+    ada.share_organization_vault(&vault, &own_id(&ben), Role::Manage)
+        .unwrap();
+    sync(&mut ben);
+    ada.delete_vault(&vault).unwrap();
+    // This is what a device does after its session has ended.
+    ben.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ben);
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let query = format!("SELECT count(*) FROM vaults WHERE id = x'{hex}'");
+    assert_eq!(server.count(&query), 0);
+    let vaults = ben.vaults();
+    assert!(!vaults.iter().find(|v| v.id == vault).unwrap().available);
+}
+
+#[test]
+fn writers_cannot_replace_the_key_for_the_recovery() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, kit) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Member);
+    let vault = ada.create_organization_vault(&id, "Servers").unwrap();
+    ada.share_organization_vault(&vault, &own_id(&ben), Role::Write)
+        .unwrap();
+    sync(&mut ben);
+    server.url = hostile.url.clone();
+    let mut second = sign_in(&server, "ben@example.org", &kit.secret_key);
+    let (_, _, identity) = own_keys(&hostile, "ben@example.org", &kit);
+    sync(&mut second);
+
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let query = format!("SELECT data FROM vault_recovery WHERE vault_id = x'{hex}'");
+    let stored = || -> Vec<u8> {
+        let connection = rusqlite::Connection::open(&server.database).unwrap();
+        connection.query_row(&query, [], |row| row.get(0)).unwrap()
+    };
+    let before = stored();
+    // Signed like a real one, but with a key that opens nothing.
+    let signed = Signed::decode(&before).unwrap();
+    let (payload, _) = signed.verify(Kind::OrgRecovery).unwrap();
+    let mut fields = match Value::decode(payload).unwrap() {
+        Value::Map(fields) => fields,
+        other => panic!("{other:?}"),
+    };
+    let last = fields.last_mut().unwrap();
+    last.1 = Value::Bytes(vec![0; 48]);
+    let useless = identity.sign(Kind::OrgRecovery, Value::Map(fields).encode());
+    let useless = serde_json::to_value(api::Bytes(useless.encode())).unwrap();
+    let sent = Arc::new(AtomicBool::new(false));
+    let was_sent = sent.clone();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/push" {
+            request["push"]["recovery"] = useless.clone();
+            was_sent.store(true, Ordering::SeqCst);
+        }
+        forward(request)
+    });
+    add_login(&mut second, &vault, "Router", "x");
+    sync(&mut second);
+    assert!(sent.load(Ordering::SeqCst));
+    assert_eq!(stored(), before);
 }

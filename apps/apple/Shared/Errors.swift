@@ -49,6 +49,11 @@ extension Error {
                 localized:
                     "For this organization, you need an account first. Create one, then open the invitation in the settings."
             )
+        case .MembersOutdated:
+            String(
+                localized:
+                    "Someone who has left the organization can still open this vault. Your changes stay on this device until an admin has synced."
+            )
         case .EmailTaken:
             String(localized: "There is already an account with this email address.")
         case .RegistrationClosed:

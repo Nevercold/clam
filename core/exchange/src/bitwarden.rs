@@ -275,7 +275,16 @@ pub(crate) fn write<'a>(
         let mut custom = Vec::new();
         for (name, value) in item.fields() {
             if let Some(tag) = name.strip_prefix("tag.") {
-                entry.folder_id = Some(folder(&mut file.folders, tag)?);
+                if entry.folder_id.is_none() {
+                    entry.folder_id = Some(folder(&mut file.folders, tag)?);
+                } else {
+                    // An item can only be in one folder there.
+                    custom.push(Custom {
+                        name: Some("Tag".to_owned()),
+                        value: Some(tag.to_owned()),
+                        kind: 0,
+                    });
+                }
             } else if let Some((label, value, hidden)) = custom_field(name, value) {
                 custom.push(Custom {
                     name: Some(label),
@@ -292,6 +301,14 @@ pub(crate) fn write<'a>(
                     kind: HIDDEN,
                 });
             }
+        }
+        if entry.login.is_none() {
+            // Only logins have addresses there.
+            custom.extend(uris(item).into_iter().map(|uri| Custom {
+                name: Some("URL".to_owned()),
+                value: uri.uri,
+                kind: 0,
+            }));
         }
         entry.fields = Some(custom);
         file.items.push(entry);
@@ -447,6 +464,30 @@ mod tests {
         let damaged = text.replace("\"keyValue\": \"", "\"keyValue\": \"AAAA");
         let import = super::read(damaged.as_bytes()).unwrap();
         assert_eq!((import.drafts.len(), import.skipped), (1, 2));
+    }
+
+    #[test]
+    fn exports_keep_what_has_no_equivalent() {
+        let mut draft = Draft::new("note", "Safe");
+        draft.tag("Home");
+        draft.tag("Old");
+        draft
+            .url("https://example.org", UrlRule::ExactHost)
+            .unwrap();
+        let export = export_plain(items(&[draft]).iter()).unwrap();
+        let import = import(&export).unwrap();
+        let fields = &import.drafts[0].fields;
+        let mut custom: Vec<_> = fields
+            .iter()
+            .filter_map(|(n, v)| custom_field(n, v))
+            .collect();
+        custom.sort();
+        let kept = |name: &str, value: &str| (name.to_owned(), value.to_owned(), false);
+        assert_eq!(
+            custom,
+            [kept("Tag", "Old"), kept("URL", "https://example.org")]
+        );
+        assert!(fields.iter().any(|(name, _)| name == "tag.Home"));
     }
 
     #[test]

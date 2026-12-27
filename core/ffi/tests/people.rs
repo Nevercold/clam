@@ -283,11 +283,15 @@ fn admit(owner: &Session, guest: &Session, role: OrganizationRole) {
     let request = organization(owner).requests.remove(0);
     assert_eq!(request.email, Some(guest.email()));
     assert_eq!(request.fingerprint, guest.snapshot().fingerprint);
-    owner.accept_request(&id, &request.invitation_id).unwrap();
+    owner
+        .accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     sync(guest);
     let user = own_id(guest);
     if role != OrganizationRole::Member {
-        owner.set_organization_role(&id, &user, role).unwrap();
+        owner
+            .set_organization_role(&id, &user, &guest.snapshot().fingerprint, role)
+            .unwrap();
         sync(guest);
     }
     assert_eq!(organization(guest).role, Some(role));
@@ -353,7 +357,8 @@ fn organizations_have_members_and_vaults() {
     let request = organization(&ada).requests.remove(0);
     assert_eq!(request.replaces, Some(OrganizationRole::Member));
     assert!(request.is_expected);
-    ada.accept_request(&id, &request.invitation_id).unwrap();
+    ada.accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     sync(&cleo);
 
     // Others see who has deleted the account.
@@ -422,7 +427,7 @@ fn members_log_in_at_an_identity_provider() {
     sync(&ada);
     let request = organization(&ada).requests.remove(0);
     assert!(matches!(
-        ada.accept_request(&id, &request.invitation_id),
+        ada.accept_request(&id, &request.invitation_id, &request.fingerprint),
         Err(VaultError::MissingLogin)
     ));
     provider.set_user("1", "ben@example.org");
@@ -436,7 +441,8 @@ fn members_log_in_at_an_identity_provider() {
     sync(&ada);
     let request = organization(&ada).requests.remove(0);
     assert_eq!(request.login.as_deref(), Some("ben@example.org"));
-    ada.accept_request(&id, &request.invitation_id).unwrap();
+    ada.accept_request(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
 
     sync(&ben);
     assert!(organization(&ben).login_required);
@@ -468,7 +474,8 @@ fn members_log_in_at_an_identity_provider() {
     service.join_as_service(&link).unwrap();
     sync(&ada);
     let request = organization(&ada).requests.remove(0);
-    ada.accept_service(&id, &request.invitation_id).unwrap();
+    ada.accept_service(&id, &request.invitation_id, &request.fingerprint)
+        .unwrap();
     let members = organization(&ada).members;
     let role = OrganizationRole::Confirmer;
     assert!(members.iter().any(|member| member.role == role));

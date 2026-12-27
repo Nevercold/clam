@@ -84,6 +84,9 @@ final class FillModel {
     /// The suggestion the user has picked outside of the extension.
     @ObservationIgnored private var record: String?
     @ObservationIgnored private var reader: Reader?
+    /// The system can ask for something else while the last request is still
+    /// being worked on.
+    @ObservationIgnored private var requestNumber = 0
     private var items: [VaultItem] = []
     /// The private vault comes first.
     private(set) var writableVaults: [Vault] = []
@@ -92,8 +95,13 @@ final class FillModel {
         self.kind = kind
         self.services = services
         self.record = record
+        requestNumber += 1
+        items = []
+        reader = nil
         isFinished = false
         isUnlocked = false
+        isWorking = false
+        message = nil
     }
 
     // MARK: Unlocking
@@ -124,32 +132,34 @@ final class FillModel {
     }
 
     private func unlock(preparing prepare: @escaping () async throws -> Read) {
-        work {
+        work { number in
             let read = try await prepare()
             let directory = Storage.directory
             let (reader, snapshot) = try await inBackground {
                 let reader = try read(directory)
                 return (reader, reader.snapshot())
             }
-            // Cancelled while it was unlocking.
-            guard !self.isFinished else { return }
+            // Cancelled while it was unlocking. Each request needs the approval
+            // of the user.
+            guard number == self.requestNumber, !self.isFinished else { return }
             self.reader = reader
             try await self.show(snapshot)
         }
     }
 
-    private func work(_ action: @escaping () async throws -> Void) {
+    private func work(_ action: @escaping (_ number: Int) async throws -> Void) {
         guard !isWorking else { return }
         isWorking = true
         message = nil
+        let number = requestNumber
         Task {
-            defer { isWorking = false }
+            defer { if number == requestNumber { isWorking = false } }
             do {
-                try await action()
+                try await action(number)
             } catch is CancellationError {
                 // The password field is still there.
             } catch {
-                message = error.userMessage
+                if number == requestNumber { message = error.userMessage }
             }
         }
     }
@@ -172,7 +182,7 @@ final class FillModel {
         case .passkey(let request):
             if let chosen = request.chosen {
                 isUnlocked = true
-                try await sign(request, with: chosen)
+                try await sign(request, with: chosen, for: requestNumber)
                 return
             }
         case .registration(let request):
@@ -247,17 +257,17 @@ final class FillModel {
 
     func use(_ passkey: Passkey) {
         guard case .passkey(let request) = kind else { return }
-        work { try await self.sign(request, with: passkey.id) }
+        work { try await self.sign(request, with: passkey.id, for: $0) }
     }
 
-    private func sign(_ request: PasskeyRequest, with id: Data) async throws {
+    private func sign(_ request: PasskeyRequest, with id: Data, for number: Int) async throws {
         guard let reader else { return }
         let assertion = try await inBackground {
             try reader.usePasskey(
                 credentialId: id, rpId: request.relyingParty, clientDataHash: request.clientDataHash
             )
         }
-        end(.passkey(request, id: id, assertion))
+        end(.passkey(request, id: id, assertion), for: number)
     }
 
     var writableLogins: [VaultItem] {
@@ -290,7 +300,7 @@ final class FillModel {
 
     func createPasskey(in target: SaveTarget) {
         guard case .registration(let request) = kind, let reader else { return }
-        work {
+        work { number in
             let passkey = try await inBackground {
                 try reader.createPasskey(
                     rpId: request.relyingParty, userName: request.userName, userHandle: request.userHandle,
@@ -304,7 +314,7 @@ final class FillModel {
                 )
             )
             PasskeyNotification.post()
-            self.end(.registration(request, passkey))
+            self.end(.registration(request, passkey), for: number)
         }
     }
 
@@ -323,7 +333,7 @@ final class FillModel {
 
     func save(_ login: EnteredLogin, in target: SaveTarget) {
         guard let reader else { return }
-        work {
+        work { number in
             let snapshot = try await inBackground {
                 try reader.saveLogin(
                     title: login.title, url: login.url, userName: login.userName, password: login.password,
@@ -332,7 +342,7 @@ final class FillModel {
                 return reader.snapshot()
             }
             await AutoFillIdentity.update(with: snapshot.items)
-            self.end(.saved)
+            self.end(.saved, for: number)
         }
     }
 
@@ -344,8 +354,8 @@ final class FillModel {
 
     /// The system may keep the process for a while, so the items are removed.
     /// Going back to the unlock view would ask for Touch ID again.
-    private func end(_ result: Result) {
-        guard !isFinished else { return }
+    private func end(_ result: Result, for number: Int? = nil) {
+        guard !isFinished, number == nil || number == requestNumber else { return }
         isFinished = true
         items = []
         reader = nil

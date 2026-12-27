@@ -292,6 +292,7 @@ pub(crate) fn create(
         |row| row.get(0),
     )?;
     ensure(!exists, ErrorCode::Taken)?;
+    db::require_not_deleted(tx, &request.org_id)?;
     // After a restore, an owner sends all states again.
     let organization = open(
         &org_id,
@@ -666,6 +667,7 @@ pub(crate) fn delete(
     // Someone who is not an owner anymore could be one again after a restore.
     ensure(!db::is_catching_up(tx)?, ErrorCode::Forbidden)?;
     require(tx, &request.org_id.0, &session.user_id, OrgRole::Owner)?;
+    db::set_deleted(tx, &request.org_id)?;
     tx.execute("DELETE FROM orgs WHERE id = ?1", [request.org_id.0])?;
     Ok(api::Empty {})
 }

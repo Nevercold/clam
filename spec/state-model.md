@@ -221,6 +221,7 @@ account_state = {
 - A removed `device_id` MUST NOT return. A device that comes back gets a new one.
 - A state has at most 200 devices, and their public keys at most 128 bytes.
 - Diverged states are not merged automatically. The user decides on an unlocked device. Anything removed on one side stays removed.
+- When a user removes a device, the client also replaces the `vault_key` of all vaults the user manages. Others can cause a problem with a vault that they own, or with the vaults of an organization, and an organization can require a login first. That does not stop the removal of the device. The client notes these vaults, and replaces the key as soon as it can sync them again, or stores the user's own copy of the key if they do not manage the vault. Until then, a removed device that works together with the server can still read new changes there. A problem with a vault that the user owns does stop the removal, and so does one with a vault that this device has never opened.
 
 ### Replacing the identity key
 
@@ -228,7 +229,7 @@ A user replaces the identity key when someone else may have it, for example beca
 
 - The new key starts a new chain at 1. Its only device is the one that replaced the key. Other devices are set up again and MUST NOT adopt the new key on their own.
 - The genesis record of a vault names the old key, so every vault the user owns is replaced by a new one with new keys. Items keep their ids and their history. Attachments are encrypted again.
-- The new vaults have no other members, no marks for [emergency access](keys.md#10-emergency-access), and none of the client's own records except the name of the vault and the item of the type `key-server`. Whoever has the old key could have added contacts, members, settings and organizations, and signed all of it. The user compares fingerprints again, shares the vaults again, and joins organizations with a new invitation.
+- The new vaults have no other members, no marks for [emergency access](keys.md#10-emergency-access), and none of the client's own records except the name of the vault. Whoever has the old key could have added contacts, members, settings and organizations, and signed all of it. The user compares fingerprints again, shares the vaults again, and joins organizations with a new invitation.
 - The server replaces everything in one transaction and deletes the old vaults.
 - The user's role in the vaults of others stays with the old fingerprint. Once the owner, or a manager for roles below `manage`, has verified the new one, their client updates the entry and replaces the `vault_key`.
 - A client that has verified a newer fingerprint of an owner accepts no more changes to vaults of the old one.
@@ -254,6 +255,7 @@ Lists of members that others have signed still name a user who has deleted the a
 | `blocked` | Nothing until the admin decides |
 
 - `pending` to `reconciled`: a device answers the challenge (`server-challenge`: server ID, nonce, `user_id`, `device_id`), its account state is equal to or descends from the server's, and the OPAQUE records match the hashes in it or have been registered again.
+- `reconciled` to `pending` or `reconciled`: within 7 days after the restore, a device answers the challenge with a state that continues the one of the server. Another device was faster, but did not know the newest state. It may even be one that was removed after the backup. The server ends the sessions of all devices that are not in the new state. A state that does not continue the one of the server is refused, and does not block the account.
 - `pending` to `blocked`: a device presents a state where neither it nor the server's is an ancestor of the other.
 - A device whose identity key is not the one the server knows is rejected and the account stays `pending`. The key may have been replaced after the backup or before it. Only the admin can tell.
 - The admin can move `pending` and `blocked` accounts to `reconciled` after verifying the person. The devices of the account are not told.

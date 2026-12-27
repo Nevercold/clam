@@ -61,7 +61,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, if the list names the identity that has signed it, and `organization/get` does the same for admins. The capability `account-deletion-2` in `/api/info` says that the server knows this call and version 2 of the statement. Every answer but success leaves open whether the server has kept the statement, so clients tell the user that the deletion is not confirmed.
 - For unknown email addresses `login/start` returns a stable fake `user_id` and the current level. The login then fails in the second step like one with a wrong password.
 - `register/start` does not reveal whether a `user_id` is taken. The call then works with another id, so nobody can test the password of an account with it.
-- `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`.
+- `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`. For 7 days after a restore, it gives everyone a nonce, and `reconcile/finish` answers `forbidden`.
 - `register/finish` does reveal whether an address is registered. Servers in the invite mode check the invite first.
 
 Sessions last 30 days. In `login/finish` and `reconcile/finish`, a device proves that it is the one in the account state. `device_proof` is an ECDSA signature with its key, P-256 and SHA-256 as 64 bytes, over this CBOR array:
@@ -191,7 +191,10 @@ The states, invitations and keys are described in [organizations](organizations.
 - Another duration for logins keeps the logins there are, but shortens them if necessary. Another provider or client ends them.
 - `organization/update` fails with `conflict` if the last state in the request is not the newest one afterwards.
 - Approvals are only stored for states of the chain and for the current proposal, and only if they are from an owner in the state before.
-- People who are not in the newest state have no access to vaults of the organization, even if they are still in a member list.
+- People who are not in the newest state have no access to vaults of the organization, even if they are still in a member list. Those who are no admins there have at most the role `write`.
+- Only managers can replace the object for the [recovery](organizations.md#6-recovery) of the current `vault_key`. If others send one, the server keeps the one it has.
+- The server remembers the ids of deleted organizations and of their deleted vaults, and refuses to create them again with `forbidden`. Otherwise a device that was offline could bring something back that someone has deleted for all members.
+- `organization/preview` answers everyone who knows the `org_id`, which is a hash of 32 bytes that only members and people with an invitation know. It shows them the `user_id`, fingerprint and role of all members. It cannot ask for a valid invitation, because people use old links to set up further devices.
 - Owners have access to the ciphertext of all vaults.
 - The hash of the newest states is part of `changes`.
 
@@ -273,6 +276,8 @@ The call also needs the `device_proof` from section 2.
 | equals or continues the server's | stored, new session |
 | is shorter than the server's | `conflict`, another device has to do it |
 | differs | the account is blocked |
+
+If another device has already done this, the account is active. For 7 days after the restore, a device can still present a longer chain. That happens if the first one had an older state, for example because it was removed after the backup. The server ends the sessions of all devices that are not in the new state. If the chain is not longer, the answer is `forbidden`, and if it differs, `conflict`. The account is not blocked then, because a removed device could cause that at any time.
 
 If the stored OPAQUE records do not match the newest state, the response has `credentials_outdated`. The device then uploads the current ones with `account/credentials/finish`. Until that is done, nobody can log in.
 

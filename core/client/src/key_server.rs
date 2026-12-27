@@ -8,29 +8,28 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use vault_crypto::opaque::Credential;
 use vault_crypto::{KeyServerAnswer, KeyServerRequest, PasswordInput, SecretKey, key_server_nonce};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_sso::{Expected, Login, Provider, Verifier};
-use vault_state::cbor::Value;
-use vault_state::{Hash, Id, OrgState, Organization, Signed};
+use vault_state::cbor::{Value, record};
+use vault_state::{Hash, OrgState, Organization, Signed};
 
 use crate::client::now;
 use crate::kit::{Kit, PasswordKind, Passwords};
 use crate::organizations::{LOGIN_REDIRECT, Link};
 use crate::transport::{Http, Transport, call, with_approvals};
-use crate::vault::{bytes, decode_all};
+use crate::vault::decode_all;
 use crate::{Client, Error, check_password};
 
-/// Item in the home vault.
-pub(crate) const RECORD_TYPE: &str = "key-server";
 /// Logins are used right away.
 const MAX_LOGIN_AGE: u64 = 10 * 60;
 const ATTEMPTS: usize = 3;
 
 /// Where an organization keeps the keys, from its signed state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct KeyServer {
     org_id: Hash,
     address: String,
@@ -46,6 +45,45 @@ impl KeyServer {
             address: sso.key_server.clone()?,
             issuer: sso.issuer.clone(),
             client_id: sso.client_id.clone(),
+        })
+    }
+}
+
+/// Where the keys of an account are, and who its owner is at the identity
+/// provider. Each device keeps this for itself. In the home vault, someone with
+/// a stolen device could name another key server, which would then get the new
+/// keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManagedBy {
+    server: KeyServer,
+    subject: String,
+}
+
+impl ManagedBy {
+    pub fn to_value(&self) -> Value {
+        record([
+            Value::Bytes(self.server.org_id.to_vec()),
+            Value::Text(self.server.address.clone()),
+            Value::Text(self.server.issuer.clone()),
+            Value::Text(self.server.client_id.clone()),
+            Value::Text(self.subject.clone()),
+        ])
+    }
+
+    pub fn from_value(value: Value) -> Result<ManagedBy, Error> {
+        let [org_id, address, issuer, client_id, subject] = value.fields()?;
+        let text = |value| match value {
+            Value::Text(text) => Ok(text),
+            _ => Err(Error::Response),
+        };
+        Ok(ManagedBy {
+            server: KeyServer {
+                org_id: org_id.fixed()?,
+                address: text(address)?,
+                issuer: text(issuer)?,
+                client_id: text(client_id)?,
+            },
+            subject: text(subject)?,
         })
     }
 }
@@ -454,28 +492,15 @@ fn sign_in(
 }
 
 impl Client {
-    fn key_server_record(&self) -> Option<(Id, KeyServer)> {
-        self.records(RECORD_TYPE).find_map(|(id, item)| {
-            let text = |name| item.text(name).map(str::to_owned);
-            let server = KeyServer {
-                org_id: bytes(item, "organization")?,
-                address: text("address")?,
-                issuer: text("issuer")?,
-                client_id: text("client-id")?,
-            };
-            Some((*id, server))
-        })
-    }
-
     /// Where the keys of this account are. The organization can move them.
     fn key_server(&self) -> Option<KeyServer> {
         if self.password_kind() != PasswordKind::Device {
             return None;
         }
-        let (_, stored) = self.key_server_record()?;
+        let stored = &self.state.managed_by.as_ref()?.server;
         let organization = self.organizations.get(&stored.org_id);
         let current = organization.and_then(|org| KeyServer::of(org.state.current()));
-        Some(current.unwrap_or(stored))
+        Some(current.unwrap_or_else(|| stored.clone()))
     }
 
     /// Whether an organization has the keys of this account.
@@ -483,47 +508,24 @@ impl Client {
         self.key_server().is_some()
     }
 
-    /// Who this person is at the identity provider. Accounts from before this
-    /// was noted do not have it.
-    fn known_subject(&self, server: &KeyServer) -> Option<String> {
-        let (id, _) = self.key_server_record()?;
-        let mut records = self.records(RECORD_TYPE);
-        let (_, item) = records.find(|(other, _)| **other == id)?;
-        let is_same = item.text("issuer") == Some(&server.issuer);
-        let subject = item.text("subject").filter(|_| is_same);
-        subject.map(str::to_owned)
+    /// Who this person is at the identity provider, unless the organization
+    /// has changed to another one. Subjects are only unique for one provider.
+    fn known_subject(&self, server: &KeyServer) -> Option<&str> {
+        let known = self.state.managed_by.as_ref()?;
+        (known.server.issuer == server.issuer).then_some(&known.subject)
     }
 
     fn remember_key_server(&mut self, server: &KeyServer, subject: &str) -> Result<(), Error> {
-        let home = self.home().ok_or(Error::NotFound)?;
-        if let Some((id, stored)) = self.key_server_record() {
-            // Subjects are only unique for one provider.
-            let is_known = self.known_subject(server).as_deref() == Some(subject);
-            if is_known || stored.org_id != server.org_id {
-                return Ok(());
-            }
-            return self.edit_item(&home, &id, |item| {
-                item.set_text("issuer", &server.issuer)?;
-                item.set_text("subject", subject)
-            });
-        }
-        self.create_item(&home, |item| {
-            item.set_text("type", RECORD_TYPE)?;
-            item.set("organization", Value::Bytes(server.org_id.to_vec()))?;
-            item.set_text("address", &server.address)?;
-            item.set_text("issuer", &server.issuer)?;
-            item.set_text("subject", subject)?;
-            item.set_text("client-id", &server.client_id)
-        })?;
-        Ok(())
+        self.state.managed_by = Some(ManagedBy {
+            server: server.clone(),
+            subject: subject.to_owned(),
+        });
+        self.save()
     }
 
     pub(crate) fn forget_key_server(&mut self) -> Result<(), Error> {
-        let home = self.home().ok_or(Error::NotFound)?;
-        match self.key_server_record() {
-            Some((id, _)) => self.delete_item(&home, &id),
-            None => Ok(()),
-        }
+        self.state.managed_by = None;
+        self.save()
     }
 
     /// Necessary before all changes of the keys of a managed account and before
@@ -533,7 +535,7 @@ impl Client {
     }
 
     pub fn finish_key_login(&mut self, login: &KeyLogin, callback: &str) -> Result<(), Error> {
-        let access = login.finish(callback)?;
+        let mut access = login.finish(callback)?;
         // Someone else may have logged in. The keys can be missing, for example
         // if the organization has moved to another key server. The address at
         // the identity provider can be another one than that of the account.
@@ -548,7 +550,32 @@ impl Client {
             return Err(Error::ChangedIdentity);
         }
         self.remember_key_server(&access.ticket.server, &access.subject)?;
+        self.put_login_back(&mut access)?;
         self.key_ticket = Some(access.ticket);
+        Ok(())
+    }
+
+    /// A key server that was restored from a backup may lack the login of this
+    /// account, or have an older one. Nothing happens if another device may
+    /// have replaced it.
+    fn put_login_back(&self, access: &mut KeyAccess) -> Result<(), Error> {
+        let Some(login) = self.current_login() else {
+            return Ok(());
+        };
+        let own = self.managed_account(vec![login.clone()]);
+        let is_older = |stored: &api::ManagedAccount| {
+            stored.server == own.server
+                && is_same_person(&stored.email, &own.email)
+                && stored.logins.iter().all(|other| {
+                    other.password != login.password
+                        && other
+                            .state
+                            .is_some_and(|s| self.require_state(&s.0).is_ok())
+                })
+        };
+        if access.account.as_ref().is_none_or(is_older) {
+            access.ticket.store(&own)?;
+        }
         Ok(())
     }
 
@@ -623,16 +650,20 @@ impl Client {
         }
     }
 
+    fn managed_account(&self, logins: Vec<api::ManagedLogin>) -> api::ManagedAccount {
+        api::ManagedAccount {
+            server: self.server().trim_end_matches('/').to_owned(),
+            email: self.email().to_owned(),
+            logins,
+        }
+    }
+
     fn store_logins(
         &mut self,
         server: &KeyServer,
         logins: Vec<api::ManagedLogin>,
     ) -> Result<(), Error> {
-        let account = api::ManagedAccount {
-            server: self.server().trim_end_matches('/').to_owned(),
-            email: self.email().to_owned(),
-            logins,
-        };
+        let account = self.managed_account(logins);
         let ticket = self.key_ticket.as_mut().filter(|t| t.server == *server);
         let result = match ticket {
             Some(ticket) => ticket.store(&account),

@@ -291,7 +291,7 @@ struct OrganizationView: View {
         ) {
             Button("Cancel", role: .cancel) {}
             Button("Make Owner") {
-                if let user = newOwner?.userId { setRole(.owner, of: user) }
+                if let newOwner { setRole(.owner, of: newOwner) }
             }
         } message: {
             let warning = Text("Owners can open all vaults of the organization and remove everyone else, including you.")
@@ -307,7 +307,7 @@ struct OrganizationView: View {
         ) {
             Button("Cancel", role: .cancel) {}
             Button("Make Admin") {
-                if let user = newAdmin?.userId { setRole(.admin, of: user) }
+                if let newAdmin { setRole(.admin, of: newAdmin) }
             }
         } message: {
             if let newAdmin { newAdmin.fingerprintWarning }
@@ -318,8 +318,11 @@ struct OrganizationView: View {
         ) {
             Button("Cancel", role: .cancel) {}
             Button("Accept as Service") {
-                if let invitation = newService?.invitationId {
-                    run { [id] in try $0.acceptService(id: id, invitationId: invitation) }
+                if let request = newService {
+                    run { [id] in
+                        try $0.acceptService(
+                            id: id, invitationId: request.invitationId, fingerprint: request.fingerprint)
+                    }
                 }
             }
         } message: {
@@ -331,7 +334,7 @@ struct OrganizationView: View {
         ) {
             Button("Cancel", role: .cancel) {}
             Button("Replace Keys") {
-                if let invitation = replaced?.invitationId { accept(invitation) }
+                if let replaced { accept(replaced) }
             }
         } message: {
             Text("Whoever has used the invitation takes the place of this member, with the same role. Compare the new fingerprint with them first:\n\(replaced?.fingerprint ?? "")")
@@ -342,7 +345,7 @@ struct OrganizationView: View {
                 run { [id] in try $0.replaceOrganizationKeys(id: id) }
             }
         } message: {
-            Text("All owners in this list get the new keys, and more than half of them have to do this. Only continue if the list is right.")
+            Text("All owners in this list get the new keys, and more than half of them have to do this. Compare the fingerprints of the owners with them, and only continue if the list is right.")
         }
         .alert("Leave “\(organization?.name ?? "")”?", isPresented: $isLeaving) {
             Button("Cancel", role: .cancel) {}
@@ -379,7 +382,7 @@ struct OrganizationView: View {
                         EmptyView()
                     } else if organization.identityProvider == nil || request.login != nil {
                         Button(request.replaces == nil ? "Accept" : "Accept…") {
-                            if request.replaces == nil { accept(request.invitationId) } else { replaced = request }
+                            if request.replaces == nil { accept(request) } else { replaced = request }
                         }
                         .accessibilityLabel("Accept \(request.name)")
                     } else if organization.isOwner {
@@ -393,6 +396,9 @@ struct OrganizationView: View {
                     }
                     if let login = request.login {
                         Text("Logged in as \(login)")
+                        if !request.isLoginVerified {
+                            Text("People may have chosen this name themselves")
+                        }
                     } else if organization.identityProvider != nil {
                         Text("Login could not be verified")
                     }
@@ -429,6 +435,11 @@ struct OrganizationView: View {
                     }
                 } label: {
                     Text(member.name)
+                    if member.isContact {
+                        Text("Fingerprint compared")
+                    } else if !member.isSelf {
+                        Text(member.fingerprint).monospaced().textSelection(.enabled)
+                    }
                 }
             }
         } header: {
@@ -587,16 +598,21 @@ struct OrganizationView: View {
         } else if role == .admin, !member.isContact {
             newAdmin = member
         } else {
-            setRole(role, of: member.userId)
+            setRole(role, of: member)
         }
     }
 
-    private func accept(_ invitation: String) {
-        run { [id] in try $0.acceptRequest(id: id, invitationId: invitation) }
+    private func accept(_ request: JoinRequest) {
+        run { [id] in
+            try $0.acceptRequest(id: id, invitationId: request.invitationId, fingerprint: request.fingerprint)
+        }
     }
 
-    private func setRole(_ role: OrganizationRole, of user: String) {
-        run { [id] in try $0.setOrganizationRole(id: id, userId: user, role: role) }
+    private func setRole(_ role: OrganizationRole, of member: OrganizationMember) {
+        run { [id] in
+            try $0.setOrganizationRole(
+                id: id, userId: member.userId, fingerprint: member.fingerprint, role: role)
+        }
     }
 
     /// Vaults the user is not a member of are only listed by the server.

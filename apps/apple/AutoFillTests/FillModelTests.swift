@@ -106,6 +106,23 @@ final class FillModelTests: AccountTests {
         XCTAssertEqual(results.count, 1)
     }
 
+    func testEachRequestNeedsItsOwnApproval() async throws {
+        let record = AutoFillIdentity.recordIdentifier(of: try item("Bank"))
+        let model = FillModel()
+        model.finish = { [weak self] in self?.results.append($0) }
+        model.start(.password, for: ["https://shop.example"])
+        model.unlock(password: Self.password)
+        // The system asks for something else in the meantime.
+        model.start(.password, for: ["https://bank.example"], record: record)
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertFalse(model.isUnlocked || model.isFinished)
+        XCTAssertTrue(results.isEmpty && model.matching.isEmpty)
+        model.unlock(password: Self.password)
+        try await wait(for: model)
+        guard case .password(_, "Bank password") = results.first else { return XCTFail("\(results)") }
+        XCTAssertEqual(results.count, 1)
+    }
+
     private func registration(_ user: String, excluded: [Data] = []) -> PasskeyRegistrationRequest {
         PasskeyRegistrationRequest(
             relyingParty: "shop.example", userName: user, userHandle: Data(user.utf8),
