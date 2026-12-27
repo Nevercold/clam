@@ -51,6 +51,9 @@ struct World {
     /// The first device of each person makes the changes to the account.
     devices: [Vec<Device>; 3],
     removed: Vec<(Device, usize)>,
+    /// Devices that nobody else knew when the server was restored, or that the
+    /// admin has released by mistake.
+    unknown: Vec<Device>,
     /// The titles are numbers in the order of their creation.
     entries: BTreeMap<usize, Entry>,
     /// Since when someone has no access to a vault.
@@ -88,6 +91,11 @@ fn numbers(client: &Client, vault: &Hash) -> BTreeSet<usize> {
     titles.map(number).collect()
 }
 
+fn contents(client: &Client) -> BTreeMap<Hash, BTreeSet<usize>> {
+    let vaults = client.vaults().into_iter();
+    vaults.map(|v| (v.id, numbers(client, &v.id))).collect()
+}
+
 impl World {
     fn new(seed: u64) -> World {
         let server = Server::new(RegistrationMode::Open);
@@ -118,6 +126,7 @@ impl World {
             random: Random(seed),
             devices,
             removed: Vec::new(),
+            unknown: Vec::new(),
             entries: BTreeMap::new(),
             without_access: BTreeMap::new(),
             organization,
@@ -177,6 +186,21 @@ impl World {
     }
 
     fn sync(&mut self, person: usize, device: usize) -> bool {
+        let before = contents(&self.devices[person][device]);
+        let is_clean = self.sync_only(person, device);
+        let after = contents(&self.devices[person][device]);
+        for (vault, known) in &after {
+            let earlier = before.get(vault).into_iter().flatten();
+            for number in earlier.filter(|n| !self.entries[*n].deleted) {
+                assert!(known.contains(number), "{person}.{device} lost {number}");
+            }
+            let since = self.without_access.get(&(person, *vault));
+            self.verify_unknown(known, since.copied(), person);
+        }
+        is_clean
+    }
+
+    fn sync_only(&mut self, person: usize, device: usize) -> bool {
         let key = self.devices[person][0].secret_key();
         let client = &mut self.devices[person][device];
         let mut result = client.sync();
@@ -424,12 +448,13 @@ impl World {
     }
 
     fn verify(&mut self) {
+        // The owner of the organization has brought everything back.
+        assert!(self.waiting.is_empty(), "{:?}", self.waiting);
         for (person, devices) in self.devices.iter().enumerate() {
             for (index, device) in devices.iter().enumerate() {
                 for vault in device.vaults() {
                     let known = numbers(device, &vault.id);
-                    let is_waiting = self.waiting.contains(&(person, index, vault.id));
-                    if vault.available && !is_waiting {
+                    if vault.available {
                         let is_published = !vault.has_changes || vault.role == Role::Read;
                         assert!(is_published, "{person}.{index} has changes");
                         assert!(!vault.needs_new_key, "{person}.{index} needs a new key");
@@ -443,6 +468,21 @@ impl World {
                     let since = self.without_access.get(&(person, vault.id));
                     self.verify_unknown(&known, since.copied(), person);
                 }
+            }
+        }
+        // They work, or say what is wrong and keep what they have.
+        for mut device in std::mem::take(&mut self.unknown) {
+            let before = contents(&device);
+            let result = device
+                .reconnect(PASSWORD, None)
+                .and_then(|()| device.sync().map(|_| ()));
+            let is_expected = matches!(
+                result,
+                Ok(()) | Err(Error::AccountFork | Error::DeviceRemoved | Error::WrongPassword)
+            );
+            assert!(is_expected, "{result:?}");
+            if result.is_err() {
+                assert_eq!(contents(&device), before);
             }
         }
         for (mut device, since) in std::mem::take(&mut self.removed) {
@@ -473,22 +513,77 @@ impl World {
         self.set_faults(false);
         self.server.restore(backup);
         self.restored = true;
-        // Only what a device still has can come back, as soon as it syncs.
-        for entry in self.entries.values_mut() {
-            entry.published = false;
+        // What someone still has who manages the vault has to come back. The
+        // rest only does as soon as a device has synced it.
+        let mut managed = BTreeSet::new();
+        for devices in &self.devices {
+            let known = contents(&devices[0]);
+            for vault in devices[0].vaults() {
+                if vault.available && vault.role >= Role::Manage {
+                    managed.extend(known[&vault.id].iter().copied());
+                }
+            }
+        }
+        for (number, entry) in &mut self.entries {
+            entry.published &= managed.contains(number);
         }
         for person in 0..PEOPLE.len() {
             // Nobody knows about new devices that the first one has not heard
-            // of. They have to be set up again. What only they have is not
-            // checked here, people have to export it before.
+            // of. They may have to be set up again.
             let known = self.devices[person][0].devices();
-            self.devices[person].retain(|device| {
+            let devices = std::mem::take(&mut self.devices[person]);
+            let (known, unknown) = devices.into_iter().partition(|device: &Device| {
                 let own = device.devices().into_iter().find(|(_, own)| *own);
-                known
-                    .iter()
-                    .any(|(id, _)| Some(*id) == own.map(|(id, _)| id))
+                let id = own.map(|(id, _)| id);
+                known.iter().any(|(other, _)| Some(*other) == id)
             });
+            self.devices[person] = known;
+            self.unknown.extend::<Vec<Device>>(unknown);
+            // The admin may choose another one first, even one that was removed.
+            if self.random.below(2) == 0 {
+                let removed = self.removed.iter_mut();
+                let removed = removed.filter(|(device, _)| device.email() == PEOPLE[person]);
+                let removed = removed.map(|(device, since)| {
+                    // Whoever believes the wrong person lets that one in.
+                    (device, Some(since))
+                });
+                let known = self.devices[person].iter_mut().skip(1);
+                let mut mistaken = None;
+                let mut others: Vec<_> = removed.chain(known.map(|d| (d, None))).collect();
+                if !others.is_empty() {
+                    eprintln!("    another device of {person} first");
+                    let index = self.random.below(others.len());
+                    let (other, since) = &mut others[index];
+                    if let Some(since) = since {
+                        **since = usize::MAX;
+                    } else {
+                        mistaken = Some(other.device_code().unwrap());
+                    }
+                    self.server.release(other);
+                    let _ = other.reconnect(PASSWORD, None);
+                    let _ = other.sync();
+                    // It may go on with the history of the account.
+                    let (directory, key) = (TempDir::new().unwrap(), other.secret_key());
+                    let url = &self.hostile.url;
+                    let _ = Client::sign_in(directory.path(), url, PEOPLE[person], PASSWORD, &key);
+                    let _ = other.sync();
+                }
+                // The history of the right device replaces the one it has now.
+                let is_mistaken = |d: &Device| Some(d.device_code().unwrap()) == mistaken;
+                if let Some(index) = self.devices[person].iter().position(is_mistaken) {
+                    self.unknown.push(self.devices[person].remove(index));
+                }
+            }
             self.server.release(&self.devices[person][0]);
+            let sessions = format!(
+                "SELECT count(*) FROM sessions JOIN users ON id = user_id WHERE email = '{}'",
+                PEOPLE[person]
+            );
+            assert_eq!(
+                self.server.count(&sessions),
+                0,
+                "{person} is still signed in"
+            );
             self.devices[person][0].reconnect(PASSWORD, None).unwrap();
             self.sync(person, 0);
         }

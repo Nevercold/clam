@@ -330,14 +330,10 @@ const MIGRATIONS: &[&str] = &[
     // Organizations and their vaults that someone has deleted for all members.
     "
     CREATE TABLE deleted_shares (id BLOB PRIMARY KEY) STRICT;
-    -- When a device went on with the history of the account after a restore, 0
-    -- once the admin has decided about it.
-    ALTER TABLE users ADD COLUMN continued_at INTEGER;
-    ",
+",
+    // The code of the only device that may bring the account up to date after a
+    // restore.
     "
-    ALTER TABLE users DROP COLUMN continued_at;
-    -- The code of the only device that may bring the account up to date after a
-    -- restore.
     ALTER TABLE users ADD COLUMN released_device TEXT;
 ",
 ];
@@ -374,22 +370,29 @@ impl Database {
         Ok(code)
     }
 
-    /// Unlocks an account after a restore. Returns whether there was one.
+    /// Unlocks an account after a restore. With the code of a device, nobody
+    /// gets in until that device has connected, also if another one was released
+    /// before. Returns whether there was an account.
     pub fn release(&self, email: &str, device: Option<&str>) -> Result<bool, Error> {
         let email = email.trim().to_lowercase();
-        let changed = match device {
-            Some(code) => self.0.execute(
-                "UPDATE users SET released_device = ?2,
-                     status = CASE status WHEN 'active' THEN status ELSE 'pending' END
-                 WHERE email = ?1",
-                [email, code.trim().to_lowercase()],
-            )?,
-            None => self.0.execute(
+        let Some(code) = device else {
+            let changed = self.0.execute(
                 "UPDATE users SET status = 'active', released_device = NULL
                  WHERE email = ?1 AND status != 'active'",
                 [email],
-            )?,
+            )?;
+            return Ok(changed == 1);
         };
+        let tx = self.0.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE users SET status = 'pending', released_device = ?2 WHERE email = ?1",
+            [&email, &code.trim().to_lowercase()],
+        )?;
+        tx.execute(
+            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email = ?1)",
+            [email],
+        )?;
+        tx.commit()?;
         Ok(changed == 1)
     }
 }

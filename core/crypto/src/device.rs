@@ -61,7 +61,7 @@ pub fn device_code(public_key: &[u8]) -> String {
     let hash = blob_hash(&[b"vault/v1/device-code", public_key].concat());
     let groups: Vec<String> = hash
         .chunks(2)
-        .take(4)
+        .take(8)
         .map(|pair| pair.iter().map(|byte| format!("{byte:02x}")).collect())
         .collect();
     groups.join("-")
@@ -129,7 +129,7 @@ mod tests {
         let code = device_code(&[1; 65]);
         assert_eq!(code, device_code(&[1; 65]));
         assert_ne!(code, device_code(&[2; 65]));
-        assert_eq!(code.split('-').map(str::len).collect::<Vec<_>>(), [4; 4]);
+        assert_eq!(code.split('-').map(str::len).collect::<Vec<_>>(), [4; 8]);
     }
 
     #[test]

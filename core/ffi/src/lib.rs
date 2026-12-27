@@ -989,6 +989,11 @@ impl Session {
         })
     }
 
+    /// What the admin of a restored server needs to release this device.
+    pub fn device_code(&self) -> Result<String> {
+        Ok(self.client().device_code()?)
+    }
+
     /// Without a password the file is not encrypted. Vaults with
     /// [`Vault::may_export`] false are left out.
     pub fn export_items(&self, password: Option<String>) -> Result<Vec<u8>> {

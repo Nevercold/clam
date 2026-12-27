@@ -1021,13 +1021,6 @@ impl Client {
         profile.password_kind = passwords.kind;
         profile.protect(passwords.local, &kit.secret_key, &account_key)?;
         self.store_new_keys(passwords, kit, state.hash())?;
-        if !waiting.is_empty() {
-            let noted = self.unfinished_keys();
-            let others = waiting.iter().filter(|id| !noted.contains_key(*id));
-            let others = others.map(|id| api::Hash::from(*id));
-            self.state.unfinished_keys.extend(others);
-            self.save()?;
-        }
         if passwords.account.is_some() || self.state.account_password.is_some() {
             // The user could not enter it if the answer gets lost.
             self.state.next_login = Some(NextLogin {

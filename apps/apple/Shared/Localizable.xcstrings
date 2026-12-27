@@ -3623,12 +3623,39 @@
         }
       }
     },
-    "The vaults get new keys." : {
+    "Device Code" : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Gerätecode" } } }
+    },
+    "If the server is restored from a backup, the person who runs it needs this code to accept this device." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Wird der Server aus einem Backup wiederhergestellt, braucht die Person, die ihn betreibt, diesen Code, um dieses Gerät anzunehmen." } } }
+    },
+    "The device may still be able to read vaults that others manage. Ask them to replace the keys." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Tresore, die andere verwalten, kann das Gerät vielleicht weiter lesen. Bitte sie, die Schlüssel zu ersetzen." } } }
+    },
+    "Remove %@ from your account?" : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "%@ aus deinem Account entfernen?" } } }
+    },
+    "This also removes its vaults from this device, and that may be the only copy of their items. To get back in, you need a new invitation." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Das entfernt auch ihre Tresore von diesem Gerät, vielleicht die einzige Kopie der Einträge. Um wieder hineinzukommen, brauchst du eine neue Einladung." } } }
+    },
+    "Discard your changes?" : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Änderungen verwerfen?" } } }
+    },
+    "Keep Editing" : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Weiter bearbeiten" } } }
+    },
+    "Discard" : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Verwerfen" } } }
+    },
+    "The person can open the vaults at any time, without you noticing it before." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Die Person kann die Tresore jederzeit öffnen, ohne dass du es vorher merkst." } } }
+    },
+    "The vaults get new keys. If the person had access already, they may have copied items." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Tresore erhalten neue Schlüssel."
+            "value" : "Die Tresore erhalten neue Schlüssel. Hatte die Person schon Zugriff, kann sie Einträge kopiert haben."
           }
         }
       }
@@ -5431,12 +5458,12 @@
         }
       }
     },
-    "The server was restored from a backup and has to accept this device first. Give this code to the person who runs the server, then sign in again:\n%@" : {
+    "The server was restored from a backup and has to accept this device first. Give this device code to the person who runs the server, then sign in again:\n%@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Server wurde aus einem Backup wiederhergestellt und muss dieses Gerät erst annehmen. Gib diesen Code der Person, die den Server betreibt, und melde dich danach noch einmal an:\n%@"
+            "value" : "Der Server wurde aus einem Backup wiederhergestellt und muss dieses Gerät erst annehmen. Gib diesen Gerätecode der Person, die den Server betreibt, und melde dich danach noch einmal an:\n%@"
           }
         }
       }

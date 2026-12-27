@@ -61,15 +61,12 @@ impl Client {
     }
 
     /// Leaves a note in the home vault, so that any device can replace the keys
-    /// of these vaults later, and the user knows about it until then.
+    /// of these vaults later, and the user knows about it until then. If others
+    /// manage a vault, the device only stores its own copy of the key again.
     pub(crate) fn note_unfinished_keys(&mut self, vaults: &BTreeSet<Hash>) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
         let known = self.unfinished_keys();
         for id in vaults.iter().filter(|id| !known.contains_key(*id)) {
-            // Others have to replace the keys of the rest.
-            if !self.may_rotate(self.vault(id)?) {
-                continue;
-            }
             self.create_item(&home, |item| {
                 item.set_text("type", UNFINISHED_TYPE)?;
                 item.set("vault", Value::Bytes(id.to_vec()))
@@ -116,14 +113,10 @@ impl Client {
         Ok(())
     }
 
-    /// Removes everything about an organization from this account.
+    /// Removes an organization from this account. The copies of its keys stay,
+    /// because the server could only claim that the user has no access anymore,
+    /// and they may be the only ones.
     pub fn forget_organization(&mut self, org_id: &Hash) -> Result<(), Error> {
-        // The server could only claim that an owner has no access anymore. Their
-        // copies of the keys may be the only ones.
-        let state = self.organizations.get(org_id).map(|org| &org.state);
-        if state.and_then(|state| self.own_role(state.current())) != Some(OrgRole::Owner) {
-            self.forget_copies(org_id)?;
-        }
         self.forget_membership(org_id)?;
         self.forget_history(org_id)
     }

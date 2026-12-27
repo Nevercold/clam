@@ -175,7 +175,7 @@ extension VaultItem {
 }
 
 /// An item while it is edited.
-struct ItemDraft {
+struct ItemDraft: Equatable {
     struct Url: Identifiable, Equatable {
         var id = FieldName.random("url")
         var url = ""

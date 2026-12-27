@@ -426,6 +426,7 @@ private struct DeviceSettings: View {
     @Environment(AppModel.self) private var model
     @State private var newKeys: NewKeys?
     @State private var isAdding = false
+    @State private var code: String?
 
     private var unfinished: String {
         model.snapshot.vaults.filter(\.needsNewKey).map(\.title).formatted()
@@ -465,7 +466,22 @@ private struct DeviceSettings: View {
                     )
                         .foregroundStyle(.secondary)
                 }
+                if let code {
+                    Section {
+                        Text(code)
+                            .font(.callout.monospaced())
+                            .withoutHyphens()
+                            .accessibilityLabel("Device Code")
+                            .accessibilityValue(code)
+                    } header: {
+                        Text("Device Code")
+                    } footer: {
+                        Text("If the server is restored from a backup, the person who runs it needs this code to accept this device.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
+            .task { code = try? await model.perform { try $0.deviceCode() } }
             .sheet(item: $newKeys) { NewKeysForm(reason: $0) }
             .sheet(isPresented: $isAdding) { AddDeviceView() }
         } else {
@@ -545,6 +561,7 @@ private struct NewKeysForm: View {
                         Text("Also turn this on if someone may know your password.")
                             .foregroundStyle(.secondary)
                     }
+                    Text("The device may still be able to read vaults that others manage. Ask them to replace the keys.")
                 }
                 SecureField(needsNewPassword ? "Current Password" : "Password", text: $password)
                     .withoutAutoFill()

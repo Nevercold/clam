@@ -165,8 +165,7 @@ impl Client {
             }
             match self.vaults.get(&id) {
                 Some(vault) if vault.owner() != Some(&own) => waiting.insert(id),
-                // This account never had a key for it that could get lost.
-                None if report.others.contains(&id) => continue,
+                None if report.others.contains(&id) => waiting.insert(id),
                 // One that this device has never opened may lose its key.
                 _ => return Err(error),
             };
@@ -176,6 +175,10 @@ impl Client {
                 waiting.insert(*id);
             }
         }
+        // The other devices may know them.
+        let is_invitation = |id: &Hash| report.invitations.iter().any(|i| i.vault_id == *id);
+        let others = report.others.into_iter();
+        waiting.extend(others.filter(|id| !self.vaults.contains_key(id) && !is_invitation(id)));
         Ok(waiting)
     }
 
@@ -271,8 +274,12 @@ impl Client {
         }
 
         for (id, genesis, remote) in in_organizations {
-            // Nobody can add the user to an organization they did not join.
             if self.organization_of(&genesis).is_none() {
+                // Nobody can add the user to an organization they did not join.
+                let pending = self.pending_organizations();
+                if pending.iter().all(|o| Some(o.id) != genesis.organization) {
+                    report.others.remove(&id);
+                }
                 continue;
             }
             match self.open_vault(&id, &remote) {
@@ -798,13 +805,14 @@ impl Client {
         Ok(())
     }
 
-    /// Removes the local copy of a vault the server no longer offers.
+    /// Removes the local copy of a vault the server no longer offers. If it
+    /// needs a new key, the other devices still know that.
     pub fn forget_vault(&mut self, id: &Hash) -> Result<(), Error> {
         if self.vault(id)?.available {
             return Err(Error::NotPermitted);
         }
         self.vaults.remove(id);
-        self.forget_unfinished_key(id)?;
+        self.state.unfinished_keys.remove(&(*id).into());
         self.save()?;
         self.collect_garbage()
     }

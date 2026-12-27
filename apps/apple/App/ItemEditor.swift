@@ -10,6 +10,8 @@ struct ItemEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var message: String?
     @State private var isSaving = false
+    @State private var initial: ItemDraft?
+    @State private var isDiscarding = false
     @FocusState private var isTitleFocused: Bool
 
     var body: some View {
@@ -53,7 +55,9 @@ struct ItemEditor: View {
             .inlineTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", role: .cancel) { dismiss() }
+                    Button("Cancel", role: .cancel) {
+                        if draft == initial { dismiss() } else { isDiscarding = true }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
@@ -66,7 +70,14 @@ struct ItemEditor: View {
         #else
             .interactiveDismissDisabled()
         #endif
-        .onAppear { isTitleFocused = draft.id == nil }
+        .onAppear {
+            isTitleFocused = draft.id == nil
+            if initial == nil { initial = draft }
+        }
+        .alert("Discard your changes?", isPresented: $isDiscarding) {
+            Button("Keep Editing", role: .cancel) {}
+            Button("Discard", role: .destructive) { dismiss() }
+        }
     }
 
     private var passkeys: some View {

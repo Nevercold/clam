@@ -334,7 +334,7 @@ impl Client {
                 members: vault.state.members().clone(),
                 available: vault.available,
                 has_changes: vault.has_changes(),
-                needs_new_key: vault.available && unfinished.contains_key(id),
+                needs_new_key: unfinished.contains_key(id),
             })
             .collect()
     }

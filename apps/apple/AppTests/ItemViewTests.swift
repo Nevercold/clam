@@ -205,6 +205,14 @@ final class ItemViewTests: ViewTests {
         try await screen.waitFor(text("No Camera"))
         try await screen.tap(text("Cancel"))
         try await screen.waitUntilClosed()
+
+        // The editor asks before it forgets that the passkey was removed.
+        try await screen.tap(text("Cancel"))
+        try await screen.answer(text("Keep Editing"))
+        try await screen.waitFor(text("Save"))
+        try await screen.tap(text("Cancel"))
+        try await screen.answer(text("Discard"))
+        try await screen.waitUntilClosed()
     }
 
     func testEmergencyKit() async throws {
@@ -266,6 +274,52 @@ final class ItemViewTests: ViewTests {
         model.vaultToDelete = model.vault(id)
         try await screen.answer(text("Delete"))
         try await screen.waitUntilGone("Family")
+    }
+
+    func testProblemsInTheSidebar() async throws {
+        let model = try openModel()
+        let id = try await model.perform { try $0.createVault(name: "Family") }
+        _ = try await model.perform { try $0.createOrganization(name: "Example") }
+        let screen = try show(SidebarView(), for: model)
+        await model.syncAndWait()
+
+        model.report.incomplete = [id]
+        try await screen.waitFor(text("Items are missing on the server"))
+        model.report.problems = [VaultProblem(vaultId: id, message: "x")]
+        try await screen.waitFor(text("Some vaults can’t be synced"))
+        let index = try XCTUnwrap(model.snapshot.vaults.firstIndex { $0.id == id })
+        model.snapshot.vaults[index].isAvailable = false
+        try await screen.waitFor(text("Not on the server"))
+        model.snapshot.organizations[0].loginRequired = true
+        try await screen.waitFor(text("Log in to “\("Example")” to sync its vaults"))
+        model.report.invitations = [Invitation(vaultId: "1", ownerFingerprint: "2")]
+        try await screen.tap(text("Shared Vault"))
+        XCTAssertEqual(model.sheet?.id, "addContact")
+        model.sheet = nil
+
+        // Someone has changed the password on another device.
+        let session = try XCTUnwrap(model.session)
+        let account = Account(server: session.server(), email: session.email(), password: Self.password)
+        let key = session.secretKey()
+        let other = try patiently { try Session.signIn(directory: path("other"), account: account, secretKey: key) }
+        try patiently {
+            try other.changePassword(old: Self.password, new: Self.newPassword, kind: .master, kit: newEmergencyKit())
+        }
+        try await screen.tap(text("Sign in to sync"))
+        XCTAssertEqual(model.sheet?.id, "reconnect")
+    }
+
+    func testTheSidebarWithoutTheServer() async throws {
+        let model = try openModel()
+        let server = try XCTUnwrap(model.session?.server())
+        model.lock()
+        let file = URL(filePath: model.directory).appending(path: "account.json")
+        let account = try String(contentsOf: file, encoding: .utf8)
+        try account.replacing(server, with: "http://127.0.0.1:1").write(to: file, atomically: true, encoding: .utf8)
+        try await model.unlock(password: Self.password)
+        let screen = try show(SidebarView(), for: model)
+        await model.syncAndWait()
+        try await screen.waitFor(text("Offline"))
     }
 }
 

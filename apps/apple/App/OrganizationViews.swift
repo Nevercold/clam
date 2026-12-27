@@ -48,6 +48,7 @@ struct OrganizationSettingsView: View {
     @State private var isJoining = false
     @State private var opened: Organization?
     @State private var forgotten: Organization?
+    @State private var removed: PendingOrganization?
     @State private var message: String?
     @Environment(\.webAuthenticationSession) private var browser
 
@@ -80,6 +81,17 @@ struct OrganizationSettingsView: View {
                 "Do this on the device that was deceived. It then starts again with what your other devices know, without changes that are not synced yet. If this is your only device, you need a new invitation to get back in."
             )
         }
+        .alert(
+            "Remove \(removed?.name ?? "") from your account?",
+            isPresented: Binding { removed != nil } set: { if !$0 { removed = nil } }
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                if let removed { forget(removed.id) }
+            }
+        } message: {
+            Text("This also removes its vaults from this device, and that may be the only copy of their items. To get back in, you need a new invitation.")
+        }
     }
 
     private func row(for organization: Organization) -> some View {
@@ -103,7 +115,7 @@ struct OrganizationSettingsView: View {
                     .accessibilityLabel("Manage \(organization.name)")
                     .buttonsInRow()
             } else {
-                Button("Remove") { forget(organization.id) }
+                Button("Remove…") { removed = PendingOrganization(id: organization.id, name: organization.name) }
                     .accessibilityLabel("Remove \(organization.name)")
             }
         } label: {
@@ -125,7 +137,7 @@ struct OrganizationSettingsView: View {
 
     private func row(for organization: PendingOrganization) -> some View {
         LabeledContent {
-            Button("Remove") { forget(organization.id) }
+            Button("Remove…") { removed = organization }
                 .accessibilityLabel("Remove \(organization.name)")
         } label: {
             Text(organization.name)
@@ -705,7 +717,6 @@ private struct InviteView: View {
                         Text(link)
                             .font(.callout.monospaced())
                             .withoutHyphens()
-                            .textSelection(.enabled)
                             .lineLimit(3)
                             .truncationMode(.middle)
                         Button("Copy Link") { Clipboard.copy(link) }

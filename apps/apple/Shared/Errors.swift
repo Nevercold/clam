@@ -57,7 +57,7 @@ extension Error {
         case .NotReleased(let code):
             String(
                 localized:
-                    "The server was restored from a backup and has to accept this device first. Give this code to the person who runs the server, then sign in again:\n\(code)"
+                    "The server was restored from a backup and has to accept this device first. Give this device code to the person who runs the server, then sign in again:\n\(code)"
             )
         case .MembersOutdated:
             String(

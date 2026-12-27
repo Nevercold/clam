@@ -194,7 +194,7 @@ fn run(arguments: Arguments) -> Result<(), Error> {
         Command::Release { email, device } => {
             let is_code = |code: &str| {
                 let is_group = |g: &str| g.len() == 4 && g.bytes().all(|b| b.is_ascii_hexdigit());
-                code.split('-').count() == 4 && code.split('-').all(is_group)
+                code.split('-').count() == 8 && code.split('-').all(is_group)
             };
             if device.as_deref().is_some_and(|code| !is_code(code.trim())) {
                 return Err(Error::Internal("this is not the code of a device".into()));

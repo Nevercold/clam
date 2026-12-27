@@ -191,7 +191,7 @@ The states, invitations and keys are described in [organizations](organizations.
 - Another duration for logins keeps the logins there are, but shortens them if necessary. Another provider or client ends them.
 - `organization/update` fails with `conflict` if the last state in the request is not the newest one afterwards.
 - Approvals are only stored for states of the chain and for the current proposal, and only if they are from an owner in the state before.
-- People who are not in the newest state have no access to vaults of the organization, even if they are still in a member list. Those who are no admins there have at most the role `write`. This also goes for the author of a change with a new `vault_key`, and of the object for the recovery that comes with it, no matter who sends it.
+- People who are not in the newest state have no access to vaults of the organization, even if they are still in a member list. Those who are no admins there have at most the role `write`. If someone who does not manage the vault sends a change with a new `vault_key`, or the object for the recovery that comes with it, the server also checks that the author does. An admin who was demoted, but is still a manager in the member list, therefore cannot merge two histories. Their changes wait until an admin has synced.
 - Only managers can replace the object for the [recovery](organizations.md#6-recovery) of the current `vault_key`. If others send one, the server keeps the one it has.
 - The server remembers the ids of deleted organizations and of their deleted vaults, and refuses to create them again with `forbidden`. Otherwise a device that was offline could bring something back that someone has deleted for all members. After a restore, it does not know what was deleted since the backup.
 - `organization/preview` answers everyone who knows the `org_id`, which is a hash of 32 bytes that only members and people with an invitation know. It shows them the `user_id`, fingerprint and role of all members. It cannot ask for a valid invitation, because people use old links to set up further devices.
@@ -277,7 +277,7 @@ The call also needs the `device_proof` from section 2.
 | is shorter than the server's | the server's counts, new session, or `conflict` if the device is not in it anymore |
 | differs | stored in place of the server's, new session |
 
-This only works for the device whose code the admin has released, and only once. For any other device, the call fails with `reconcile_required` if the account is `pending`, with `account_blocked` if it is `blocked`, and otherwise with `forbidden`. The server ends the sessions of all devices that are not in the new state.
+This only works for the device whose code the admin has released, until the credentials are up to date. For any other device, the call fails with `reconcile_required` if the account is `pending`, with `account_blocked` if it is `blocked`, and otherwise with `forbidden`. The server ends the sessions of all devices that are not in the new state.
 
 If the stored OPAQUE records do not match the newest state, the response has `credentials_outdated`. The device then uploads the current ones with `account/credentials/finish`. Until that is done, nobody can log in.
 

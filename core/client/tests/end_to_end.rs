@@ -7001,6 +7001,153 @@ fn admins_can_correct_the_choice_of_a_device() {
 }
 
 #[test]
+fn a_better_device_can_be_released_later() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let mut stolen = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let device = other_device(&ada);
+    let mut old = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let backup = server.back_up();
+    ada.remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+
+    // The first one does not know that the stolen one was removed.
+    server.restore(&backup);
+    server.release(&old);
+    old.reconnect(PASSWORD, None).unwrap();
+    sync(&mut old);
+    assert!(ada.reconnect(PASSWORD, None).is_err());
+    server.release(&ada);
+    assert!(old.sync().is_err());
+    ada.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ada);
+    assert_eq!(ada.devices().len(), 2);
+    assert!(stolen.reconnect(PASSWORD, None).is_err());
+}
+
+#[test]
+fn a_wrong_device_loses_its_session() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let mut stolen = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let device = other_device(&ada);
+    let backup = server.back_up();
+    ada.remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+
+    // It goes on with the history from the backup, with the same password.
+    server.restore(&backup);
+    server.release(&stolen);
+    stolen.reconnect(PASSWORD, None).unwrap();
+    sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut stolen);
+    server.release(&ada);
+    assert!(stolen.sync().is_err());
+    assert_eq!(server.count("SELECT count(*) FROM sessions"), 0);
+    ada.reconnect(PASSWORD, None).unwrap();
+    sync(&mut ada);
+    assert_eq!(ada.devices().len(), 1);
+    assert!(stolen.reconnect(PASSWORD, None).is_err());
+}
+
+#[test]
+fn vaults_that_were_never_opened_get_new_keys_too() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let [mut owner, mut ben, _cleo] = team(&server);
+    let kit = Kit {
+        secret_key: ben.secret_key(),
+        ..Kit::generate().unwrap()
+    };
+    let id = organization(&owner).id;
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    ben.share_organization_vault(&vault, &own_id(&owner), Role::Manage)
+        .unwrap();
+    sync(&mut ben);
+    sync(&mut owner);
+    server.url = hostile.url.clone();
+
+    // The server shows a new device the vault without a usable key, or hides
+    // the organization.
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let vault_id = serde_json::to_value(api::Hash::from(vault)).unwrap();
+    let mut secret_key = kit.secret_key;
+    for hides_organization in [false, true] {
+        let vault_id = vault_id.clone();
+        hostile.handle(move |name, request, forward| {
+            let is_vault = request["vault_id"] == vault_id;
+            let mut answer = forward(request);
+            if name == "organization/list" && hides_organization {
+                answer["organizations"] = serde_json::Value::Array(Vec::new());
+            }
+            if name == "vault/pull" && is_vault && !hides_organization {
+                for grant in answer["grants"].as_array_mut().unwrap() {
+                    grant["data"] = serde_json::to_value(api::Bytes(vec![0; 9])).unwrap();
+                }
+            }
+            answer
+        });
+        let mut new = sign_in(&server, "ben@example.org", &secret_key);
+        new.sync().unwrap();
+        assert!(new.vaults().iter().all(|v| v.id != vault));
+        let before = server.count(&epoch);
+        let device = other_device(&new);
+        let kit = Kit::generate().unwrap();
+        new.remove_devices(&[device], PASSWORD, &kit).unwrap();
+        assert_eq!(server.count(&epoch), before);
+        secret_key = kit.secret_key;
+        hostile.behave();
+        // Its own copy of the key is gone with the old keys of the account, so
+        // it needs another one.
+        owner.reconnect(PASSWORD, None).unwrap();
+        sync(&mut owner);
+        assert_eq!(server.count(&epoch), before);
+        new.sync().unwrap();
+        sync(&mut new);
+        assert_eq!(server.count(&epoch), before + 1);
+    }
+}
+
+#[test]
+fn hidden_organizations_do_not_cost_the_keys() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    sync(&mut ada);
+    let home = ada.home().unwrap();
+    let keys = own_keys(&hostile, "ada@example.org", &kit);
+    let copies = |client: &mut Client| {
+        client.sync().unwrap();
+        let ids = item_ids(&hostile, &home, &keys);
+        let is_copy = |id: &Id| {
+            let item = client.item(&home, id);
+            item.is_ok_and(|item| item.text("type") == Some("organization-keys"))
+        };
+        ids.iter().filter(|id| is_copy(id)).count()
+    };
+    assert_eq!(copies(&mut ada), 1);
+
+    hostile.change_answers(|name, answer| {
+        if name == "organization/list" {
+            answer["organizations"] = serde_json::Value::Array(Vec::new());
+        }
+    });
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    second.sync().unwrap();
+    assert_eq!(second.pending_organizations().len(), 1);
+    second.forget_organization(&id).unwrap();
+    second.sync().unwrap();
+    hostile.behave();
+    assert_eq!(copies(&mut second), 1);
+}
+
+#[test]
 fn people_without_a_device_use_the_password_from_the_backup() {
     let mut server = Server::new(RegistrationMode::Open);
     let (mut ada, kit) = register(&server, "ada@example.org");
@@ -7069,8 +7216,20 @@ fn any_device_can_replace_the_keys_that_are_left() {
     assert!(needs_new_key(&second));
     assert_eq!(server.count(&epoch), before);
 
+    // Hiding the vault does not hide the warning, and the note stays if the
+    // user removes it from this device.
+    hostile.change_answers(|name, answer| {
+        if name == "vault/list" {
+            answer["vaults"] = serde_json::Value::Array(Vec::new());
+        }
+    });
+    second.sync().unwrap();
+    assert!(needs_new_key(&second));
+    second.forget_vault(&vault).unwrap();
+
     // The device that has removed the other one is lost.
     hostile.behave();
+    sync(&mut owner);
     let mut third = sign_in(&server, "ben@example.org", &kit.secret_key);
     sync(&mut third);
     sync(&mut third);

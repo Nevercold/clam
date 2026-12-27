@@ -190,6 +190,9 @@ final class AccountViewTests: ViewTests {
         await model.syncAndWait()
         XCTAssertEqual(model.snapshot.devices.count, 2)
         let screen = try openSettings(.devices, for: model)
+        let code = try await model.perform { try $0.deviceCode() }
+        try await screen.waitFor(text("Device Code"))
+        XCTAssertEqual(code.split(separator: "-").count, 8)
         try await screen.tap(text("Remove…"))
         try await screen.type(Self.password, into: text("Password"))
         try await screen.tap(text("Continue"))

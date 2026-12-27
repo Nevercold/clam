@@ -55,7 +55,7 @@ struct EmergencySettingsView: View {
                 if let id = removed?.userId { run { try $0.removeEmergencyAccess(userId: id) } }
             }
         } message: {
-            Text("The vaults get new keys.")
+            Text("The vaults get new keys. If the person had access already, they may have copied items.")
         }
         .alert(
             "Items Copied",
@@ -209,6 +209,9 @@ struct EmergencyContactForm: View {
             } footer: {
                 if contact == nil, candidates.isEmpty {
                     Text("Add the person as a contact first.")
+                        .foregroundStyle(.secondary)
+                } else if days == 0 {
+                    Text("The person can open the vaults at any time, without you noticing it before.")
                         .foregroundStyle(.secondary)
                 } else {
                     Text("Choose a period in which you would notice a request that you don’t want.")

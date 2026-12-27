@@ -330,7 +330,8 @@ final class AppModel {
                 state = .idle
             } catch VaultError.Offline {
                 state = .offline
-            } catch VaultError.SignedOut, VaultError.WrongPassword {
+            } catch VaultError.SignedOut, VaultError.WrongPassword, VaultError.NotReleased, VaultError.AccountBlocked {
+                // The form for the password shows the reason.
                 state = .signedOut
             } catch {
                 state = .failed(error.userMessage)

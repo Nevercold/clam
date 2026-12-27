@@ -26,7 +26,7 @@ final class SharingViewTests: ViewTests {
         try await model.perform {
             try $0.shareVault(id: $0.createVault(name: "Family"), email: ben.email(), role: .read)
         }
-        try ben.replaceIdentity(old: Self.password, new: Self.newPassword, kit: newEmergencyKit())
+        try patiently { try ben.replaceIdentity(old: Self.password, new: Self.newPassword, kit: newEmergencyKit()) }
         await model.syncAndWait()
         try await screen.tap(text("\(ben.email()) has a new fingerprint"))
         try await screen.assertDisabled(text("Confirm"))
