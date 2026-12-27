@@ -91,7 +91,7 @@ pub(crate) fn deactivated(tx: &Transaction, org_id: &Hash) -> Result<Vec<api::Id
 
 pub(crate) fn log_in(
     app: &App,
-    user: impl FnOnce(&Transaction) -> Result<Id, Error>,
+    user: impl Fn(&Transaction) -> Result<Id, Error>,
     request: api::LogInToOrganization,
 ) -> Result<api::Empty, Error> {
     let org_id = request.org_id.0;
@@ -112,7 +112,9 @@ pub(crate) fn log_in(
     };
     let claims = verify(app, &request.id_token, &expected)?;
     app.transaction(|tx| {
-        // Both may have changed in the meantime.
+        // The identity provider may have taken a while to answer. Until then,
+        // the session may have ended, or the settings changed.
+        ensure(user(tx)? == user_id, ErrorCode::Unauthorized)?;
         organizations::role(tx, &org_id, &user_id)?;
         let current = organizations::load(tx, &org_id)?.current().sso.clone();
         ensure(current.as_ref() == Some(&sso), ErrorCode::Conflict)?;

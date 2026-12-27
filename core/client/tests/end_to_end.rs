@@ -2200,7 +2200,7 @@ fn people_who_delete_their_account_are_removed_by_others() {
 
     // The server cannot say that on its own.
     let stranger = Identity::generate().unwrap();
-    let forged = stranger.sign(Kind::AccountDeletion, account_deletion(&user));
+    let forged = stranger.sign(Kind::AccountDeletion, account_deletion(&user, 1));
     let forged = serde_json::to_value(api::Bytes::from(forged.encode())).unwrap();
     hostile.change_answers(move |name, answer| {
         if name == "organization/get" || name == "vault/members" {
@@ -2255,9 +2255,13 @@ fn the_storage_of_organizations_is_limited() {
     sync(&mut owner);
     let request = organization(&owner).requests.remove(0);
     owner.accept_request(&id, &request.invitation_id).unwrap();
-    // The owner alone cannot say that someone belongs to it.
     assert_eq!(server.count("SELECT count(*) FROM org_members"), 2);
-    assert_eq!(joined(), 1);
+    // The guest has asked for it. The owner alone cannot say that.
+    assert_eq!(joined(), 2);
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let forget =
+        "DELETE FROM org_users WHERE user_id <> (SELECT user_id FROM org_members WHERE role = 2)";
+    assert_eq!(database.execute(forget, []), Ok(1));
     // Looking at the invitation is not enough.
     guest.find_person("ada@example.org").unwrap();
     let call = api::GetOrganization {
@@ -2912,6 +2916,85 @@ fn interrupted_setups_keep_their_keys() {
     assert!(setup.has_account());
     let directory = TempDir::new().unwrap();
     setup.open(directory.path(), "", PASSWORD, None).unwrap();
+}
+
+#[test]
+fn lost_answers_do_not_end_a_setup() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let (runtime, keys) = (Runtime::new().unwrap(), TempDir::new().unwrap());
+    let key_server = HostileServer::start(&key_server(&provider, &runtime, &keys));
+    let (mut owner, _) = register(&server, "ada@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    let settings = OrgSso {
+        key_server: Some(key_server.url.clone()),
+        ..sso(&provider)
+    };
+    owner.set_sso(&id, Some(settings)).unwrap();
+    let link = owner.invite(&id, "Bob").unwrap();
+    provider.set_user("bob", "bob@example.org");
+
+    key_server.handle(|name, request, forward| {
+        let answer = forward(request);
+        if name == "keys/store" {
+            return serde_json::Value::Null;
+        }
+        answer
+    });
+    let mut setup = ManagedSetup::start(&link).unwrap();
+    setup.finish(&provider.browse(setup.url())).unwrap();
+    let directory = TempDir::new().unwrap();
+    let mut open = || setup.open(directory.path(), "bob@example.org", PASSWORD, None);
+    assert!(matches!(open(), Err(Error::Response)));
+    key_server.behave();
+    let mut client = open().unwrap();
+    sync(&mut client);
+
+    // The key server does not learn that the keys were replaced.
+    let log_in = |client: &mut Client| {
+        let login = client.start_key_login().unwrap();
+        let callback = provider.browse(login.url());
+        client.finish_key_login(&login, &callback)
+    };
+    log_in(&mut client).unwrap();
+    key_server.handle(|name, request, forward| {
+        let logins = request["account"]["logins"].as_array().map(Vec::len);
+        if name == "keys/store" && logins == Some(1) {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    let lost = [];
+    let kit = Kit::generate().unwrap();
+    client.remove_devices(&lost, PASSWORD, &kit).unwrap();
+    key_server.behave();
+    let count = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = count.clone();
+    key_server.handle(move |name, request, forward| {
+        if name == "keys/store" {
+            let logins = request["account"]["logins"].as_array().map(Vec::len);
+            seen.lock().unwrap().push(logins);
+        }
+        forward(request)
+    });
+    // Much later, any other login makes up for it.
+    let database = rusqlite::Connection::open(keys.path().join("keys.db")).unwrap();
+    database
+        .execute("UPDATE accounts SET updated_at = 0", [])
+        .unwrap();
+    log_in(&mut client).unwrap();
+    client.sync().unwrap();
+    client.sync().unwrap();
+    assert_eq!(*count.lock().unwrap(), [Some(1)]);
+
+    // The organization has lost the keys, and the person has a new address.
+    database.execute("DELETE FROM accounts", []).unwrap();
+    provider.set_user("eve", "eve@example.org");
+    assert!(matches!(log_in(&mut client), Err(Error::ChangedIdentity)));
+    provider.set_user("bob", "robert@example.org");
+    log_in(&mut client).unwrap();
+    let kit = Kit::generate().unwrap();
+    client.remove_devices(&lost, PASSWORD, &kit).unwrap();
 }
 
 #[test]
@@ -3834,8 +3917,124 @@ fn restored_servers_forget_requests_for_emergency_access() {
         b.use_emergency_access(&ada),
         Err(Error::Refused(ErrorCode::NotFound))
     ));
+    // The owner may have taken it back since, so there is time to notice.
     b.request_emergency_access(&ada).unwrap();
+    assert!(matches!(
+        b.use_emergency_access(&ada),
+        Err(Error::Refused(ErrorCode::NotFound))
+    ));
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let wait = "UPDATE emergency SET requested_at = requested_at - 7 * 86400";
+    database.execute(wait, []).unwrap();
     b.use_emergency_access(&ada).unwrap();
+}
+
+#[test]
+fn emergency_access_that_was_taken_back_does_not_return() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut a, _) = register(&server, "ada@example.org");
+    let (mut b, _) = register(&server, "bob@example.org");
+    introduce(&mut a, &mut b);
+    let ada = b.find_person("ada@example.org").unwrap().user_id;
+    let bob = a.find_person("bob@example.org").unwrap().user_id;
+    let settings = EmergencySettings {
+        days: 0,
+        vaults: vec![a.home().unwrap()],
+    };
+    a.set_emergency_access(&bob, Some(settings)).unwrap();
+    let backup = server.back_up();
+    a.set_emergency_access(&bob, None).unwrap();
+
+    server.restore(&backup);
+    b.reconnect(PASSWORD, None).unwrap();
+    sync(&mut b);
+    b.request_emergency_access(&ada).unwrap();
+    assert!(b.use_emergency_access(&ada).is_err());
+    a.reconnect(PASSWORD, None).unwrap();
+    sync(&mut a);
+    sync(&mut b);
+    assert!(b.emergency_offers().is_empty());
+    assert!(matches!(b.use_emergency_access(&ada), Err(Error::NotFound)));
+}
+
+#[test]
+fn restored_servers_sign_with_a_new_key() {
+    let mut server = Server::new(RegistrationMode::Open);
+    register(&server, "ada@example.org");
+    let old = server.app.backup_signer();
+    let backup = server.back_up();
+    // Signed ones are not accepted without a look at the signer.
+    let target = server.directory.path().join("target.db");
+    let decrypt = |trust| backup::decrypt(&backup.0, &backup.1, &trust, &target);
+    assert!(decrypt(backup::Trust::Anyone).is_err());
+    assert!(decrypt(backup::Trust::Signer([1; 32].into())).is_err());
+    assert!(!target.exists());
+    decrypt(backup::Trust::Signer(old)).unwrap();
+
+    server.restore(&backup);
+    let new = server.app.backup_signer();
+    assert_ne!(new, old);
+    assert_eq!(server.app.known_signers(), [new, old]);
+    let directory = backup.0.parent().unwrap();
+    backup::prune(directory, server.app.known_signers()).unwrap();
+    assert!(backup::prune(directory, &[new]).is_err());
+    assert!(backup.0.exists());
+}
+
+#[test]
+fn addresses_of_strangers_stay_hidden() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    register(&server, "stranger@example.org");
+    let [mut owner, _, mut member] = team(&server);
+    let id = organization(&owner).id;
+    introduce(&mut owner, &mut member);
+    let work = owner.create_vault("Work").unwrap();
+    owner
+        .share_vault(&work, "cleo@example.org", Role::Read)
+        .unwrap();
+
+    // Someone lists the id of a person who knows nothing about it.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let stranger = owner.find_person("stranger@example.org").unwrap();
+    let user = stranger.user_id;
+    let add = "INSERT INTO org_members (org_id, user_id, role) VALUES (?1, ?2, 0)";
+    database.execute(add, (id, user)).unwrap();
+    let add = "INSERT INTO members (vault_id, user_id, role) VALUES (?1, ?2, 0)";
+    database.execute(add, (work, user)).unwrap();
+
+    sync(&mut owner);
+    let request = api::ListMembers {
+        vault_id: work.into(),
+    };
+    let users = hostile.call(&request).unwrap().users;
+    assert_eq!(users.len(), 3);
+    assert!(users.iter().all(|user| user.email.is_empty()));
+    let request = api::GetOrganization {
+        org_id: id.into(),
+        known: 0,
+        invitation: None,
+    };
+    let users = hostile.call(&request).unwrap().users;
+    assert_eq!(users.len(), 4);
+    for found in users {
+        assert_eq!(found.email.is_empty(), found.user_id.0 == user);
+    }
+}
+
+#[test]
+fn addresses_have_no_hidden_characters() {
+    let server = Server::new(RegistrationMode::Open);
+    for email in ["a\u{200b}da@example.org", "ada@example\u{202e}.org"] {
+        let directory = TempDir::new().unwrap();
+        let kit = Kit::generate().unwrap();
+        let result = Client::register(directory.path(), &server.url, email, PASSWORD, &kit, None);
+        assert!(matches!(
+            result.err(),
+            Some(Error::Refused(ErrorCode::Invalid))
+        ));
+    }
 }
 
 #[test]

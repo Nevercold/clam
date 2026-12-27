@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::client::now;
 use crate::key_server::{RECORD_TYPE, check_address};
-use crate::sharing::{looks_like, verify_bundle, verify_deletions};
+use crate::sharing::{is_deleted, looks_like, verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
 use crate::vault::{ABOUT, Change, LocalVault, bytes, decode_all};
@@ -395,7 +395,10 @@ impl Client {
                     // someone else.
                     let email = user.map(|user| user.email.trim().to_lowercase());
                     let email = email.filter(|email| {
-                        !people.any(|p| p.user_id != m.user_id && looks_like(&p.email, email))
+                        !email.is_empty()
+                            && !email.contains(api::is_hidden)
+                            && !people
+                                .any(|p| p.user_id != m.user_id && looks_like(&p.email, email))
                     });
                     OrgPerson {
                         user_id: m.user_id,
@@ -404,7 +407,7 @@ impl Client {
                         fingerprint: m.fingerprint,
                         role: m.role,
                         deactivated: org.data.deactivated.contains(&m.user_id.into()),
-                        deleted: deleted.contains(&(m.user_id, m.fingerprint)),
+                        deleted: is_deleted(&deleted, &m.user_id, &m.fingerprint),
                         has_new_identity: user
                             .is_some_and(|user| verify_bundle(user, &m.fingerprint).is_err()),
                     }
@@ -636,7 +639,7 @@ impl Client {
     /// server does not work as it should. That is left to the user.
     fn remove_deleted(&mut self, id: &Hash) -> Result<(), Error> {
         let org = self.organization(id)?;
-        let deleted = verify_deletions(&org.data.deleted);
+        let deleted = self.recent_deletions(&org.data.deleted);
         if deleted.is_empty() || !org.data.available {
             return Ok(());
         }
@@ -644,7 +647,7 @@ impl Client {
         let own = self.own_role(state);
         let mut gone = state.members.clone();
         gone.retain(|m| {
-            deleted.contains(&(m.user_id, m.fingerprint))
+            is_deleted(&deleted, &m.user_id, &m.fingerprint)
                 && match own {
                     Some(OrgRole::Owner) => m.role != OrgRole::Owner,
                     Some(OrgRole::Admin) => m.role == OrgRole::Member,
@@ -1311,7 +1314,7 @@ impl Client {
                 });
                 Some(OrgRequest {
                     invitation_id,
-                    email: (!is_someone_else).then_some(email),
+                    email: (!is_someone_else && !email.contains(api::is_hidden)).then_some(email),
                     user_id,
                     fingerprint,
                     login: org

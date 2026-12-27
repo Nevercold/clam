@@ -369,6 +369,8 @@ impl App {
         }
         let user_id = request.user_id.0;
         let email = normalize_email(&request.email)?;
+        // Others would take it for another address.
+        ensure(!email.contains(api::is_hidden), ErrorCode::Invalid)?;
         let new = request.credentials;
         let fingerprint = check_credentials(&user_id, &new)?;
         let exists: bool = tx.query_row(
@@ -651,7 +653,7 @@ pub(crate) fn delete(
     let user_id = session.user_id;
     let statement = verify_account_deletion(&Signed::decode(&request.statement.0)?)?;
     ensure(
-        statement == (user_id, fingerprint(tx, &user_id)?),
+        statement.user_id == user_id && statement.signer == fingerprint(tx, &user_id)?,
         ErrorCode::Invalid,
     )?;
     // The other owners have to replace the root key first. Without any, nobody
@@ -683,17 +685,23 @@ pub(crate) fn delete(
     Ok(api::Empty {})
 }
 
-/// Statements of those users who have deleted their account.
+/// Statements of those users who have deleted their account. They are only for
+/// lists with the same identity.
 pub(crate) fn deletions(
     tx: &Transaction,
-    users: impl Iterator<Item = Id>,
+    users: impl Iterator<Item = (Id, Hash)>,
 ) -> Result<Vec<api::Bytes>, Error> {
     let mut query =
         tx.prepare("SELECT statement FROM deleted_users WHERE id = ?1 AND statement IS NOT NULL")?;
     let mut statements = Vec::new();
-    for user in users {
-        let statement = query.query_row([user], |row| row.get(0)).optional()?;
-        statements.extend(statement.map(api::Bytes));
+    for (user, fingerprint) in users {
+        let statement: Option<Vec<u8>> = query.query_row([user], |row| row.get(0)).optional()?;
+        let Some(statement) = statement else {
+            continue;
+        };
+        if verify_account_deletion(&Signed::decode(&statement)?)?.signer == fingerprint {
+            statements.push(api::Bytes(statement));
+        }
     }
     Ok(statements)
 }

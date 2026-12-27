@@ -1046,14 +1046,18 @@ impl Client {
                 return Err(Error::Network(e));
             }
         }
-        let statement = account_deletion(&self.user_id());
+        let statement = account_deletion(&self.user_id(), now() / 1000);
         let statement = self.identity.sign(Kind::AccountDeletion, statement);
         // From here on, the server can show the statement to others whenever it
         // likes, no matter what it answers.
         self.call(&api::DeleteAccount {
             statement: statement.encode().into(),
         })
-        .map_err(|_| Error::DeletionUnconfirmed)?;
+        .map_err(|error| match error {
+            // Became an owner after the last sync.
+            Error::Refused(ErrorCode::Forbidden) => Error::OwnsOrganization,
+            _ => Error::DeletionUnconfirmed,
+        })?;
         let is_forgotten = self.delete_stored_keys();
         self.clear()?;
         Ok(is_forgotten)

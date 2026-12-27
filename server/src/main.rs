@@ -179,8 +179,9 @@ fn run(arguments: Arguments) -> Result<(), Error> {
         }
         Command::Restore(stored) => {
             create_directory()?;
-            backup::restore(&stored.backup, &stored.identity, &stored.trust(), &path)?;
+            let signer = backup::restore(&stored.backup, &stored.identity, &stored.trust(), &path)?;
             println!("Restored. Accounts are locked until one of their devices has connected.");
+            println!("New backups are signed by {signer}. Note it next to the old one.");
             Ok(())
         }
         Command::Release { email } => {
@@ -244,7 +245,7 @@ fn back_up(app: &App, arguments: &BackupArguments) -> Result<PathBuf, Error> {
         .as_deref()
         .ok_or_else(|| Error::Internal("no backup recipient configured".into()))?;
     let path = app.back_up(directory, recipient)?;
-    backup::prune(directory)?;
+    backup::prune(directory, app.known_signers())?;
     Ok(path)
 }
 

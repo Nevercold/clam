@@ -170,6 +170,15 @@ fn store(
         ] {
             tx.execute(query, [current.org_id])?;
         }
+        // They have asked for it themselves.
+        tx.execute(
+            "INSERT OR IGNORE INTO org_users (org_id, user_id)
+                SELECT m.org_id, m.user_id FROM org_members m JOIN org_invites i USING (org_id)
+                WHERE m.org_id = ?1 AND (requested_by = m.user_id OR EXISTS (
+                    SELECT 1 FROM org_requests r
+                    WHERE r.invitation_id = i.id AND r.user_id = m.user_id))",
+            [current.org_id],
+        )?;
         // It was made for a state that is not the newest one anymore.
         tx.execute(
             "DELETE FROM org_proposals WHERE org_id = ?1",
@@ -292,10 +301,17 @@ pub(crate) fn create(
 /// Remembers that a member uses the organization, so that they add to its
 /// storage. Clients only ask for organizations that the user has joined.
 fn set_joined(tx: &Transaction, org_id: &Hash, user_id: &Id) -> Result<(), Error> {
-    tx.execute(
+    let added = tx.execute(
         "INSERT OR IGNORE INTO org_users (org_id, user_id) VALUES (?1, ?2)",
         params![org_id, user_id],
     )?;
+    if added > 0 {
+        // Admins see the address now.
+        tx.execute(
+            "UPDATE orgs SET version = randomblob(16) WHERE id = ?1",
+            [org_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -410,9 +426,13 @@ pub(crate) fn get(
     let login_required = logins::is_required(tx, &org_id, user_id)?;
     let is_admin = role >= OrgRole::Admin && !login_required;
     let users = if is_admin {
+        // Admins can put anyone in the list, but only see the addresses of
+        // those who have agreed to it.
         let mut query = tx.prepare(
-            "SELECT id, email, key_bundle FROM users JOIN org_members ON user_id = id
-             WHERE org_id = ?1 ORDER BY id",
+            "SELECT id, CASE WHEN u.user_id IS NULL THEN '' ELSE email END, key_bundle
+             FROM users JOIN org_members m ON m.user_id = id
+             LEFT JOIN org_users u ON u.org_id = m.org_id AND u.user_id = id
+             WHERE m.org_id = ?1 ORDER BY id",
         )?;
         query
             .query_map([org_id], read_user)?
@@ -423,7 +443,7 @@ pub(crate) fn get(
     let deleted = if is_admin {
         let organization = load(tx, &org_id)?;
         let members = organization.current().members.iter();
-        deletions(tx, members.map(|m| m.user_id))?
+        deletions(tx, members.map(|m| (m.user_id, m.fingerprint)))?
     } else {
         Vec::new()
     };

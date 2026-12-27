@@ -125,6 +125,12 @@ fn run(arguments: Arguments) -> Result<(), Error> {
                 proxies: Proxies::new(behind_proxy, trusted_proxies),
                 allow_old_logins,
             };
+            if config.allow_old_logins {
+                tracing::warn!(
+                    "keys are given out without asking for the password again, \
+                     because of VAULT_KEYS_ALLOW_OLD_LOGINS"
+                );
+            }
             let app = App::new(database, key, config);
             tokio::runtime::Runtime::new()?.block_on(async {
                 let listener = tokio::net::TcpListener::bind(listen).await?;

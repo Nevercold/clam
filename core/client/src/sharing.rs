@@ -5,8 +5,9 @@ use unicode_normalization::char::is_combining_mark;
 use vault_crypto::KeyBundle;
 use vault_protocol as api;
 use vault_state::cbor::Value;
-use vault_state::{Hash, Id, Kind, Member, Role, Signed, verify_account_deletion};
+use vault_state::{AccountDeletion, Hash, Id, Kind, Member, Role, Signed, verify_account_deletion};
 
+use crate::client::now;
 use crate::vault::{Change, bytes};
 use crate::{Client, EmergencySettings, Error, emergency};
 
@@ -36,15 +37,15 @@ pub(crate) fn verify_bundle(user: &api::User, fingerprint: &Hash) -> Result<KeyB
 
 /// Characters that take no space, or that nobody can see.
 fn is_invisible(c: char) -> bool {
-    c.is_whitespace()
-        || c.is_control()
-        || is_combining_mark(c)
-        || matches!(c,
-            '\u{ad}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e0fff}')
+    c.is_whitespace() || is_combining_mark(c) || api::is_hidden(c)
 }
+
+/// How long others remove someone without asking after they have deleted their
+/// account, in seconds. If that did not work, the server could otherwise use
+/// the statement whenever it likes.
+const DELETION_LIFETIME: u64 = 7 * 24 * 60 * 60;
+/// Clocks may differ.
+const DELETION_TOLERANCE: u64 = 24 * 60 * 60;
 
 /// Whether people could take one address for the other. The server must not be
 /// able to give a slightly different name of a contact to someone else. A
@@ -63,14 +64,25 @@ pub(crate) fn looks_like(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(similar)
 }
 
-/// Users who have signed that they have deleted their account, with their
-/// fingerprints.
-pub(crate) fn verify_deletions(statements: &[api::Bytes]) -> Vec<(Id, Hash)> {
+/// Statements of users who have deleted their account.
+pub(crate) fn verify_deletions(statements: &[api::Bytes]) -> Vec<AccountDeletion> {
     let verify = |statement: &api::Bytes| {
         let signed = Signed::decode(&statement.0).ok()?;
         verify_account_deletion(&signed).ok()
     };
     statements.iter().filter_map(verify).collect()
+}
+
+pub(crate) fn is_deleted(deleted: &[AccountDeletion], user_id: &Id, fingerprint: &Hash) -> bool {
+    let mut deleted = deleted.iter();
+    deleted.any(|d| d.user_id == *user_id && d.signer == *fingerprint)
+}
+
+fn is_recent(deletion: &AccountDeletion, now: u64) -> bool {
+    deletion.time.is_some_and(|time| {
+        time <= now.saturating_add(DELETION_TOLERANCE)
+            && now <= time.saturating_add(DELETION_LIFETIME)
+    })
 }
 
 /// Whether someone can change the entry of a member in a private vault.
@@ -230,6 +242,14 @@ impl Client {
         self.change_members(vault_id, &user_id, replaced, Some((member, bundle)))
     }
 
+    /// Those who can be removed without asking the user.
+    pub(crate) fn recent_deletions(&self, statements: &[api::Bytes]) -> Vec<AccountDeletion> {
+        let mut deleted = verify_deletions(statements);
+        // Whoever has the old identity could have signed it.
+        deleted.retain(|d| is_recent(d, now() / 1000) && !self.is_outdated(&d.signer));
+        deleted
+    }
+
     /// Whether the user has verified a newer identity of this person.
     pub(crate) fn is_outdated(&self, fingerprint: &Hash) -> bool {
         self.contacts()
@@ -304,7 +324,7 @@ impl Client {
         let own = self.fingerprint();
         let mut gone = Vec::new();
         for (id, members) in shared {
-            let deleted = verify_deletions(&members.deleted);
+            let deleted = self.recent_deletions(&members.deleted);
             let vault = self.vaults.get(id);
             // Admins remove them from organizations.
             let Some(vault) = vault.filter(|vault| vault.owner().is_some()) else {
@@ -312,7 +332,7 @@ impl Client {
             };
             let role = vault.role(&own);
             for member in &vault.state.members().members {
-                if deleted.contains(&(member.user_id, member.fingerprint))
+                if is_deleted(&deleted, &member.user_id, &member.fingerprint)
                     && may_change(role, member.role)
                 {
                     gone.push((*id, member.clone()));
@@ -425,7 +445,25 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use super::looks_like;
+    use super::*;
+
+    #[test]
+    fn old_statements_about_deleted_accounts_are_left_to_the_user() {
+        let day = 24 * 60 * 60;
+        let now = 100 * day;
+        let is_recent = |time| {
+            let deletion = AccountDeletion {
+                user_id: [1; 16],
+                signer: [2; 32],
+                time,
+            };
+            is_recent(&deletion, now)
+        };
+        assert!(is_recent(Some(now)) && is_recent(Some(now - 7 * day)));
+        assert!(is_recent(Some(now + day)));
+        assert!(!is_recent(Some(now - 8 * day)) && !is_recent(Some(now + 2 * day)));
+        assert!(!is_recent(Some(u64::MAX)) && !is_recent(None));
+    }
 
     #[test]
     fn similar_addresses_are_found() {

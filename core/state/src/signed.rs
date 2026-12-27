@@ -132,19 +132,39 @@ impl Signed {
 
 /// Signed by a user who deletes the account, so that others can remove them
 /// from their lists without trusting the server.
-pub fn account_deletion(user_id: &Id) -> Vec<u8> {
-    record([Value::Uint(1), Value::Bytes(user_id.to_vec())]).encode()
+pub fn account_deletion(user_id: &Id, time: u64) -> Vec<u8> {
+    let user_id = Value::Bytes(user_id.to_vec());
+    record([Value::Uint(2), user_id, Value::Uint(time)]).encode()
 }
 
-/// Returns the user and the signer. It only counts for lists that have both in
-/// the same entry.
-pub fn verify_account_deletion(signed: &Signed) -> Result<(Id, Hash), Error> {
+/// A statement by someone who deletes their account. It only counts for lists
+/// that have the user and the signer in the same entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountDeletion {
+    pub user_id: Id,
+    pub signer: Hash,
+    /// In seconds since 1970. The first statements had none.
+    pub time: Option<u64>,
+}
+
+pub fn verify_account_deletion(signed: &Signed) -> Result<AccountDeletion, Error> {
     let (payload, signer) = signed.verify(Kind::AccountDeletion)?;
-    let [version, user_id] = Value::decode(payload)?.fields()?;
-    if version.uint()? != 1 {
+    let value = Value::decode(payload)?;
+    let (expected, version, user_id, time) = match value.clone().fields() {
+        Ok([version, user_id, time]) => (2, version, user_id, Some(time.uint()?)),
+        Err(_) => {
+            let [version, user_id] = value.fields()?;
+            (1, version, user_id, None)
+        }
+    };
+    if version.uint()? != expected {
         return Err(Error::Version);
     }
-    Ok((user_id.fixed()?, signer))
+    Ok(AccountDeletion {
+        user_id: user_id.fixed()?,
+        signer,
+        time,
+    })
 }
 
 /// Whether the encoded y coordinate is below the field prime 2^255 - 19.
@@ -161,13 +181,21 @@ mod tests {
     fn deletions_name_the_user_and_the_signer() {
         let key = SigningKey::from_bytes(&[7; 32]);
         let signer = fingerprint(&key.verifying_key().to_bytes());
-        let signed = Signed::sign(Kind::AccountDeletion, account_deletion(&[1; 16]), &key);
-        assert_eq!(verify_account_deletion(&signed), Ok(([1; 16], signer)));
+        let expected = |time| AccountDeletion {
+            user_id: [1; 16],
+            signer,
+            time,
+        };
+        let signed = Signed::sign(Kind::AccountDeletion, account_deletion(&[1; 16], 5), &key);
+        assert_eq!(verify_account_deletion(&signed), Ok(expected(Some(5))));
+        let payload = record([Value::Uint(1), Value::Bytes(vec![1; 16])]).encode();
+        let first = Signed::sign(Kind::AccountDeletion, payload, &key);
+        assert_eq!(verify_account_deletion(&first), Ok(expected(None)));
 
         let payload = record([Value::Uint(2), Value::Bytes(vec![1; 16])]).encode();
         let newer = Signed::sign(Kind::AccountDeletion, payload, &key);
         assert_eq!(verify_account_deletion(&newer), Err(Error::Version));
-        let other = Signed::sign(Kind::OrgRootApproval, account_deletion(&[1; 16]), &key);
+        let other = Signed::sign(Kind::OrgRootApproval, account_deletion(&[1; 16], 5), &key);
         assert_eq!(verify_account_deletion(&other), Err(Error::WrongType));
     }
 

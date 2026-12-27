@@ -58,7 +58,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `account/credentials/finish` needs a fresh login. It contains all vault pushes that belong to the rotation, so either everything changes or nothing. If the password wrap differs from the stored one, all other sessions end and all wraps under the old `account_key` are deleted.
 - With the registration mode `organizations`, `register/finish` accepts the id of an invitation instead of a code, if the organization has an identity provider. An invitation for a single person works once.
 - `account/identity` needs a fresh login, and new registrations from `account/credentials/start`. It contains a new chain of account states and a replacement for every vault the user owns, together with the manifest that was copied. If the user owns other vaults or one of them has changed, the call fails with `conflict`. The new vaults take over the blobs they refer to, which were uploaded to the old ones. All other sessions end.
-- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, and `organization/get` does the same for admins. The capability `account-deletion` in `/api/info` says that the server knows this call.
+- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, if the list names the identity that has signed it, and `organization/get` does the same for admins. The capability `account-deletion` in `/api/info` says that the server knows this call.
 - For unknown email addresses `login/start` returns a stable fake `user_id` and the current level. The login then fails in the second step like one with a wrong password.
 - `register/start` does not reveal whether a `user_id` is taken. The call then works with another id, so nobody can test the password of an account with it.
 - `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`.
@@ -89,7 +89,7 @@ The server stores the SHA-256 of the token.
 | `vault/pull` | S | Everything that is new since `known` and `list_number` |
 | `vault/push` | S | A new manifest with what belongs to it |
 | `vault/delete` | S | Only for the owner, or in organizations for those with the role `manage` |
-| `vault/members` | S | Key bundles of all members, and statements of those who have deleted their account |
+| `vault/members` | S | Key bundles of all members, without their addresses, and statements of those who have deleted their account |
 | `vault/blobs/put`, `vault/blobs/get`, `vault/blobs/missing` | S | Upload, download, check |
 | `changes` | S | Waits until something differs from the client's state |
 
@@ -154,7 +154,7 @@ The states, invitations and keys are described in [organizations](organizations.
 | Call | Purpose |
 | --- | --- |
 | `organization/list` | Organizations of the user, each with a hash that changes with anything in `organization/get` |
-| `organization/get` | New states and approvals. Admins also get the members and their own invitations, unless they have to log in first. People who are not members need the id of an invitation. |
+| `organization/get` | New states and approvals. Admins also get the members and their own invitations, unless they have to log in first. The address of a member is empty until they have asked to join or used the organization, because admins can list anyone. People who are not members need the id of an invitation. |
 | `organization/preview` | States of an organization, for people who have an invitation but no account yet. Without a key server, the answer is `not_found`. Needs no session. |
 | `organization/create` | First state and owners vault. Owners also use it to put an organization back on a restored server. |
 | `organization/update` | New states, together with changes of vaults |
@@ -222,7 +222,9 @@ Restoring a backup sets all accounts to `pending` and deletes all sessions. Logi
 
 An account that was deleted after the backup comes back as `pending`. Nobody can use it unless one of its devices still has the account and shows its state.
 
-A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
+A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, and lets contacts wait for at least 7 days until the owner has set the access again. It forgets tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
+
+The server signs its backups with a new key after a restore, because someone may have copied the old one from the old server.
 
 If such a person changes a vault first, there are two histories. Clients that know about the removal do not accept the change and send nothing they would have to share with that person. They report the fork, and the vault no longer syncs. The owner then has to move the items to a new vault.
 

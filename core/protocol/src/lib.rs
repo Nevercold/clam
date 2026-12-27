@@ -13,6 +13,17 @@ pub const MAX_SMALL_REQUEST: usize = 64 << 10;
 /// For calls without a session, and those with lists of ids or states.
 pub const MAX_MEDIUM_REQUEST: usize = 4 << 20;
 pub const MAX_BLOB: usize = 2 << 20;
+
+/// Control characters, and others that nobody can see or that change the
+/// direction of the text. They have no place in names and addresses.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
 /// Most blobs that can be requested at once.
 pub const MAX_FETCH: usize = 16;
 pub const MAX_PAIRING_MESSAGE: usize = 256 << 10;

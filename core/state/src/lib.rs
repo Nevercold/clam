@@ -20,6 +20,7 @@ pub use organization::{
     OrgGenesis, OrgMember, OrgRole, OrgSso, OrgState, Organization, root_approval, verify_approval,
 };
 pub use signed::{
-    Hash, Id, Kind, Signed, account_deletion, fingerprint, hash, verify_account_deletion,
+    AccountDeletion, Hash, Id, Kind, Signed, account_deletion, fingerprint, hash,
+    verify_account_deletion,
 };
 pub use vault::{Outcome, Vault};

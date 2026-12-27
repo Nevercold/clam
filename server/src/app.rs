@@ -69,6 +69,7 @@ pub struct App {
     pub(crate) memory: Arc<Memory<Id>>,
     pub(crate) public_memory: Arc<Memory<IpAddr>>,
     backup_signer: Signer,
+    known_signers: Vec<vault_protocol::Hash>,
     database: Mutex<Database>,
     /// Notified after every transaction that wrote something.
     changes: watch::Sender<()>,
@@ -99,6 +100,7 @@ impl App {
             memory: Memory::new(MEMORY),
             public_memory: Memory::new(PUBLIC_MEMORY),
             backup_signer: Signer::load(&database.0)?,
+            known_signers: backup::known_signers(&database.0)?,
             database: Mutex::new(database),
             changes: watch::Sender::new(()),
         }))
@@ -159,6 +161,11 @@ impl App {
     /// Who signs the backups of this server.
     pub fn backup_signer(&self) -> vault_protocol::Hash {
         self.backup_signer.fingerprint()
+    }
+
+    /// Also those from before the server was restored.
+    pub fn known_signers(&self) -> &[vault_protocol::Hash] {
+        &self.known_signers
     }
 
     /// Creates a tested and encrypted backup.

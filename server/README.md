@@ -61,7 +61,7 @@ Clients offer the hybrid key exchange `X25519MLKEM768` first. Use a proxy that s
 
 ## Backups
 
-The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
+The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future and those that this server has not signed. The log names them every day until you move them away. A backup that could not be restored has no signature either. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
 
 Check from time to time that you can decrypt a backup. This needs the private key, so do it on your own machine:
 
@@ -69,7 +69,7 @@ Check from time to time that you can decrypt a backup. This needs the private ke
 vault-server verify --identity backup-key.txt --signer <signer> vault-1767225600.db.age
 ```
 
-Anyone can encrypt a file for your key, so the signature next to the backup shows that your server has made it, and when. Copy the files `.sha256` and `.sig` as well, and do not rename them. Check that the time in the name is the one you expect, because someone could still give you an older backup. For backups without a signature, replace `--signer <signer>` with `--unsigned`. Then only use files from a place that nobody else can write to. The server refuses files whose database has other tables, triggers or views than its own. It takes the members of vaults and organizations only from what they have signed. It blocks accounts and leaves out vaults and organizations that it cannot verify, and logs which ones. It cannot recognize old data.
+Anyone can encrypt a file for your key, so the signature next to the backup shows that your server has made it, and when. Copy the files `.sha256` and `.sig` as well, and do not rename them. Check that the time in the name is the one you expect, because someone could still give you an older backup. For backups from before there were signatures, replace `--signer <signer>` with `--unsigned`. Then only use files from a place that nobody else can write to. The server refuses files whose database has other tables, triggers or views than its own. It takes the members of vaults and organizations only from what they have signed. It blocks accounts and leaves out vaults and organizations that it cannot verify, and logs which ones. It cannot recognize old data.
 
 To restore, stop the server, move the old database away and run:
 
@@ -77,9 +77,13 @@ To restore, stop the server, move the old database away and run:
 vault-server restore --identity backup-key.txt --signer <signer> vault-1767225600.db.age
 ```
 
+The command prints a new signer for the backups from now on. Note it next to the old one, which you still need for the older backups.
+
+If someone had access to the old server, they could also sign backups with its key. Then only use one from before that time. In a bucket with object lock, that is the oldest version of the file, and its upload time is one that nobody can change.
+
 After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`.
 
-The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them.
+The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again and wait for at least 7 days, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them.
 
 People who were removed from an organization after the backup are members again until a device of another member has connected. A former admin could use that to publish changes first, and the server cannot tell who is right. If you run organizations, only let their owners reach the server at first, for example with a rule in the proxy, and open it for everyone when their devices have synced. Organizations and their vaults therefore cannot be deleted for 7 days after a restore.
 

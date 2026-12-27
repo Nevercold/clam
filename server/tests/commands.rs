@@ -67,7 +67,13 @@ fn backups_can_be_verified_and_restored() {
     let mut without = server(&data);
     without.arg("verify").arg(&backup).arg("--identity");
     assert!(!run(without.arg(&identity)).0);
-    assert!(run(without.arg("--unsigned")).0);
+    let (success, output) = run(without.arg("--unsigned"));
+    assert!(!success && output.contains("is signed"), "{output}");
+    let signature = backup.with_extension("age.sig");
+    let moved = directory.path().join("signature");
+    std::fs::rename(&signature, &moved).unwrap();
+    assert!(run(&mut without).0);
+    std::fs::rename(&moved, &signature).unwrap();
     let (success, output) = stored("verify", &data, &identity);
     assert!(success && output.contains("can be restored"), "{output}");
     let (_, other_identity) = backup_key(&TempDir::new().unwrap());
@@ -80,7 +86,8 @@ fn backups_can_be_verified_and_restored() {
     let new = directory.path().join("new");
     let (success, output) = stored("restore", &new, &identity);
     assert!(success && output.contains("Restored"), "{output}");
-    assert_eq!(run(server(&new).arg("signer")).1, signer);
+    let (_, new_signer) = run(server(&new).arg("signer"));
+    assert!(new_signer != signer && output.contains(new_signer.trim()));
     let (success, output) = run(server(&new).args(["release", "ada@example.org"]));
     assert!(!success && output.contains("no locked account"), "{output}");
 }

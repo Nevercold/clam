@@ -62,12 +62,18 @@ pub struct KeyLogin {
 struct KeyAccess {
     ticket: KeyTicket,
     account: Option<api::ManagedAccount>,
+    /// The key server may have this one or not, because its answer got lost.
+    unconfirmed: Option<api::ManagedAccount>,
+    /// Who has logged in at the identity provider.
+    subject: String,
     email: Option<String>,
 }
 
 impl KeyAccess {
     fn store(&mut self, account: api::ManagedAccount) -> Result<(), Error> {
+        self.unconfirmed = Some(account.clone());
         self.ticket.store(&account)?;
+        self.unconfirmed = None;
         self.account = Some(account);
         Ok(())
     }
@@ -85,8 +91,19 @@ pub(crate) struct KeyTicket {
     ticket: api::Hash,
     /// Of what the key server has.
     revision: Option<api::Hash>,
-    /// Whether the key server still has a login that was replaced.
-    has_old_login: bool,
+    /// The first login that the key server has, if there is another one that it
+    /// may have replaced.
+    newest: Option<api::ManagedLogin>,
+}
+
+/// The new one if there are two logins.
+fn newest_login(account: &api::ManagedAccount) -> Option<api::ManagedLogin> {
+    let newest = account.logins.first().filter(|_| account.logins.len() > 1);
+    newest.cloned()
+}
+
+fn is_same_person(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 impl KeyTicket {
@@ -116,7 +133,7 @@ impl KeyTicket {
             replaces: self.revision,
         })?;
         self.revision = Some(stored.revision);
-        self.has_old_login = account.logins.len() > 1;
+        self.newest = newest_login(account);
         Ok(())
     }
 
@@ -174,9 +191,11 @@ impl KeyLogin {
                 server: self.server.clone(),
                 ticket: answer.ticket,
                 revision: answer.revision,
-                has_old_login: false,
+                newest: answer.account.as_ref().and_then(newest_login),
             },
             account: answer.account,
+            unconfirmed: None,
+            subject: claims.subject,
             email: claims.email,
         })
     }
@@ -284,6 +303,9 @@ impl ManagedSetup {
         invite: Option<&str>,
     ) -> Result<Client, Error> {
         let access = self.access.as_mut().ok_or(Error::KeyServerLogin)?;
+        if let Some(account) = access.unconfirmed.take() {
+            access.store(account)?;
+        }
         let is_confirmed = access.is_confirmed();
         let email = match &access.account {
             Some(account) if is_confirmed || email.trim().is_empty() => account.email.clone(),
@@ -317,9 +339,7 @@ impl ManagedSetup {
             match sign_in(directory, &account, login, password, check) {
                 Err(Error::WrongPassword) => {}
                 Ok(mut client) => {
-                    if client.key_server_record().is_none() {
-                        client.remember_key_server(&access.ticket.server)?;
-                    }
+                    client.remember_key_server(&access.ticket.server, &access.subject)?;
                     // The change was completed, but the old login has stayed.
                     // Another device may still be about to remove it.
                     if index == 0 && account.logins.len() > 1 {
@@ -366,7 +386,7 @@ impl ManagedSetup {
             invite,
             Some(invitation),
         )?;
-        client.remember_key_server(&access.ticket.server)?;
+        client.remember_key_server(&access.ticket.server, &access.subject)?;
         // Without the hash, the server could later act as if there was no
         // account and get another one. Nothing is in this one yet, so the next
         // attempt can take it over.
@@ -456,13 +476,35 @@ impl Client {
         self.key_server().is_some()
     }
 
-    fn remember_key_server(&mut self, server: &KeyServer) -> Result<(), Error> {
+    /// Who this person is at the identity provider. Accounts from before this
+    /// was noted do not have it.
+    fn known_subject(&self, server: &KeyServer) -> Option<String> {
+        let mut records = self.records(RECORD_TYPE);
+        let (_, item) = records.next()?;
+        let is_same = item.text("issuer") == Some(&server.issuer);
+        let subject = item.text("subject").filter(|_| is_same);
+        subject.map(str::to_owned)
+    }
+
+    fn remember_key_server(&mut self, server: &KeyServer, subject: &str) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
+        if let Some((id, stored)) = self.key_server_record() {
+            // Subjects are only unique for one provider.
+            let is_known = self.known_subject(server).as_deref() == Some(subject);
+            if is_known || stored.org_id != server.org_id {
+                return Ok(());
+            }
+            return self.edit_item(&home, &id, |item| {
+                item.set_text("issuer", &server.issuer)?;
+                item.set_text("subject", subject)
+            });
+        }
         self.create_item(&home, |item| {
             item.set_text("type", RECORD_TYPE)?;
             item.set("organization", Value::Bytes(server.org_id.to_vec()))?;
             item.set_text("address", &server.address)?;
             item.set_text("issuer", &server.issuer)?;
+            item.set_text("subject", subject)?;
             item.set_text("client-id", &server.client_id)
         })?;
         Ok(())
@@ -485,12 +527,20 @@ impl Client {
     pub fn finish_key_login(&mut self, login: &KeyLogin, callback: &str) -> Result<(), Error> {
         let access = login.finish(callback)?;
         // Someone else may have logged in. The keys can be missing, for example
-        // if the organization has moved to another key server.
-        let known = access.account.as_ref().map(|account| &account.email);
-        let email = known.or(access.email.as_ref());
-        if email.is_none_or(|email| email != self.email()) {
+        // if the organization has moved to another key server. The address at
+        // the identity provider can be another one than that of the account.
+        let is_own = |email: &String| is_same_person(email, self.email());
+        let is_same = match &access.account {
+            Some(account) => is_own(&account.email),
+            None => {
+                self.known_subject(&access.ticket.server).as_ref() == Some(&access.subject)
+                    || access.email.as_ref().is_some_and(is_own)
+            }
+        };
+        if !is_same {
             return Err(Error::ChangedIdentity);
         }
+        self.remember_key_server(&access.ticket.server, &access.subject)?;
         self.key_ticket = Some(access.ticket);
         Ok(())
     }
@@ -550,11 +600,17 @@ impl Client {
 
     /// Removes the replaced credentials from the key server. Otherwise the
     /// main server could refuse the new ones and show a new device the account
-    /// as it was before. If this fails, every sync tries it again while the
+    /// as it was before. If this fails, every sync tries it again while a
     /// ticket is valid, and later the next device that is set up.
+    ///
+    /// Nothing happens if this device does not use the new ones, because
+    /// another one may be about to replace them.
     pub(crate) fn forget_old_keys(&mut self) {
-        if self.key_ticket.as_ref().is_some_and(|t| t.has_old_login)
-            && let (Some(server), Some(login)) = (self.key_server(), self.current_login())
+        let newest = self.key_ticket.as_ref().and_then(|t| t.newest.as_ref());
+        if let (Some(server), Some(login)) = (self.key_server(), self.current_login())
+            && newest.is_some_and(|new| {
+                new.password == login.password && new.secret_key == login.secret_key
+            })
         {
             let _ = self.store_logins(&server, vec![login]);
         }

@@ -313,6 +313,19 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE org_invites ADD COLUMN registered INTEGER NOT NULL DEFAULT 0;
 ",
+    // Only those who have shown that they use the organization. The others get
+    // back in as soon as their devices ask for the new version.
+    "
+    DELETE FROM org_users WHERE NOT EXISTS (
+        SELECT 1 FROM org_logins l
+        WHERE l.org_id = org_users.org_id AND l.user_id = org_users.user_id
+    ) AND NOT EXISTS (
+        SELECT 1 FROM grants g JOIN vaults ON vaults.id = g.vault_id
+        WHERE vaults.org_id = org_users.org_id AND g.user_id = org_users.user_id
+            AND g.kind = 'own'
+    );
+    UPDATE orgs SET version = randomblob(16);
+",
 ];
 
 pub struct Database(pub(crate) Connection);
@@ -508,6 +521,36 @@ mod tests {
             database.0.execute_batch(change).unwrap();
             assert!(check_schema(&database.0).is_err(), "{change}");
         }
+    }
+
+    #[test]
+    fn only_people_who_use_an_organization_count_for_it() {
+        let connection = Connection::open_in_memory().unwrap();
+        let (last, before) = MIGRATIONS.split_last().unwrap();
+        for migration in before {
+            connection.execute_batch(migration).unwrap();
+        }
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO orgs (id, genesis, version) VALUES (x'01', x'', x'');
+                 INSERT INTO org_users VALUES (x'01', x'02'), (x'01', x'03'), (x'01', x'04');
+                 INSERT INTO org_logins VALUES (x'01', x'02', 'a', NULL, NULL, 0);
+                 INSERT INTO vaults (id, genesis, head, manifest, item_list, org_id)
+                     VALUES (x'05', x'', x'', x'', x'', x'01');
+                 INSERT INTO grants VALUES (x'05', x'03', 1, 'own', x''),
+                     (x'05', x'04', 1, 'share', x'');",
+            )
+            .unwrap();
+        connection.execute_batch(last).unwrap();
+        let count = |query| connection.query_row(query, [], |row| row.get::<_, i64>(0));
+        let left = "SELECT count(*) FROM org_users WHERE user_id IN (x'02', x'03')";
+        assert_eq!(count(left), Ok(2));
+        assert_eq!(count("SELECT count(*) FROM org_users"), Ok(2));
+        assert_eq!(
+            count("SELECT count(*) FROM orgs WHERE version != x''"),
+            Ok(1)
+        );
     }
 
     #[test]

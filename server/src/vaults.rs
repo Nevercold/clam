@@ -662,8 +662,10 @@ pub(crate) fn members(
 ) -> Result<api::Members, Error> {
     let vault_id = request.vault_id.0;
     role(tx, &vault_id, user_id)?;
+    // Anyone can put the id of someone else in a list, so it is not a way to
+    // find out their address. Clients take that from the contacts.
     let mut query = tx.prepare(
-        "SELECT id, email, key_bundle FROM users JOIN members ON user_id = id
+        "SELECT id, '', key_bundle FROM users JOIN members ON user_id = id
          WHERE vault_id = ?1 ORDER BY id",
     )?;
     let users = query
@@ -671,7 +673,7 @@ pub(crate) fn members(
         .collect::<Result<_, _>>()?;
     // The signed list still names them.
     let list = newest_list(tx, &vault_id)?;
-    let deleted = deletions(tx, list.members.iter().map(|m| m.user_id))?;
+    let deleted = deletions(tx, list.members.iter().map(|m| (m.user_id, m.fingerprint)))?;
     Ok(api::Members { users, deleted })
 }
 
