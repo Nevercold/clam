@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use rusqlite::Transaction;
+use serde::Serialize;
 use tokio::net::TcpListener;
 use vault_http::{Client, Hold, discard_body, read_body_with, site};
 use vault_protocol as api;
@@ -18,7 +19,7 @@ use vault_state::Id;
 
 use crate::accounts::{self, Session};
 use crate::app::ensure;
-use crate::limits::{Memory, Share};
+use crate::memory::{Memory, Share};
 use crate::storage::Payer;
 use crate::{App, Error, emergency, logins, organizations, provisioning, push, storage, vaults};
 
@@ -30,8 +31,37 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// Requests for changes that one user can keep open, about one per device.
 const MAX_WAITING: usize = 50;
 
-/// Larger answers count as memory of the user until they have taken them.
+/// Larger answers count as memory of the client until it has taken them.
 const SMALL_ANSWER: usize = 16 << 10;
+
+/// An answer, and what has to be kept until the client has taken it.
+struct Packed {
+    json: Vec<u8>,
+    held: Hold,
+}
+
+impl Packed {
+    fn new<K>(answer: &impl Serialize, mut share: Share<K>) -> Result<Self, Error>
+    where
+        K: Copy + Hash + Ord + Send + Sync + 'static,
+    {
+        let json = serde_json::to_vec(answer).map_err(|e| Error::Internal(e.to_string()))?;
+        // Calls that change something have small ones.
+        let fits = json.len() <= SMALL_ANSWER || share.grow(json.len());
+        ensure(fits, ErrorCode::TooManyRequests)?;
+        Ok(Packed {
+            json,
+            held: Hold::new(share),
+        })
+    }
+}
+
+impl IntoResponse for Packed {
+    fn into_response(self) -> Response {
+        let kind = [(header::CONTENT_TYPE, "application/json")];
+        (Extension(self.held), kind, self.json).into_response()
+    }
+}
 
 pub(crate) type Reply<T> = Result<Json<T>, Error>;
 pub(crate) type Routes = Router<Arc<App>>;
@@ -166,12 +196,15 @@ where
                         Extension(client): Extension<Client>,
                         body: Body| async move {
         let address = client.address;
-        let (body, _share) = receive_public::<C>(&app, &client, body).await?;
-        blocking(app, move |app| {
+        let (body, share) = receive_public::<C>(&app, &client, body).await?;
+        let Json(answer) = blocking(app, move |app| {
             let call = api::parse_request(&body)?;
-            Ok(app.transaction(|tx| f(app, tx, address, call))??)
+            drop(body);
+            let answer = app.transaction(|tx| f(app, tx, address, call))??;
+            Packed::new(&answer, share)
         })
-        .await
+        .await?;
+        Ok::<Packed, Error>(answer)
     };
     router.route(C::PATH, post(handler))
 }
@@ -183,8 +216,8 @@ async fn read<C: Call, K: Copy + Hash + Ord>(
     client: &Client,
     body: Body,
 ) -> Result<(Bytes, Share<K>), Error> {
-    let client = client.clone();
-    let mut share = memory.enter(key, move || client.end());
+    let (site, client) = (site(client.address), client.clone());
+    let mut share = memory.enter(key, site, move || client.end());
     let mut is_full = false;
     let body = read_body_with(body, C::MAX_REQUEST, |length| {
         is_full = !share.grow(length);
@@ -305,26 +338,17 @@ where
                         body: Body| async move {
         let received = receive::<C>(&app, &client, &headers, body).await?;
         let Received {
-            token,
-            body,
-            mut share,
-            ..
+            token, body, share, ..
         } = received;
         let Json(answer) = blocking(app, move |app| {
             // Large bodies take a while, so nobody else waits for this one.
             let call = api::parse_request(&body)?;
             drop(body);
             let answer = app.transaction(|tx| f(app, tx, &find(tx, &token)?, call))?;
-            let answer = serde_json::to_vec(&answer).map_err(|e| Error::Internal(e.to_string()))?;
-            // Calls that change something have small ones.
-            let fits = answer.len() <= SMALL_ANSWER || share.grow(answer.len());
-            ensure(fits, ErrorCode::TooManyRequests)?;
-            Ok((answer, Hold::new(share)))
+            Packed::new(&answer, share)
         })
         .await?;
-        let (answer, held) = answer;
-        let kind = [(header::CONTENT_TYPE, "application/json")];
-        Ok::<Response, Error>((Extension(held), kind, answer).into_response())
+        Ok::<Packed, Error>(answer)
     };
     router.route(C::PATH, post(handler))
 }
@@ -393,9 +417,10 @@ async fn receive_pairing(
     State(app): State<Arc<App>>,
     Extension(client): Extension<Client>,
     body: Body,
-) -> Reply<api::PairingMessage> {
-    let (body, _) = receive_public::<api::ReceivePairing>(&app, &client, body).await?;
+) -> Result<Packed, Error> {
+    let (body, share) = receive_public::<api::ReceivePairing>(&app, &client, body).await?;
     let call = api::parse_request::<api::ReceivePairing>(&body)?;
+    drop(body);
     let mut changes = app.pairings.subscribe();
     let deadline = tokio::time::Instant::now() + POLL;
     loop {
@@ -406,7 +431,7 @@ async fn receive_pairing(
                 .await
                 .is_err()
         {
-            return Ok(Json(api::PairingMessage { message }));
+            return Packed::new(&api::PairingMessage { message }, share);
         }
     }
 }
@@ -464,5 +489,58 @@ async fn wait_for_changes(
             return Ok(Json(api::Changed { changed: false }));
         }
         tokio::time::sleep(SETTLE).await;
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::*;
+    use crate::{Config, Database};
+
+    #[tokio::test]
+    async fn answers_without_a_session_count_as_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config {
+            registration: api::RegistrationMode::Closed,
+            proxies: vault_http::Proxies::None,
+            storage_limit: 0,
+            sso_issuers: Vec::new(),
+            push_relay: None,
+        };
+        let database = Database::open(&directory.path().join("vault.db")).unwrap();
+        let mut app = App::new(database, config).unwrap();
+        Arc::get_mut(&mut app).unwrap().public_memory = Memory::new(400_000);
+        for (id, length) in [(1, 60_000), (2, 90_000)] {
+            let message = api::Bytes(vec![7; length]);
+            app.pairings.open([id; 16], [id; 16], message).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve(app, listener));
+
+        let receive = async |id: u8| {
+            let call = api::ReceivePairing {
+                pairing_id: [id; 16].into(),
+                step: 0,
+            };
+            let body = serde_json::to_string(&call).unwrap();
+            let request = format!(
+                "POST {} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                api::ReceivePairing::PATH,
+                body.len()
+            );
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            answer
+        };
+        assert!(receive(1).await.starts_with("HTTP/1.1 200"));
+        // More than one address may use.
+        assert!(receive(2).await.starts_with("HTTP/1.1 429"));
     }
 }

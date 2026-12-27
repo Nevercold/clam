@@ -38,6 +38,8 @@ pub enum Error {
     /// [`crate::Client::replace_identity`].
     #[error("the server has not confirmed that the account is deleted")]
     DeletionUnconfirmed,
+    #[error("the server was restored and has not heard from the owner since")]
+    OwnerNotBack,
     #[error("the home vault cannot be shared or deleted")]
     HomeVault,
     #[error("this is not a complete invitation link")]

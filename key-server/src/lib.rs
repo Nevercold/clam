@@ -168,7 +168,7 @@ pub struct App {
 }
 
 fn is_valid_email(email: &str) -> bool {
-    email.len() <= MAX_EMAIL && !email.contains(char::is_control)
+    email.len() <= MAX_EMAIL && !email.contains(api::is_hidden)
 }
 
 fn now() -> u64 {

@@ -9,6 +9,7 @@ mod error;
 mod http;
 mod limits;
 mod logins;
+mod memory;
 mod organizations;
 mod pairings;
 mod provisioning;

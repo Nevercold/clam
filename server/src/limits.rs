@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::Hash;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How many requests of each user or address are open at the moment.
@@ -46,162 +46,6 @@ impl<K: Eq + Hash> Drop for WaitingGuard<K> {
                 counts.remove(&self.key);
             }
         }
-    }
-}
-
-/// Memory for requests and answers that a client has not sent or taken
-/// completely yet. When it is full, whoever has the most loses some of it, so
-/// that everyone else can go on.
-pub(crate) struct Memory<K> {
-    size: usize,
-    used: Mutex<Used<K>>,
-}
-
-struct Used<K> {
-    total: usize,
-    next: u64,
-    holders: HashMap<K, Holder>,
-    /// By what they have.
-    order: BTreeSet<(usize, K)>,
-}
-
-#[derive(Default)]
-struct Holder {
-    total: usize,
-    shares: HashMap<u64, Part>,
-}
-
-struct Part {
-    length: usize,
-    /// Ends the request.
-    end: Box<dyn Fn() + Send + Sync>,
-}
-
-/// The part of one request.
-pub(crate) struct Share<K: Copy + Hash + Ord> {
-    memory: Arc<Memory<K>>,
-    key: K,
-    id: u64,
-}
-
-impl<K: Copy + Hash + Ord> Memory<K> {
-    pub fn new(size: usize) -> Arc<Self> {
-        Arc::new(Memory {
-            size,
-            used: Mutex::new(Used {
-                total: 0,
-                next: 0,
-                holders: HashMap::new(),
-                order: BTreeSet::new(),
-            }),
-        })
-    }
-
-    fn used(&self) -> MutexGuard<'_, Used<K>> {
-        self.used.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `end` has to stop the request, and is called at most once.
-    pub fn enter(self: &Arc<Self>, key: K, end: impl Fn() + Send + Sync + 'static) -> Share<K> {
-        let mut used = self.used();
-        let id = used.next;
-        used.next += 1;
-        let part = Part {
-            length: 0,
-            end: Box::new(end),
-        };
-        let holder = used.holders.entry(key).or_default();
-        holder.shares.insert(id, part);
-        Share {
-            memory: self.clone(),
-            key,
-            id,
-        }
-    }
-}
-
-impl<K: Copy + Hash + Ord> Used<K> {
-    /// Returns false if there is no such part anymore.
-    fn set(&mut self, key: K, id: u64, length: usize) -> bool {
-        let Some(holder) = self.holders.get_mut(&key) else {
-            return false;
-        };
-        let Some(part) = holder.shares.get_mut(&id) else {
-            return false;
-        };
-        self.order.remove(&(holder.total, key));
-        self.total = self.total - part.length + length;
-        holder.total = holder.total - part.length + length;
-        part.length = length;
-        if holder.total > 0 {
-            self.order.insert((holder.total, key));
-        }
-        true
-    }
-
-    fn remove(&mut self, key: K, id: u64) -> Option<Part> {
-        self.set(key, id, 0);
-        let holder = self.holders.get_mut(&key)?;
-        let part = holder.shares.remove(&id);
-        if holder.shares.is_empty() {
-            self.holders.remove(&key);
-        }
-        part
-    }
-
-    /// Ends the largest request of whoever has the most, if that is more than
-    /// `own`.
-    fn make_room(&mut self, own: usize) -> bool {
-        let Some((total, key)) = self.order.last().copied() else {
-            return false;
-        };
-        let shares = self.holders.get(&key).map(|holder| &holder.shares);
-        let largest = shares.and_then(|s| s.iter().max_by_key(|(_, part)| part.length));
-        let Some(id) = largest.map(|(id, _)| *id) else {
-            return false;
-        };
-        if total <= own {
-            return false;
-        }
-        if let Some(part) = self.remove(key, id) {
-            (part.end)();
-        }
-        true
-    }
-}
-
-impl<K: Copy + Hash + Ord> Share<K> {
-    /// Makes room for `length` bytes in total. Nobody can use more than a
-    /// quarter.
-    pub fn grow(&mut self, length: usize) -> bool {
-        let size = self.memory.size;
-        let mut used = self.memory.used();
-        let Some(holder) = used.holders.get(&self.key) else {
-            return false;
-        };
-        let Some(part) = holder.shares.get(&self.id) else {
-            return false;
-        };
-        if length <= part.length {
-            return true;
-        }
-        let more = length - part.length;
-        let own = holder.total + more;
-        if own > size / 4 {
-            return false;
-        }
-        while used.total + more > size {
-            if !used.make_room(own) {
-                return false;
-            }
-        }
-        used.set(self.key, self.id, length)
-    }
-}
-
-impl<K: Copy + Hash + Ord> Drop for Share<K> {
-    fn drop(&mut self) {
-        self.memory.used().remove(self.key, self.id);
     }
 }
 
@@ -314,8 +158,6 @@ impl<K: Clone + Eq + Hash, V> Pending<K, V> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
     #[test]
@@ -348,36 +190,6 @@ mod tests {
         assert!(!known.contains("ben", place(1)));
         let entries = known.entries.lock().unwrap();
         assert_eq!((entries.by_name.len(), entries.order.len()), (2, 2));
-    }
-
-    #[test]
-    fn nobody_uses_all_the_memory() {
-        let memory = Memory::new(1000);
-        let ended = Arc::new(AtomicUsize::new(0));
-        let enter = |key: usize| {
-            let ended = ended.clone();
-            memory.enter(key, move || {
-                ended.fetch_add(1, Ordering::Relaxed);
-            })
-        };
-        let mut alone = enter(1);
-        assert!(alone.grow(250) && !alone.grow(251) && !enter(1).grow(1));
-        // Many work together and take as much as they get.
-        let mut greedy: Vec<_> = (2..5).map(enter).collect();
-        assert!(greedy.iter_mut().all(|share| share.grow(250)));
-        assert_eq!(memory.used().total, 1000);
-        // Others get the same as each of them.
-        let mut small = enter(9);
-        assert!(small.grow(200));
-        assert_eq!(ended.load(Ordering::Relaxed), 1);
-        let mut more: Vec<_> = (10..30).map(enter).collect();
-        assert!(more.iter_mut().all(|share| share.grow(40)));
-        assert!(memory.used().total <= 1000);
-        // Whoever was ended gets nothing, and the largest cannot grow.
-        assert!(!greedy.iter_mut().any(|share| share.grow(251)));
-        drop((alone, greedy, small, more));
-        let used = memory.used();
-        assert!(used.total == 0 && used.holders.is_empty() && used.order.is_empty());
     }
 
     #[test]

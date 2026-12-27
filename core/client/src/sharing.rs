@@ -73,9 +73,17 @@ pub(crate) fn verify_deletions(statements: &[api::Bytes]) -> Vec<AccountDeletion
     statements.iter().filter_map(verify).collect()
 }
 
-pub(crate) fn is_deleted(deleted: &[AccountDeletion], user_id: &Id, fingerprint: &Hash) -> bool {
+pub(crate) fn find_deletion<'a>(
+    deleted: &'a [AccountDeletion],
+    user_id: &Id,
+    fingerprint: &Hash,
+) -> Option<&'a AccountDeletion> {
     let mut deleted = deleted.iter();
-    deleted.any(|d| d.user_id == *user_id && d.signer == *fingerprint)
+    deleted.find(|d| d.user_id == *user_id && d.signer == *fingerprint)
+}
+
+pub(crate) fn is_deleted(deleted: &[AccountDeletion], user_id: &Id, fingerprint: &Hash) -> bool {
+    find_deletion(deleted, user_id, fingerprint).is_some()
 }
 
 fn is_recent(deletion: &AccountDeletion, now: u64) -> bool {

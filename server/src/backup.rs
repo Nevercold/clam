@@ -4,14 +4,14 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use ed25519_dalek::SigningKey;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::Server as Opaque;
 use vault_protocol as api;
@@ -23,6 +23,11 @@ use crate::{Database, Error, accounts, db, organizations, vaults};
 
 const PREFIX: &str = "vault-";
 const SUFFIX: &str = ".db.age";
+/// The last backup that did not pass the checks. It is no backup by its name,
+/// so that nobody relies on it, and there is only one.
+const FAILED: &str = "failed.db.age";
+/// More than signatures and checksums need.
+const MAX_SMALL_FILE: u64 = 4096;
 const DAY: i64 = 24 * 60 * 60;
 /// The owner may have taken emergency access back after the backup. After a
 /// restore, they have at least this long to notice a request. Their devices
@@ -59,31 +64,56 @@ impl Signer {
     }
 }
 
-/// Signers of the backups that this server or those before it have made.
-pub(crate) fn known_signers(connection: &Connection) -> Result<Vec<api::Hash>, Error> {
-    let mut signers = vec![Signer::load(connection)?.fingerprint()];
-    let old: Option<Vec<u8>> = connection
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'old_backup_signers'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let (old, _) = old.as_deref().unwrap_or_default().as_chunks::<32>();
-    signers.extend(old.iter().map(|signer| api::Hash::from(*signer)));
-    Ok(signers)
-}
-
 /// Lets a restored server sign with a new key.
 fn replace_signer(connection: &Connection) -> Result<(), Error> {
-    let known = known_signers(connection)?;
-    let known: Vec<u8> = known.iter().flat_map(|signer| signer.0).collect();
     connection.execute(
-        "INSERT OR REPLACE INTO meta (key, value)
-         VALUES ('old_backup_signers', ?1), ('backup_key', ?2)",
-        params![known, random::<32>()?],
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('backup_key', ?1)",
+        [random::<32>()?],
     )?;
     Ok(())
+}
+
+/// Creates a file for writing. Whoever can write to the directory must not be
+/// able to lead this server to another file with a link.
+fn new_file(path: &Path) -> Result<File, Error> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true).mode(0o600);
+    Ok(options.open(path)?)
+}
+
+/// Writes a small file next to a backup.
+fn write(path: &Path, contents: &[u8]) -> Result<(), Error> {
+    let unfinished = path.with_file_name("part.tmp");
+    let mut file = new_file(&unfinished)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(fs::rename(&unfinished, path)?)
+}
+
+/// Opens a file in a directory that others may be able to change. It is no link,
+/// and nothing that never ends or makes the server wait.
+fn open_file(path: &Path) -> Result<File, Error> {
+    let mut options = File::options();
+    options.read(true);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let describe = |e| other(format!("{} cannot be read: {e}", path.display()));
+    let file = options.open(path).map_err(describe)?;
+    if !file.metadata()?.is_file() {
+        return Err(other(format!("{} is not a file", path.display())));
+    }
+    Ok(file)
+}
+
+fn read_small(path: &Path) -> Result<Vec<u8>, Error> {
+    let mut contents = Vec::new();
+    open_file(path)?
+        .take(MAX_SMALL_FILE)
+        .read_to_end(&mut contents)?;
+    Ok(contents)
 }
 
 /// What a backup needs before anyone believes it.
@@ -99,14 +129,13 @@ pub enum Trust {
 /// Checks who has made a backup, and that it has the name it got then.
 /// Otherwise an old one could take the place of a newer one. Returns the hash
 /// that the file must have.
-fn signed_hash(backup: &Path, signers: &[api::Hash]) -> Result<Hash, Error> {
-    let signature = signature_path(backup);
-    let signature = fs::read(&signature)
-        .map_err(|e| other(format!("{} cannot be read: {e}", signature.display())))?;
-    let signed = Signed::decode(&signature)?;
+fn signed_hash(backup: &Path, expected: &api::Hash) -> Result<Hash, Error> {
+    let signed = Signed::decode(&read_small(&signature_path(backup))?)?;
     let (payload, signer) = signed.verify(Kind::Backup)?;
-    if !signers.contains(&signer.into()) {
-        return Err(other("another server has signed this backup"));
+    if signer != expected.0 {
+        return Err(other(
+            "another server has signed this backup, or this one before it was restored",
+        ));
     }
     let [version, time, file] = Value::decode(payload)?.fields()?;
     if version.uint()? != 1 {
@@ -120,18 +149,24 @@ fn signed_hash(backup: &Path, signers: &[api::Hash]) -> Result<Hash, Error> {
     Ok(file.fixed()?)
 }
 
-/// Hashes what is read from a file.
+/// Hashes what is read from a file or written to it.
 struct Hashing {
     file: File,
     hasher: Sha256,
 }
 
 impl Hashing {
-    fn open(path: &Path) -> Result<Self, Error> {
-        Ok(Hashing {
-            file: File::open(path)?,
+    fn new(file: File) -> Self {
+        Hashing {
+            file,
             hasher: Sha256::new(),
-        })
+        }
+    }
+
+    /// Makes sure that everything is on the disk, and returns its hash.
+    fn close(self) -> Result<Hash, Error> {
+        self.file.sync_all()?;
+        Ok(self.hasher.finalize().into())
     }
 
     /// Reads the rest and returns the hash of everything.
@@ -149,12 +184,27 @@ impl Read for Hashing {
     }
 }
 
-/// Writes a consistent copy of the database.
-pub(crate) fn snapshot(database: &Database, path: &Path) -> Result<(), Error> {
-    db::create_private(path)?;
-    let path = path.to_str().ok_or_else(|| other("path is not UTF-8"))?;
-    database.0.execute("VACUUM INTO ?1", [path])?;
-    Ok(())
+impl Write for Hashing {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buffer)?;
+        self.hasher.update(buffer.get(..n).unwrap_or_default());
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Writes a consistent copy of the database next to it. It is not encrypted, so
+/// it must not be where the backups are.
+pub(crate) fn snapshot(database: &Database) -> Result<PathBuf, Error> {
+    let original = database.0.path().ok_or_else(|| other("no database file"))?;
+    let path = Path::new(original).with_extension("snapshot");
+    drop(new_file(&path)?);
+    let name = path.to_str().ok_or_else(|| other("path is not UTF-8"))?;
+    database.0.execute("VACUUM INTO ?1", [name])?;
+    Ok(path)
 }
 
 /// Checks that a snapshot is complete and can be used.
@@ -216,37 +266,37 @@ pub(crate) fn problem(
 
 /// Tests a snapshot and encrypts it into `directory`.
 pub(crate) fn create(
-    snapshot: impl FnOnce(&Path) -> Result<(), Error>,
+    snapshot: impl FnOnce() -> Result<PathBuf, Error>,
     directory: &Path,
     recipient: &str,
     signer: &Signer,
     now: i64,
 ) -> Result<PathBuf, Error> {
     let recipient = age::pq::Recipient::from_str(recipient).map_err(other)?;
-    fs::create_dir_all(directory)?;
-    let plain = directory.join("snapshot.tmp");
+    let mut directories = DirBuilder::new();
+    directories.recursive(true).mode(0o700).create(directory)?;
     let encrypted = directory.join("backup.tmp");
-    let target = directory.join(format!("{PREFIX}{now}{SUFFIX}"));
-    let _ = fs::remove_file(&plain);
+    let plain = snapshot()?;
     let result = (|| {
-        snapshot(&plain)?;
-        // Better a backup that needs a closer look than none.
         let checked = check(&plain);
         let recipients = std::iter::once(&recipient as &dyn age::Recipient);
         let mut writer = age::Encryptor::with_recipients(recipients)
             .map_err(other)?
-            .wrap_output(File::create(&encrypted)?)?;
+            .wrap_output(Hashing::new(new_file(&encrypted)?))?;
         io::copy(&mut File::open(&plain)?, &mut writer)?;
-        writer.finish()?.sync_all()?;
-        fs::write(checksum_path(&target), checksum(&encrypted)?)?;
-        // Without a signature, it never takes the place of a good one.
-        if checked.is_ok() {
-            let signature = signer.sign(now, file_hash(&encrypted)?);
-            fs::write(signature_path(&target), signature)?;
+        // Exactly what was written, even if someone has replaced the file.
+        let hash = writer.finish()?.close()?;
+        if let Err(error) = checked {
+            // Better one that needs a closer look than none.
+            let target = directory.join(FAILED);
+            fs::rename(&encrypted, &target)?;
+            let target = target.display();
+            return Err(other(format!("{target} cannot be restored: {error}")));
         }
+        let target = directory.join(format!("{PREFIX}{now}{SUFFIX}"));
+        write(&checksum_path(&target), hex(&hash).as_bytes())?;
+        write(&signature_path(&target), &signer.sign(now, hash))?;
         fs::rename(&encrypted, &target)?;
-        let describe = |e| other(format!("{} cannot be restored: {e}", target.display()));
-        checked.map_err(describe)?;
         Ok(target)
     })();
     let _ = fs::remove_file(&plain);
@@ -262,21 +312,18 @@ fn signature_path(backup: &Path) -> PathBuf {
     backup.with_extension("age.sig")
 }
 
-fn checksum(path: &Path) -> Result<String, Error> {
-    let digest = file_hash(path)?;
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn file_hash(path: &Path) -> Result<Hash, Error> {
-    Hashing::open(path)?.finish()
+fn hex(hash: &Hash) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Reads a backup back and compares it with the checksum from its creation.
-pub fn check_stored(backup: &Path) -> Result<(), Error> {
-    if fs::read_to_string(checksum_path(backup))?.trim() == checksum(backup)? {
-        Ok(())
+/// Returns its hash.
+pub fn check_stored(backup: &Path) -> Result<Hash, Error> {
+    let hash = Hashing::new(open_file(backup)?).finish()?;
+    if read_small(&checksum_path(backup))?.trim_ascii() == hex(&hash).as_bytes() {
+        Ok(hash)
     } else {
-        Err(other(format!("{} is damaged", backup.display())))
+        Err(other("the file is damaged"))
     }
 }
 
@@ -313,14 +360,14 @@ pub fn list(directory: &Path) -> Result<Vec<(i64, PathBuf)>, Error> {
 /// weeks and 12 months that have one, and removes the rest. A month has 30 days
 /// here.
 ///
-/// Files that are damaged, that none of the `signers` has signed, or that claim
-/// to be from the future, neither count nor get removed. Otherwise they could
-/// take the place of good ones.
-pub fn prune(directory: &Path, signers: &[api::Hash]) -> Result<(), Error> {
+/// Files that are damaged, that someone else than `signer` has signed, or that
+/// claim to be from the future, neither count nor get removed. Otherwise they
+/// could take the place of good ones. That includes those from before a restore,
+/// because others may know the key from then.
+pub fn prune(directory: &Path, signer: &api::Hash) -> Result<(), Error> {
     let check = |path: &Path| {
-        let expected = signed_hash(path, signers)?;
-        check_stored(path)?;
-        if file_hash(path)? == expected {
+        let expected = signed_hash(path, signer)?;
+        if check_stored(path)? == expected {
             Ok(())
         } else {
             Err(other("the signature belongs to another file"))
@@ -369,10 +416,10 @@ pub fn decrypt(
     target: &Path,
 ) -> Result<(), Error> {
     let expected = match trust {
-        Trust::Signer(signer) => Some(signed_hash(backup, &[*signer])?),
+        Trust::Signer(signer) => Some(signed_hash(backup, signer)?),
         // Whoever asks for this has overlooked it, or someone has replaced the
         // backup.
-        Trust::Anyone if signature_path(backup).exists() => {
+        Trust::Anyone if fs::symlink_metadata(signature_path(backup)).is_ok() => {
             return Err(other("this backup is signed, so its signer is needed"));
         }
         Trust::Anyone => None,
@@ -384,7 +431,7 @@ pub fn decrypt(
         .find(|line| line.starts_with("AGE-SECRET-KEY-PQ-"))
         .ok_or_else(|| other("no post-quantum age identity found"))?;
     let identity = age::pq::Identity::from_str(identity).map_err(other)?;
-    let mut input = Hashing::open(backup)?;
+    let mut input = Hashing::new(open_file(backup)?);
     let mut reader = age::Decryptor::new(&mut input)
         .map_err(other)?
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
@@ -470,8 +517,18 @@ pub fn restore(
 mod tests {
     use super::*;
 
-    fn check_signature(backup: &Path, signers: &[api::Hash]) -> Result<(), Error> {
-        if signed_hash(backup, signers)? == file_hash(backup)? {
+    use std::os::unix::fs::symlink;
+
+    fn file_hash(path: &Path) -> Result<Hash, Error> {
+        Hashing::new(open_file(path)?).finish()
+    }
+
+    fn checksum(path: &Path) -> Result<String, Error> {
+        Ok(hex(&file_hash(path)?))
+    }
+
+    fn check_signature(backup: &Path, signer: &api::Hash) -> Result<(), Error> {
+        if signed_hash(backup, signer)? == file_hash(backup)? {
             Ok(())
         } else {
             Err(other("another file"))
@@ -486,7 +543,7 @@ mod tests {
     fn backups_name_who_made_them() {
         let directory = tempfile::tempdir().unwrap();
         let path = |time: i64| directory.path().join(format!("{PREFIX}{time}{SUFFIX}"));
-        let trust = [signer(1).fingerprint()];
+        let trust = signer(1).fingerprint();
         fs::write(path(1), "contents").unwrap();
         assert!(check_signature(&path(1), &trust).is_err());
 
@@ -544,7 +601,7 @@ mod tests {
         let other_name = directory.join(format!("{PREFIX}+{}{SUFFIX}", start + 300 * DAY));
         fs::write(&other_name, "x").unwrap();
         let link = directory.join(format!("{PREFIX}{}{SUFFIX}", start + 301 * DAY));
-        std::os::unix::fs::symlink(&other_name, &link).unwrap();
+        symlink(&other_name, &link).unwrap();
         assert!(
             list(directory)
                 .unwrap()
@@ -552,12 +609,108 @@ mod tests {
                 .all(|(_, path)| *path != link)
         );
 
-        let error = prune(directory, &[signer(1).fingerprint()]).unwrap_err();
+        let error = prune(directory, &signer(1).fingerprint()).unwrap_err();
         let error = error.to_string();
         assert!(error.contains("future") && error.contains("damaged"));
         assert!(error.contains("another server"), "{error}");
         assert!(good.iter().all(|path| path.exists()));
         assert!(damaged.exists() && forged.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn links_lead_to_no_other_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let (data, backups) = (directory.path().join("data"), directory.path().join("b"));
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&backups).unwrap();
+        let database = Database::open(&data.join("vault.db")).unwrap();
+        let precious = data.join("precious");
+        fs::write(&precious, "precious").unwrap();
+        // Whoever can write there knows all the names.
+        let names = [
+            "backup.tmp",
+            "part.tmp",
+            "snapshot.tmp",
+            "vault-5.db.age",
+            "vault-5.db.age.sig",
+            "vault-5.db.age.sha256",
+        ];
+        for name in names {
+            symlink(&precious, backups.join(name)).unwrap();
+        }
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        let signer = signer(1);
+        let create = |time| create(|| snapshot(&database), &backups, &recipient, &signer, time);
+        let backup = create(5).unwrap();
+        assert_eq!(fs::read(&precious).unwrap(), b"precious");
+        assert!(fs::symlink_metadata(&backup).unwrap().is_file());
+        check_signature(&backup, &signer.fingerprint()).unwrap();
+        // Nothing that is not encrypted was ever there or is left.
+        assert!(!data.join("vault.snapshot").exists());
+
+        let new = directory.path().join("new");
+        super::create(|| snapshot(&database), &new, &recipient, &signer, 6).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode;
+        assert_eq!(
+            mode(&fs::metadata(&new).unwrap().permissions()) & 0o777,
+            0o700
+        );
+        for file in fs::read_dir(&new).unwrap() {
+            let permissions = file.unwrap().metadata().unwrap().permissions();
+            assert_eq!(mode(&permissions) & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn strange_files_do_not_stop_the_server() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let good = store(directory, 20_000 * DAY);
+        let endless = [signature_path, checksum_path, |path: &Path| path.to_owned()];
+        for (day, path) in (1..).zip(endless) {
+            let path = path(&store(directory, (20_000 + day) * DAY));
+            fs::remove_file(&path).unwrap();
+            symlink("/dev/zero", &path).unwrap();
+        }
+        // A pipe that nobody writes to.
+        let pipe = signature_path(&store(directory, 20_010 * DAY));
+        fs::remove_file(&pipe).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let large = signature_path(&store(directory, 20_011 * DAY));
+        File::create(&large).unwrap().set_len(1 << 40).unwrap();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = directory.to_owned();
+        std::thread::spawn(move || {
+            let result = prune(&path, &signer(1).fingerprint());
+            sender.send(result.unwrap_err().to_string())
+        });
+        let error = receiver.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(error.unwrap().contains("is not a file"));
+        assert!(good.exists());
+    }
+
+    #[test]
+    fn failed_backups_do_not_pile_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Database::open(&directory.path().join("vault.db")).unwrap();
+        database.0.execute_batch("CREATE TABLE more (x)").unwrap();
+        let backups = directory.path().join("backups");
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        for time in 1..5 {
+            let result = create(
+                || snapshot(&database),
+                &backups,
+                &recipient,
+                &signer(1),
+                time,
+            );
+            assert!(result.unwrap_err().to_string().contains(FAILED));
+        }
+        let files: Vec<_> = fs::read_dir(&backups).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        assert!(list(&backups).unwrap().is_empty());
     }
 
     #[test]
@@ -567,7 +720,7 @@ mod tests {
         for day in 0..400 {
             store(directory.path(), start + day * DAY);
         }
-        prune(directory.path(), &[signer(1).fingerprint()]).unwrap();
+        prune(directory.path(), &signer(1).fingerprint()).unwrap();
         let days: Vec<i64> = list(directory.path())
             .unwrap()
             .iter()

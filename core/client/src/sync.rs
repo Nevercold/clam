@@ -8,7 +8,7 @@ use vault_state::{Genesis, Hash, Id, Role, Signed};
 
 use crate::client::now;
 use crate::store::Store;
-use crate::transport::{Transport, call};
+use crate::transport::{Transport, all_pages, call};
 use crate::vault::{ABOUT, Change, LocalVault, Prepared, Received, own_grant};
 use crate::{Client, Error, Person};
 
@@ -214,11 +214,15 @@ impl Client {
         id: &Hash,
         vault: Option<&LocalVault>,
     ) -> Result<api::VaultState, Error> {
-        self.call(&api::Pull {
-            vault_id: (*id).into(),
-            known: vault.map(|v| (*v.state.head()).into()),
-            list_number: vault.map_or(0, |v| v.state.members().number),
-        })
+        let known = vault.map_or(0, |v| v.state.members().number);
+        let fetch = |more: u64| {
+            self.call(&api::Pull {
+                vault_id: (*id).into(),
+                known: vault.map(|v| (*v.state.head()).into()),
+                list_number: known + more,
+            })
+        };
+        all_pages(fetch, |answer| (&mut answer.lists, answer.more))
     }
 
     fn open_vault(&mut self, id: &Hash, remote: &api::VaultState) -> Result<(), Error> {

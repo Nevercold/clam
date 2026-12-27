@@ -30,6 +30,9 @@ struct Open {
     addresses: Groups<IpAddr>,
     sites: Groups<IpAddr>,
     accounts: Groups<Account>,
+    account_sites: Groups<IpAddr>,
+    /// The accounts at each site.
+    by_site: HashMap<IpAddr, Groups<Account>>,
 }
 
 struct Place {
@@ -88,6 +91,11 @@ impl<K: Copy + Hash + Ord> Groups<K> {
     /// The oldest place of those who have the most.
     fn dispensable(&self) -> Option<u64> {
         self.order.last().map(|(_, id, _)| id.0)
+    }
+
+    /// Who has the most, and how many that are.
+    fn most(&self) -> Option<(usize, K)> {
+        self.order.last().map(|(count, _, key)| (*count, *key))
     }
 }
 
@@ -181,7 +189,19 @@ impl Open {
         if self.sites.count > reserved {
             self.sites.dispensable()
         } else {
+            self.dispensable_session()
+        }
+    }
+
+    /// Someone with many accounts is found by the site, and someone at many
+    /// sites by the account.
+    fn dispensable_session(&self) -> Option<u64> {
+        let (most, _) = self.accounts.most()?;
+        let (most_at_site, site) = self.account_sites.most()?;
+        if most >= most_at_site {
             self.accounts.dispensable()
+        } else {
+            self.by_site.get(&site)?.dispensable()
         }
     }
 
@@ -194,15 +214,26 @@ impl Open {
         }
         let (address, old) = (place.address, place.account.replace(account));
         self.leave(id, address, old);
+        let site = site(address);
         self.accounts.insert(account, id);
+        self.account_sites.insert(site, id);
+        self.by_site.entry(site).or_default().insert(account, id);
     }
 
     fn leave(&mut self, id: u64, address: IpAddr, account: Option<Account>) {
+        let site = site(address);
         if let Some(account) = account {
             self.accounts.remove(account, id);
+            self.account_sites.remove(site, id);
+            if let Some(accounts) = self.by_site.get_mut(&site) {
+                accounts.remove(account, id);
+                if accounts.count == 0 {
+                    self.by_site.remove(&site);
+                }
+            }
         } else {
             self.addresses.remove(address, id);
-            self.sites.remove(site(address), id);
+            self.sites.remove(site, id);
         }
     }
 
@@ -270,6 +301,7 @@ mod tests {
         assert!(open.places.is_empty() && open.addresses.ids.is_empty());
         assert!(open.sites.order.is_empty() && open.accounts.order.is_empty());
         assert_eq!(open.sites.count + open.accounts.count, 0);
+        assert!(open.account_sites.ids.is_empty() && open.by_site.is_empty());
     }
 
     #[test]
@@ -320,6 +352,18 @@ mod tests {
         assert_eq!(left(&many), 16);
         many[0].ended().await;
         assert!(is_open(&enter(&clients, "192.0.2.9")));
+    }
+
+    #[test]
+    fn many_accounts_do_not_replace_others() {
+        let clients = Arc::new(Clients::new(20, 20));
+        // The oldest ones, and only a few.
+        let honest: Vec<_> = (1..4).map(|n| session(&clients, "192.0.2.1", n)).collect();
+        let many: Vec<_> = (0..100)
+            .map(|n| session(&clients, "198.51.100.1", 100 + n))
+            .collect();
+        assert_eq!(left(&honest), 3);
+        assert!(left(&many) >= 13);
     }
 
     #[test]

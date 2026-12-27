@@ -405,7 +405,9 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 let _ = slow.read(&mut [0; 1]).await;
             }
-            assert!(start.elapsed() < Duration::from_secs(90));
+            // What fits into the buffers of the system counts as taken, but the
+            // whole answer would have more than an hour.
+            assert!(start.elapsed() < Duration::from_secs(600));
             tokio::time::resume();
         }
     }

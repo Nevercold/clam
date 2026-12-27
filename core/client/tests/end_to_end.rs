@@ -725,10 +725,15 @@ fn notifications_wait_for_the_relay() {
         for status in ["400 Bad Request", "500 Internal Server Error"] {
             let mut stream = listener.accept().unwrap().0;
             let mut request = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
+            let (mut line, mut length) = (String::new(), 0);
             while request.read_line(&mut line).unwrap() > 2 {
-                line.clear();
+                let line = std::mem::take(&mut line).to_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
             }
+            // Otherwise the connection could end before the answer arrives.
+            request.read_exact(&mut vec![0; length]).unwrap();
             write!(
                 stream,
                 "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
@@ -2081,6 +2086,11 @@ fn accounts_can_be_deleted() {
         Err(Error::WrongPassword)
     ));
 
+    // A statement that cannot be read does not hide those of others.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let add = "INSERT INTO deleted_users (id, statement) VALUES (?1, x'010203')";
+    database.execute(add, [own_id(&admin)]).unwrap();
+
     // The others notice, and keep what they had.
     admin.sync().unwrap();
     assert_eq!(organization(&admin).members.len(), 2);
@@ -2119,6 +2129,20 @@ fn unconfirmed_deletions_are_no_success() {
         Err(Error::DeletionUnconfirmed)
     ));
     hostile.behave();
+    // A refusal does not mean that the server has forgotten the statement.
+    let (mut eve, _) = register(&server, "eve@example.org");
+    let id = eve.create_organization("Example").unwrap();
+    let user = ada.find_person("ada@example.org").unwrap().user_id;
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let add = "INSERT INTO org_members (org_id, user_id, role) VALUES (?1, ?2, ?3)";
+    let owner = (id, user, OrgRole::Owner as i64);
+    database.execute(add, owner).unwrap();
+    assert!(matches!(
+        ada.delete_account(PASSWORD),
+        Err(Error::DeletionUnconfirmed)
+    ));
+    let remove = "DELETE FROM org_members WHERE user_id = ?1";
+    database.execute(remove, [user]).unwrap();
     // Nothing is lost here, and a new identity makes the statement worthless.
     let old = ada.fingerprint();
     ada.replace_identity(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
@@ -2752,6 +2776,14 @@ fn a_login_is_enough_with_a_key_server() {
         second.finish_key_login(&login, &callback),
         Err(Error::ChangedIdentity)
     ));
+    // Someone who has got the address later is not the same person.
+    provider.set_user("mallory", "bob@example.org");
+    let login = second.start_key_login().unwrap();
+    let callback = provider.browse(login.url());
+    assert!(matches!(
+        second.finish_key_login(&login, &callback),
+        Err(Error::ChangedIdentity)
+    ));
     provider.set_user("bob", "bob@example.org");
     let login = second.start_key_login().unwrap();
     let callback = provider.browse(login.url());
@@ -3308,6 +3340,8 @@ fn providers_manage_a_list_of_people() {
         r#"{"op": "replace", "path": "active", "value": 1}"#,
         r#"{"op": "replace", "path": "active", "value": "maybe"}"#,
         r#"{"op": "replace", "path": "userName", "value": " "}"#,
+        r#"{"op": "replace", "path": "userName", "value": "b\u200ben@example.org"}"#,
+        r#"{"op": "replace", "path": "externalId", "value": "x\u202e"}"#,
         &format!(r#"{{"op": "replace", "path": "userName", "value": "{long}"}}"#),
     ] {
         assert_eq!(patch(operation).0, 400, "{operation}");
@@ -3367,6 +3401,7 @@ fn forged_vault(
     };
     let share = Share::create(&server, bundle, vault, 2, Role::Write, &key).unwrap();
     let state = api::VaultState {
+        more: false,
         genesis: api::Bytes::default(),
         lists: Vec::new(),
         manifest: server
@@ -3918,6 +3953,8 @@ fn restored_servers_forget_requests_for_emergency_access() {
         Err(Error::Refused(ErrorCode::NotFound))
     ));
     // The owner may have taken it back since, so there is time to notice.
+    let accounts = Database::open(&server.database).unwrap();
+    assert!(accounts.release("ada@example.org").unwrap());
     b.request_emergency_access(&ada).unwrap();
     assert!(matches!(
         b.use_emergency_access(&ada),
@@ -3948,13 +3985,57 @@ fn emergency_access_that_was_taken_back_does_not_return() {
     server.restore(&backup);
     b.reconnect(PASSWORD, None).unwrap();
     sync(&mut b);
-    b.request_emergency_access(&ada).unwrap();
-    assert!(b.use_emergency_access(&ada).is_err());
+    // Nobody can refuse before the owner is back.
+    assert!(matches!(
+        b.request_emergency_access(&ada),
+        Err(Error::OwnerNotBack)
+    ));
     a.reconnect(PASSWORD, None).unwrap();
     sync(&mut a);
     sync(&mut b);
     assert!(b.emergency_offers().is_empty());
     assert!(matches!(b.use_emergency_access(&ada), Err(Error::NotFound)));
+}
+
+#[test]
+fn deleted_accounts_give_no_emergency_access_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (
+        Device {
+            directory: _a,
+            client,
+        },
+        _,
+    ) = register(&server, "ada@example.org");
+    let mut a = client;
+    let (mut b, _) = register(&server, "bob@example.org");
+    introduce(&mut a, &mut b);
+    let ada = b.find_person("ada@example.org").unwrap().user_id;
+    let bob = a.find_person("bob@example.org").unwrap().user_id;
+    let settings = EmergencySettings {
+        days: 0,
+        vaults: vec![a.home().unwrap()],
+    };
+    a.set_emergency_access(&bob, Some(settings)).unwrap();
+    let backup = server.back_up();
+    a.delete_account(PASSWORD).unwrap();
+
+    server.restore(&backup);
+    b.reconnect(PASSWORD, None).unwrap();
+    assert!(matches!(
+        b.request_emergency_access(&ada),
+        Err(Error::OwnerNotBack)
+    ));
+    // Even if the period had already ended.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let end = "UPDATE emergency SET requested_at = 0";
+    database.execute(end, []).unwrap();
+    assert!(b.use_emergency_access(&ada).is_err());
+
+    // The admin knows that the owner cannot come back.
+    let database = Database::open(&server.database).unwrap();
+    assert!(database.release("ada@example.org").unwrap());
+    b.use_emergency_access(&ada).unwrap();
 }
 
 #[test]
@@ -3974,11 +4055,92 @@ fn restored_servers_sign_with_a_new_key() {
     server.restore(&backup);
     let new = server.app.backup_signer();
     assert_ne!(new, old);
-    assert_eq!(server.app.known_signers(), [new, old]);
+    // Others may know the old key, so what it has signed neither takes the place
+    // of new backups nor gets removed.
     let directory = backup.0.parent().unwrap();
-    backup::prune(directory, server.app.known_signers()).unwrap();
-    assert!(backup::prune(directory, &[new]).is_err());
+    backup::prune(directory, &old).unwrap();
+    assert!(backup::prune(directory, &new).is_err());
     assert!(backup.0.exists());
+}
+
+#[test]
+fn chains_can_come_in_parts() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let [mut owner, mut admin, mut member] = team(&server);
+    let id = organization(&owner).id;
+    introduce(&mut owner, &mut member);
+    let work = owner.create_vault("Work").unwrap();
+    for role in [Role::Read, Role::Write, Role::Manage] {
+        owner.share_vault(&work, "cleo@example.org", role).unwrap();
+    }
+    let parts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = parts.clone();
+    hostile.change_answers(move |name, answer| {
+        let list = match name {
+            "organization/get" => "states",
+            "vault/pull" => "lists",
+            _ => return,
+        };
+        let Some(entries) = answer[list].as_array_mut().filter(|e| e.len() > 1) else {
+            return;
+        };
+        entries.truncate(1);
+        answer["more"] = true.into();
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    sync(&mut member);
+    let shared = member.vaults().into_iter().find(|v| v.id == work);
+    assert_eq!(shared.unwrap().role, Role::Manage);
+    owner.rename_organization(&id, "Other").unwrap();
+    owner.rename_organization(&id, "Another").unwrap();
+    sync(&mut admin);
+    assert_eq!(organization(&admin).name, "Another");
+    assert!(parts.load(std::sync::atomic::Ordering::Relaxed) > 2);
+
+    // There is always more.
+    owner.rename_organization(&id, "Third").unwrap();
+    hostile.change_answers(|name, answer| {
+        if name == "organization/get" {
+            answer["more"] = true.into();
+        }
+    });
+    let report = admin.sync().unwrap();
+    assert!(!report.problems.is_empty());
+}
+
+#[test]
+fn emergency_contacts_have_no_address_on_the_server() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut a, _) = register(&server, "ada@example.org");
+    let (mut b, _) = register(&server, "ben@example.org");
+    introduce(&mut a, &mut b);
+    let ben = a.find_person("ben@example.org").unwrap().user_id;
+    let settings = EmergencySettings {
+        days: 1,
+        vaults: vec![a.home().unwrap()],
+    };
+    a.set_emergency_access(&ben, Some(settings)).unwrap();
+    // Whoever has the id of someone could put it in there.
+    a.sync().unwrap();
+    let emergency = hostile.call(&api::ListEmergency {}).unwrap();
+    assert_eq!(emergency.given.len(), 1);
+    assert!(emergency.given[0].user.email.is_empty());
+    assert_eq!(a.emergency_contacts()[0].person.email, "ben@example.org");
+
+    hostile.change_answers(|name, answer| {
+        if name == "emergency/list" {
+            for entry in answer["received"].as_array_mut().unwrap() {
+                entry["user"]["email"] = "a\u{200b}da@example.org".into();
+            }
+        }
+    });
+    b.sync().unwrap();
+    let offers = b.emergency_offers();
+    assert_eq!(offers[0].owner.email, "a\u{fffd}da@example.org");
 }
 
 #[test]

@@ -58,7 +58,7 @@ The message types are defined in `core/protocol`, which client and server share.
 - `account/credentials/finish` needs a fresh login. It contains all vault pushes that belong to the rotation, so either everything changes or nothing. If the password wrap differs from the stored one, all other sessions end and all wraps under the old `account_key` are deleted.
 - With the registration mode `organizations`, `register/finish` accepts the id of an invitation instead of a code, if the organization has an identity provider. An invitation for a single person works once.
 - `account/identity` needs a fresh login, and new registrations from `account/credentials/start`. It contains a new chain of account states and a replacement for every vault the user owns, together with the manifest that was copied. If the user owns other vaults or one of them has changed, the call fails with `conflict`. The new vaults take over the blobs they refer to, which were uploaded to the old ones. All other sessions end.
-- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, if the list names the identity that has signed it, and `organization/get` does the same for admins. The capability `account-deletion` in `/api/info` says that the server knows this call.
+- `account/delete` needs a fresh login. It fails with `forbidden` if the user is an owner of an organization. The server deletes the vaults the user owns for all members, everything else about the user, and emergency access in both directions. Lists of members that others have signed still contain the `user_id`. The server therefore keeps it and never accepts it for a new account. The email address is free again. Clients leave all organizations first, so that the keys get replaced. `statement` is the signed [statement](state-model.md#deleting-the-account) that the account was deleted. The server checks the signature and keeps it. `vault/members` returns those of everyone in the newest member list as `deleted`, if the list names the identity that has signed it, and `organization/get` does the same for admins. The capability `account-deletion-2` in `/api/info` says that the server knows this call and version 2 of the statement. Every answer but success leaves open whether the server has kept the statement, so clients tell the user that the deletion is not confirmed.
 - For unknown email addresses `login/start` returns a stable fake `user_id` and the current level. The login then fails in the second step like one with a wrong password.
 - `register/start` does not reveal whether a `user_id` is taken. The call then works with another id, so nobody can test the password of an account with it.
 - `reconcile/start` answers `forbidden` for unknown ids, like for accounts that are not `pending`.
@@ -92,6 +92,8 @@ The server stores the SHA-256 of the token.
 | `vault/members` | S | Key bundles of all members, without their addresses, and statements of those who have deleted their account |
 | `vault/blobs/put`, `vault/blobs/get`, `vault/blobs/missing` | S | Upload, download, check |
 | `changes` | S | Waits until something differs from the client's state |
+
+The member lists of a vault come in parts of about 4 MiB. If `more` is true, there are further ones, and nothing but `genesis` and `lists` is set. The client calls `vault/pull` again with the number of the last list as `list_number`, and only uses the answer when it has all of them. The same applies to the states in `organization/get` and `organization/preview` with `known`. A client stops with an error if a part with `more` is empty, or after 200 parts.
 
 ### Push
 
@@ -141,7 +143,7 @@ The messages are defined in [keys](keys.md#8-devices). The server only passes th
 | `emergency/request` | S | Called by the contact, starts the waiting period |
 | `emergency/refuse` | S | Called by the owner, ends the waiting period |
 
-The objects are defined in [keys](keys.md#10-emergency-access). The server checks the signature of the owner, that they own all the vaults, and that the period is at most 365 days. Replacing an object does not restart a waiting period.
+The objects are defined in [keys](keys.md#10-emergency-access). The server checks the signature of the owner, that they own all the vaults, and that the period is at most 365 days. Replacing an object does not restart a waiting period. The address of a contact is empty in `given`, because anyone can enter the `user_id` of someone else there. Clients show the one that the user has verified.
 
 After the period, the contact can call `vault/pull` and `vault/blobs/get` for the vaults in the object until the owner refuses or deletes the access.
 
@@ -196,7 +198,7 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 | Open `changes` calls per user | 50 |
 | Unknown tokens per network | 300 per minute. After that, the server looks up one token after the other for the network, so valid ones still work |
 | Memory for calls with a session and their answers | 1 GiB, and a quarter of it for one user |
-| Memory for calls without a session | 512 MiB, and a quarter of it for one network |
+| Memory for calls without a session | 512 MiB, and a quarter of it for one network. This includes the answers until they have been sent |
 | Hashes in one list of blobs | 200,000 |
 | Open connections, or open requests behind a proxy | 10,000. Without a session, 500 for a client address |
 | Time for the headers of a request | 60 seconds |
@@ -206,9 +208,11 @@ The handle is the address, encrypted with a key that only the relay has. It has 
 
 IPv6 addresses count as the same client if their first 64 bits are the same, and as the same network if their first 48 bits are. An IPv4 address is a network of its own.
 
-A new connection always gets a place. If an address already has 500 without a session, the new one takes the place of the oldest one. If all are in use, the server ends the oldest one of the network that has the most. A fifth of the places is only for connections without a session. If more than the rest have one, the user with the most loses their oldest one.
+A new connection always gets a place. If an address already has 500 without a session, the new one takes the place of the oldest one. If all are in use, the server ends the oldest one of the network that has the most. A fifth of the places is only for connections without a session. If more than the rest have one, the user or the network with the most loses the oldest one, whichever has more. For a network, that is one of its user with the most.
 
-When the memory is full, the server ends the largest call of whoever uses the most. A call that would make its own user the one with the most fails with `too_many_requests`.
+When the memory is full, the server ends the largest call of the user or the network that uses the most, whichever uses more. For a network, that is the one of its user who uses the most. A call that would make its own user or network the one with the most fails with `too_many_requests`.
+
+Names from SCIM and email addresses with control characters or characters that change the direction of text or are invisible are refused.
 
 `vault/blobs/get` refuses a list that names the same blob twice.
 
@@ -222,7 +226,7 @@ Restoring a backup sets all accounts to `pending` and deletes all sessions. Logi
 
 An account that was deleted after the backup comes back as `pending`. Nobody can use it unless one of its devices still has the account and shows its state.
 
-A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, and lets contacts wait for at least 7 days until the owner has set the access again. It forgets tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
+A backup can bring back what someone has ended since. The server therefore also forgets requests for emergency access, and lets contacts wait for at least 7 days until the owner has set the access again. Nobody gets emergency access to an account that is `pending` or `blocked`, and `emergency/request` fails with `forbidden`. The owner may have deleted the account after the backup, and then nobody could refuse. It forgets tokens for SCIM, logins at identity providers, invitations and requests to join organizations, invite codes and queued notifications. For 7 days, `organization/delete` and `vault/delete` for vaults of organizations fail with `forbidden`, because someone who was removed since may have a role again until a client has sent the newest states.
 
 The server signs its backups with a new key after a restore, because someone may have copied the old one from the old server.
 

@@ -19,7 +19,7 @@ use vault_state::{Hash, Id, OrgState, Organization, Signed};
 use crate::client::now;
 use crate::kit::{Kit, PasswordKind, Passwords};
 use crate::organizations::{LOGIN_REDIRECT, Link};
-use crate::transport::{Http, Transport, call};
+use crate::transport::{Http, Transport, all_pages, call};
 use crate::vault::{bytes, decode_all};
 use crate::{Client, Error, check_password};
 
@@ -223,10 +223,13 @@ impl ManagedSetup {
     /// the account already exists.
     pub fn start(link: &str) -> Result<ManagedSetup, Error> {
         let link = Link::parse(link)?;
-        let request = api::PreviewOrganization {
-            org_id: link.org_id.into(),
+        let server = Http::new(&link.server)?;
+        let fetch = |known| {
+            let org_id = link.org_id.into();
+            call(&server, None, &api::PreviewOrganization { org_id, known })
         };
-        let remote = match call(&Http::new(&link.server)?, None, &request) {
+        let remote = all_pages(fetch, |answer| (&mut answer.states, answer.more));
+        let remote = match remote {
             Err(Error::Refused(ErrorCode::NotFound)) => return Err(Error::NoKeyServer),
             result => result?,
         };
@@ -479,8 +482,9 @@ impl Client {
     /// Who this person is at the identity provider. Accounts from before this
     /// was noted do not have it.
     fn known_subject(&self, server: &KeyServer) -> Option<String> {
+        let (id, _) = self.key_server_record()?;
         let mut records = self.records(RECORD_TYPE);
-        let (_, item) = records.next()?;
+        let (_, item) = records.find(|(other, _)| **other == id)?;
         let is_same = item.text("issuer") == Some(&server.issuer);
         let subject = item.text("subject").filter(|_| is_same);
         subject.map(str::to_owned)
@@ -530,12 +534,11 @@ impl Client {
         // if the organization has moved to another key server. The address at
         // the identity provider can be another one than that of the account.
         let is_own = |email: &String| is_same_person(email, self.email());
-        let is_same = match &access.account {
-            Some(account) => is_own(&account.email),
-            None => {
-                self.known_subject(&access.ticket.server).as_ref() == Some(&access.subject)
-                    || access.email.as_ref().is_some_and(is_own)
-            }
+        let is_same = match (self.known_subject(&access.ticket.server), &access.account) {
+            // An address can belong to someone else later.
+            (Some(subject), _) => subject == access.subject,
+            (None, Some(account)) => is_own(&account.email),
+            (None, None) => access.email.as_ref().is_some_and(is_own),
         };
         if !is_same {
             return Err(Error::ChangedIdentity);

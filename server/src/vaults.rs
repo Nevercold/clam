@@ -527,6 +527,19 @@ pub(crate) fn pull(
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
 
+    let mut query = tx.prepare(
+        "SELECT data FROM member_lists WHERE vault_id = ?1 AND number > ?2 ORDER BY number",
+    )?;
+    let (lists, more) = db::page(&mut query, params![vault_id, request.list_number as i64])?;
+    if more {
+        return Ok(api::VaultState {
+            genesis: genesis.into(),
+            lists,
+            more,
+            ..Default::default()
+        });
+    }
+
     let headers: HashMap<Hash, Manifest> = headers(tx, &vault_id)?
         .iter()
         .map(|payload| Ok((hash(Kind::Manifest, payload), Manifest::decode(payload)?)))
@@ -542,14 +555,6 @@ pub(crate) fn pull(
         .map(|header| header.encode().into())
         .collect();
 
-    let mut query = tx.prepare(
-        "SELECT data FROM member_lists WHERE vault_id = ?1 AND number > ?2 ORDER BY number",
-    )?;
-    let lists = query
-        .query_map(params![vault_id, request.list_number as i64], |row| {
-            row.get(0).map(api::Bytes)
-        })?
-        .collect::<Result<_, _>>()?;
     let mut query = tx
         .prepare("SELECT key_epoch, kind, data FROM grants WHERE vault_id = ?1 AND user_id = ?2")?;
     let grants = query
@@ -569,6 +574,7 @@ pub(crate) fn pull(
     let mut state = api::VaultState {
         genesis: genesis.into(),
         lists,
+        more,
         manifest: manifest.into(),
         headers: missing,
         item_list: item_list.into(),

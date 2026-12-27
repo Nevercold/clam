@@ -1,6 +1,6 @@
 //! Access for a contact after a waiting period.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::EmergencyAccess;
 use vault_protocol as api;
@@ -30,9 +30,11 @@ fn entries(tx: &Transaction, query: &str, user_id: &Id) -> Result<Vec<api::Emerg
 }
 
 pub(crate) fn list(tx: &Transaction, user_id: &Id) -> Result<api::Emergency, Error> {
+    // Anyone can put the id of someone else in an entry, so it is not a way to
+    // find out their address. Clients take that from the contacts.
     let given = entries(
         tx,
-        "SELECT id, email, key_bundle, data, requested_at, days
+        "SELECT id, '', key_bundle, data, requested_at, days
          FROM emergency JOIN users ON id = contact_id WHERE owner_id = ?1 ORDER BY id",
         user_id,
     )?;
@@ -112,6 +114,18 @@ pub(crate) fn request(
     session: &Session,
     request: api::RequestEmergency,
 ) -> Result<api::Empty, Error> {
+    // After a restore, nobody knows yet whether the owner still has the account
+    // and could refuse.
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM emergency JOIN users ON id = owner_id
+             WHERE owner_id = ?1 AND contact_id = ?2",
+            params![request.owner_id.0, session.user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let status = status.ok_or(ErrorCode::NotFound)?;
+    ensure(status == "active", ErrorCode::Forbidden)?;
     let is_new: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM emergency
             WHERE owner_id = ?1 AND contact_id = ?2 AND requested_at IS NULL)",
@@ -122,12 +136,11 @@ pub(crate) fn request(
         push::notify(tx, &request.owner_id.0)?;
     }
     // Asking again does not start the period again.
-    let found = tx.execute(
+    tx.execute(
         "UPDATE emergency SET requested_at = coalesce(requested_at, ?3)
          WHERE owner_id = ?1 AND contact_id = ?2",
         params![request.owner_id.0, session.user_id, now()],
     )?;
-    ensure(found == 1, ErrorCode::NotFound)?;
     Ok(api::Empty {})
 }
 
@@ -151,6 +164,7 @@ pub(crate) fn may_read(tx: &Transaction, vault_id: &Hash, user_id: &Id) -> Resul
             JOIN emergency_vaults USING (owner_id, contact_id)
             JOIN members ON members.vault_id = emergency_vaults.vault_id
                 AND members.user_id = owner_id AND members.role = ?4
+            JOIN users ON users.id = owner_id AND users.status = 'active'
             WHERE emergency_vaults.vault_id = ?1 AND contact_id = ?2
                 AND requested_at + days * ?5 <= ?3
          )",

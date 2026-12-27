@@ -13,6 +13,8 @@ use vault_protocol::{Hash, RegistrationMode};
 use vault_server::backup::Trust;
 use vault_server::{App, Config, Database, Error, backup, serve};
 
+const MAX_MAINTENANCE: Duration = Duration::from_secs(20 * 60 * 60);
+
 #[derive(Parser)]
 #[command(version, about = "Server for encrypted vaults")]
 struct Arguments {
@@ -244,8 +246,16 @@ fn back_up(app: &App, arguments: &BackupArguments) -> Result<PathBuf, Error> {
         .backup_recipient
         .as_deref()
         .ok_or_else(|| Error::Internal("no backup recipient configured".into()))?;
-    let path = app.back_up(directory, recipient)?;
-    backup::prune(directory, app.known_signers())?;
+    let created = app.back_up(directory, recipient);
+    // Also if it has failed, so that the others are still checked.
+    let pruned = backup::prune(directory, &app.backup_signer());
+    if created.is_err()
+        && let Err(error) = &pruned
+    {
+        tracing::error!("{error}");
+    }
+    let path = created?;
+    pruned?;
     Ok(path)
 }
 
@@ -270,10 +280,12 @@ async fn maintain(app: Arc<App>, arguments: BackupArguments) {
             }
             Ok::<(), Error>(())
         });
-        match task.await {
-            Ok(Ok(())) => {}
+        // Whatever happens to it, there has to be another one tomorrow.
+        match tokio::time::timeout(MAX_MAINTENANCE, task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => tracing::error!("maintenance failed: {error}"),
             Ok(Err(error)) => tracing::error!("maintenance failed: {error}"),
-            Err(error) => tracing::error!("maintenance failed: {error}"),
+            Err(_) => tracing::error!("maintenance takes too long"),
         }
     }
 }

@@ -1053,11 +1053,7 @@ impl Client {
         self.call(&api::DeleteAccount {
             statement: statement.encode().into(),
         })
-        .map_err(|error| match error {
-            // Became an owner after the last sync.
-            Error::Refused(ErrorCode::Forbidden) => Error::OwnsOrganization,
-            _ => Error::DeletionUnconfirmed,
-        })?;
+        .map_err(|_| Error::DeletionUnconfirmed)?;
         let is_forgotten = self.delete_stored_keys();
         self.clear()?;
         Ok(is_forgotten)

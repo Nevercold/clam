@@ -120,7 +120,9 @@ impl Client {
             .filter_map(|entry| {
                 let (access, signer) = read(entry).ok()?;
                 let owner = Person {
-                    email: entry.user.email.clone(),
+                    // Whoever offers it could have chosen something that looks
+                    // like another address.
+                    email: entry.user.email.replace(api::is_hidden, "\u{fffd}"),
                     user_id: entry.user.user_id.0,
                     fingerprint: signer,
                 };
@@ -271,8 +273,12 @@ impl Client {
 
     /// Starts the waiting period.
     pub fn request_emergency_access(&mut self, owner: &Id) -> Result<(), Error> {
-        self.call(&api::RequestEmergency {
+        let request = api::RequestEmergency {
             owner_id: (*owner).into(),
+        };
+        self.call(&request).map_err(|error| match error {
+            Error::Refused(ErrorCode::Forbidden) => Error::OwnerNotBack,
+            other => other,
         })?;
         self.sync_emergency()
     }
@@ -302,11 +308,7 @@ impl Client {
         // Everything is read before anything is created.
         let mut vaults = Vec::new();
         for ((id, epoch), key) in access.vaults.iter().zip(keys) {
-            let remote = self.call(&api::Pull {
-                vault_id: (*id).into(),
-                known: None,
-                list_number: 0,
-            })?;
+            let remote = self.pull(id, None)?;
             if verify_new(id, &remote, None, |_| false)?.genesis().owner != person.fingerprint {
                 return Err(Error::ChangedIdentity);
             }

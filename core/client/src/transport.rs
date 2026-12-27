@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig};
 use url::{Host, Url};
-use vault_protocol::{Call, ErrorCode, Failure, Hash, Info, MAX_BODY, RegisterPush};
+use vault_protocol::{Bytes, Call, ErrorCode, Failure, Hash, Info, MAX_BODY, RegisterPush};
 
 use crate::Error;
 
@@ -106,6 +106,37 @@ pub(crate) fn call<C: Call>(
     parse(status, &body)
 }
 
+/// Most parts of a list that are fetched. No server can keep a client busy
+/// forever.
+const MAX_PAGES: usize = 200;
+/// Servers allow 128 MiB for each account. Without a limit, they could fill the
+/// memory of the client.
+const MAX_PAGES_LENGTH: usize = 512 << 20;
+
+/// Fetches a list that comes in several parts. `fetch` gets how many entries are
+/// there already. `list` returns the entries of an answer, and whether there are
+/// more. The last answer has the complete list then.
+pub(crate) fn all_pages<T>(
+    fetch: impl Fn(u64) -> Result<T, Error>,
+    list: impl Fn(&mut T) -> (&mut Vec<Bytes>, bool),
+) -> Result<T, Error> {
+    let (mut entries, mut length) = (Vec::new(), 0);
+    for _ in 0..MAX_PAGES {
+        let mut answer = fetch(entries.len() as u64)?;
+        let (page, more) = list(&mut answer);
+        length += page.iter().map(|entry| entry.0.len()).sum::<usize>();
+        if length > MAX_PAGES_LENGTH || (more && page.is_empty()) {
+            break;
+        }
+        entries.append(page);
+        if !more {
+            *page = entries;
+            return Ok(answer);
+        }
+    }
+    Err(Error::Response)
+}
+
 /// Asks a relay for a handle for this device. See [`crate::Client::set_push`].
 pub fn push_handle(relay: &str, token: String, sandbox: bool) -> Result<String, Error> {
     let request = RegisterPush { token, sandbox };
@@ -132,8 +163,37 @@ fn parse<T: for<'de> serde::Deserialize<'de>>(status: u16, body: &[u8]) -> Resul
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lists_come_in_parts() {
+        let entry = |n: u64| Bytes(vec![n as u8]);
+        let answer = |known: u64, length: u64| {
+            let page = (known..length).take(2).map(entry).collect();
+            Ok::<(Vec<Bytes>, bool), Error>((page, known + 2 < length))
+        };
+        for length in 0..6 {
+            let (list, _) = all_pages(|known| answer(known, length), |a| (&mut a.0, a.1)).unwrap();
+            let expected: Vec<u8> = (0..length as u8).collect();
+            let list: Vec<u8> = list.into_iter().flat_map(|entry| entry.0).collect();
+            assert_eq!(list, expected);
+        }
+        let endless = all_pages(|_| answer(0, 9), |a| (&mut a.0, a.1));
+        assert!(matches!(endless, Err(Error::Response)));
+
+        for (entries, length, most) in [(0, 0, 1), (4, 32 << 20, 5)] {
+            let calls = std::cell::Cell::new(0);
+            let fetch = |_| {
+                calls.set(calls.get() + 1);
+                Ok((vec![Bytes(vec![0; length]); entries], true))
+            };
+            let result: Result<(Vec<Bytes>, bool), _> = all_pages(fetch, |a| (&mut a.0, a.1));
+            assert!(matches!(result, Err(Error::Response)));
+            assert_eq!(calls.get(), most);
+        }
+    }
 
     #[test]
     fn hybrid_key_exchange_is_offered_first() {

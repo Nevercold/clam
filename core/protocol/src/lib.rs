@@ -35,7 +35,7 @@ pub const MAX_HASHES: usize = 200_000;
 /// Most handles in one request to a relay.
 pub const MAX_PUSH: usize = 100;
 /// Capability of servers that know [`DeleteAccount`].
-pub const ACCOUNT_DELETION: &str = "account-deletion";
+pub const ACCOUNT_DELETION: &str = "account-deletion-2";
 /// Messages in one exchange between two devices.
 pub const PAIRING_STEPS: usize = 4;
 
@@ -433,10 +433,13 @@ pub struct Pull {
     pub list_number: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultState {
     pub genesis: Bytes,
     pub lists: Vec<Bytes>,
+    /// Whether there are more lists. Everything else comes with the last ones.
+    #[serde(default)]
+    pub more: bool,
     pub manifest: Bytes,
     pub headers: Vec<Bytes>,
     pub item_list: Bytes,
@@ -584,12 +587,18 @@ pub struct GetOrganization {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewOrganization {
     pub org_id: Hash,
+    /// Like in [`GetOrganization`].
+    #[serde(default)]
+    pub known: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationPreview {
     pub genesis: Bytes,
     pub states: Vec<Bytes>,
+    /// Like in [`Organization`].
+    #[serde(default)]
+    pub more: bool,
     pub approvals: Vec<Bytes>,
 }
 
@@ -599,10 +608,13 @@ pub struct OrgInvitationId {
     pub invitation_id: Id,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Organization {
     pub genesis: Bytes,
     pub states: Vec<Bytes>,
+    /// Whether there are more states. Everything else comes with the last ones.
+    #[serde(default)]
+    pub more: bool,
     /// Approvals of new root keys.
     pub approvals: Vec<Bytes>,
     /// For owners, a state with a new root key that is not published yet.

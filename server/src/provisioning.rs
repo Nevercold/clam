@@ -121,7 +121,9 @@ impl Person {
     /// Names of attributes don't depend on case. Unknown ones are ignored.
     fn set(&mut self, name: &str, value: &Value) -> Result<(), Failure> {
         let text = || match value.as_str() {
-            Some(text) if text.len() <= MAX_TEXT => Ok(text.trim()),
+            Some(text) if text.len() <= MAX_TEXT && !text.contains(api::is_hidden) => {
+                Ok(text.trim())
+            }
             _ => Err(Failure::Invalid),
         };
         match name.to_ascii_lowercase().as_str() {

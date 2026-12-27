@@ -2,9 +2,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, Statement, params};
 use sha2::{Digest, Sha256};
 use vault_crypto::opaque::Server as Opaque;
+use vault_protocol as api;
 
 use crate::Error;
 use crate::app::{now, random};
@@ -378,6 +379,27 @@ pub(crate) fn open_untrusted(path: &Path) -> Result<Connection, Error> {
     Ok(connection)
 }
 
+/// Answers have no more than this of a list of states. Clients ask for the rest.
+const PAGE: usize = 4 << 20;
+
+/// Reads entries until they are a page. Also returns whether there are more.
+pub(crate) fn page(
+    query: &mut Statement,
+    values: impl Params,
+) -> Result<(Vec<api::Bytes>, bool), Error> {
+    let mut rows = query.query(values)?;
+    let (mut entries, mut length) = (Vec::new(), 0);
+    while let Some(row) = rows.next()? {
+        let entry: Vec<u8> = row.get(0)?;
+        length += entry.len();
+        if length > PAGE && !entries.is_empty() {
+            return Ok((entries, true));
+        }
+        entries.push(entry.into());
+    }
+    Ok((entries, false))
+}
+
 /// Creates an empty file that only this user can read, if there is none.
 /// SQLite uses the same mode for the files next to it.
 pub(crate) fn create_private(path: &Path) -> Result<(), Error> {
@@ -495,6 +517,39 @@ pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Vec<u8>, Error>
         })
         .optional()?
         .ok_or_else(|| Error::Internal(format!("{key} is missing from the database")))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn long_lists_come_in_parts() {
+        let database = Connection::open_in_memory().unwrap();
+        let entry = PAGE as i64 / 3;
+        database
+            .execute_batch("CREATE TABLE list (n INTEGER, data BLOB)")
+            .unwrap();
+        for (n, length) in (1..).zip([entry, entry, entry, entry, 10, 3 * PAGE as i64, 10]) {
+            let insert = "INSERT INTO list VALUES (?1, zeroblob(?2))";
+            database.execute(insert, [n, length]).unwrap();
+        }
+        let mut query = database
+            .prepare("SELECT data FROM list WHERE n > ?1 ORDER BY n")
+            .unwrap();
+        let (mut known, mut pages) = (0, Vec::new());
+        loop {
+            let (entries, more) = page(&mut query, [known]).unwrap();
+            known += entries.len() as i64;
+            pages.push(entries.len());
+            if !more {
+                break;
+            }
+        }
+        // One that is too large alone still gets through.
+        assert_eq!(pages, [3, 2, 1, 1]);
+    }
 }
 
 #[cfg(test)]

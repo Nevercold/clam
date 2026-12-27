@@ -61,7 +61,9 @@ Clients offer the hybrid key exchange `X25519MLKEM768` first. Use a proxy that s
 
 ## Backups
 
-The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future and those that this server has not signed. The log names them every day until you move them away. A backup that could not be restored has no signature either. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
+The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future and those that this server has not signed since the last restore. The log names them every day until you move them away. So after a restore, move the older backups to another place and keep them there. Only the user of the server can open the directory.
+
+The server first makes a copy of the database next to it, encrypts it and deletes the copy again, so the volume of the database needs as much free space as the database has. If a new backup could not be restored, it is only kept as `failed.db.age`, without a signature, until the next one fails. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
 
 Check from time to time that you can decrypt a backup. This needs the private key, so do it on your own machine:
 
@@ -83,7 +85,7 @@ If someone had access to the old server, they could also sign backups with its k
 
 After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`.
 
-The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again and wait for at least 7 days, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them.
+The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again and wait for at least 7 days, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them. Their contacts get no emergency access either, because nobody is left who could refuse. This applies to everyone who has not connected since the restore. If a contact needs the access because the owner cannot connect anymore, find out what has happened and run `vault-server release <email>` for the owner. The contact can then ask for it.
 
 People who were removed from an organization after the backup are members again until a device of another member has connected. A former admin could use that to publish changes first, and the server cannot tell who is right. If you run organizations, only let their owners reach the server at first, for example with a rule in the proxy, and open it for everyone when their devices have synced. Organizations and their vaults therefore cannot be deleted for 7 days after a restore.
 

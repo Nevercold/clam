@@ -417,6 +417,8 @@ impl App {
     ) -> Result<api::LoginStarted, Error> {
         let email = normalize_email(&request.email)?;
         let client = (email.clone(), site(address));
+        // Counted here and not at the end, because the answer already shows
+        // whether a password is right.
         ensure(
             self.attempts_by_login.allow(client.clone())
                 && (self.known_logins.contains(&client.0, client.1)
@@ -699,7 +701,9 @@ pub(crate) fn deletions(
         let Some(statement) = statement else {
             continue;
         };
-        if verify_account_deletion(&Signed::decode(&statement)?)?.signer == fingerprint {
+        // One that cannot be read says nothing, but the others still count.
+        let deletion = Signed::decode(&statement).and_then(|s| verify_account_deletion(&s));
+        if deletion.is_ok_and(|deletion| deletion.signer == fingerprint) {
             statements.push(api::Bytes(statement));
         }
     }

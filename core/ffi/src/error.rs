@@ -79,6 +79,10 @@ pub enum VaultError {
     /// the account has to replace the identity.
     #[error("the server has not confirmed that the account is deleted")]
     DeletionUnconfirmed,
+    /// After a restore, the owner has to connect or the admin has to release
+    /// the account.
+    #[error("the server was restored and has not heard from the owner since")]
+    OwnerNotBack,
     #[error("the identity of this person has not been verified")]
     UnverifiedContact,
     #[error("the identity of this person has changed")]
@@ -120,6 +124,7 @@ impl From<Error> for VaultError {
             Error::KeyServerLogin => VaultError::KeyServerLogin,
             Error::KeysChanging => VaultError::KeysChanging,
             Error::DeletionUnconfirmed => VaultError::DeletionUnconfirmed,
+            Error::OwnerNotBack => VaultError::OwnerNotBack,
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
             Error::AccountFork
@@ -194,6 +199,7 @@ mod tests {
             Error::KeyServerLogin => VaultError::KeyServerLogin,
             Error::KeysChanging => VaultError::KeysChanging,
             Error::DeletionUnconfirmed => VaultError::DeletionUnconfirmed,
+            Error::OwnerNotBack => VaultError::OwnerNotBack,
             Error::NoKeyServer => VaultError::NoKeyServer,
             Error::Model(vault_model::Error::TooLarge) => VaultError::TooLarge,
             Error::InUse => VaultError::Other(_),

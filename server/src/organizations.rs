@@ -27,13 +27,8 @@ pub(crate) const REQUEST_LIFETIME: i64 = 8 * 24 * 60 * 60;
 
 /// Loads what was verified when it was stored.
 pub(crate) fn load(tx: &Transaction, org_id: &Hash) -> Result<Organization, Error> {
-    let genesis: Option<Vec<u8>> = tx
-        .query_row("SELECT genesis FROM orgs WHERE id = ?1", [org_id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    let genesis = Signed::decode(&genesis.ok_or(ErrorCode::NotFound)?)?;
-    let states = states(tx, org_id, 0)?
+    let genesis = Signed::decode(&genesis(tx, org_id)?.0)?;
+    let states = states(tx, org_id)?
         .iter()
         .map(|state| {
             let signed = Signed::decode(&state.0)?;
@@ -46,13 +41,40 @@ pub(crate) fn load(tx: &Transaction, org_id: &Hash) -> Result<Organization, Erro
     )?)
 }
 
-fn states(tx: &Transaction, org_id: &Hash, known: u64) -> Result<Vec<api::Bytes>, Error> {
+fn states(tx: &Transaction, org_id: &Hash) -> Result<Vec<api::Bytes>, Error> {
+    let mut query = tx.prepare("SELECT data FROM org_states WHERE org_id = ?1 ORDER BY number")?;
+    let rows = query.query_map([org_id], |row| row.get(0).map(api::Bytes))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The first states after `known`, and whether there are more.
+fn states_after(
+    tx: &Transaction,
+    org_id: &Hash,
+    known: u64,
+) -> Result<(Vec<api::Bytes>, bool), Error> {
     let mut query = tx
         .prepare("SELECT data FROM org_states WHERE org_id = ?1 AND number > ?2 ORDER BY number")?;
-    let rows = query.query_map(params![org_id, known as i64], |row| {
+    db::page(&mut query, params![org_id, known as i64])
+}
+
+fn newest_state(tx: &Transaction, org_id: &Hash) -> Result<OrgState, Error> {
+    let state: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT data FROM org_states WHERE org_id = ?1 ORDER BY number DESC LIMIT 1",
+            [org_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let signed = Signed::decode(&state.ok_or(ErrorCode::NotFound)?)?;
+    Ok(OrgState::decode(signed.verify(Kind::OrgState)?.0)?)
+}
+
+fn genesis(tx: &Transaction, org_id: &Hash) -> Result<api::Bytes, Error> {
+    let genesis = tx.query_row("SELECT genesis FROM orgs WHERE id = ?1", [org_id], |row| {
         row.get(0).map(api::Bytes)
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    });
+    genesis.optional()?.ok_or(ErrorCode::NotFound.into())
 }
 
 pub(crate) fn role(tx: &Transaction, org_id: &Hash, user_id: &Id) -> Result<OrgRole, Error> {
@@ -86,7 +108,7 @@ pub(crate) fn require(
 /// newest states.
 pub(crate) fn rebuild_members(tx: &Transaction) -> Result<Vec<String>, Error> {
     let rebuild = |org_id: &Hash, genesis: Vec<u8>| {
-        let states = states(tx, org_id, 0)?;
+        let states = states(tx, org_id)?;
         let approvals = approvals(tx, org_id)?;
         let organization = open(org_id, &api::Bytes(genesis), &states, &approvals)?;
         store_members(tx, organization.current())
@@ -408,10 +430,16 @@ pub(crate) fn get(
             role
         }
     };
-    let genesis: Vec<u8> =
-        tx.query_row("SELECT genesis FROM orgs WHERE id = ?1", [org_id], |row| {
-            row.get(0)
-        })?;
+    let genesis = genesis(tx, &org_id)?;
+    let (states, more) = states_after(tx, &org_id, request.known)?;
+    if more {
+        return Ok(api::Organization {
+            genesis,
+            states,
+            more,
+            ..Default::default()
+        });
+    }
     let proposal = if role == OrgRole::Owner {
         tx.query_row(
             "SELECT data FROM org_proposals WHERE org_id = ?1",
@@ -448,8 +476,9 @@ pub(crate) fn get(
         Vec::new()
     };
     Ok(api::Organization {
-        genesis: genesis.into(),
-        states: states(tx, &org_id, request.known)?,
+        genesis,
+        states,
+        more,
         approvals: approvals(tx, &org_id)?,
         proposal,
         users,
@@ -550,20 +579,22 @@ pub(crate) fn preview(
     request: api::PreviewOrganization,
 ) -> Result<api::OrganizationPreview, Error> {
     let org_id = request.org_id.0;
-    let organization = load(tx, &org_id)?;
-    let sso = organization.current().sso.as_ref();
+    // Anyone can ask, so only what is needed is read.
+    let sso = newest_state(tx, &org_id)?.sso;
     ensure(
         sso.is_some_and(|sso| sso.key_server.is_some()),
         ErrorCode::NotFound,
     )?;
-    let genesis: Vec<u8> =
-        tx.query_row("SELECT genesis FROM orgs WHERE id = ?1", [org_id], |row| {
-            row.get(0)
-        })?;
+    let (states, more) = states_after(tx, &org_id, request.known)?;
     Ok(api::OrganizationPreview {
-        genesis: genesis.into(),
-        states: states(tx, &org_id, 0)?,
-        approvals: approvals(tx, &org_id)?,
+        genesis: genesis(tx, &org_id)?,
+        states,
+        more,
+        approvals: if more {
+            Vec::new()
+        } else {
+            approvals(tx, &org_id)?
+        },
     })
 }
 

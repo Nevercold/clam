@@ -17,9 +17,10 @@ use zeroize::Zeroizing;
 
 use crate::client::now;
 use crate::key_server::{RECORD_TYPE, check_address};
-use crate::sharing::{is_deleted, looks_like, verify_bundle, verify_deletions};
+use crate::sharing::{find_deletion, is_deleted, looks_like, verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
+use crate::transport::all_pages;
 use crate::vault::{ABOUT, Change, LocalVault, bytes, decode_all};
 use crate::{Client, Error};
 
@@ -123,6 +124,9 @@ pub struct OrgPerson {
     /// Whether this person has deleted the account. Someone who may do that
     /// removes them with the next sync.
     pub deleted: bool,
+    /// When they signed that, in seconds since 1970. The server can hold a
+    /// statement back, so an old one may not be what they want anymore.
+    pub deleted_at: Option<u64>,
     /// Whether the server has another key of this person than the
     /// organization. See [`Client::invite_again`].
     pub has_new_identity: bool,
@@ -387,6 +391,7 @@ impl Client {
                 let state = org.state.current();
                 let deleted = verify_deletions(&org.data.deleted);
                 let members = state.members.iter().map(|m| {
+                    let deletion = find_deletion(&deleted, &m.user_id, &m.fingerprint);
                     let mut users = org.data.users.iter();
                     let user = users.find(|u| u.user_id.0 == m.user_id);
                     let mut people = contacts.iter().map(|contact| &contact.person);
@@ -407,7 +412,8 @@ impl Client {
                         fingerprint: m.fingerprint,
                         role: m.role,
                         deactivated: org.data.deactivated.contains(&m.user_id.into()),
-                        deleted: is_deleted(&deleted, &m.user_id, &m.fingerprint),
+                        deleted: deletion.is_some(),
+                        deleted_at: deletion.and_then(|deletion| deletion.time),
                         has_new_identity: user
                             .is_some_and(|user| verify_bundle(user, &m.fingerprint).is_err()),
                     }
@@ -421,6 +427,8 @@ impl Client {
                         expires_at: invitation.expires_at,
                     })
                 });
+                let expected = org.data.expected.iter();
+                let expected = expected.filter(|name| !name.contains(api::is_hidden));
                 OrganizationInfo {
                     id: *id,
                     name: state.name.clone(),
@@ -432,7 +440,7 @@ impl Client {
                     invitations: invitations.collect(),
                     sso: state.sso.clone(),
                     login_required: org.data.login_required,
-                    expected: org.data.expected.clone(),
+                    expected: expected.cloned().collect(),
                     provisioning: org.data.provisioning,
                 }
             })
@@ -539,11 +547,8 @@ impl Client {
                 return Ok(());
             }
         }
-        let remote = self.call(&api::GetOrganization {
-            org_id: (*id).into(),
-            known: known.map_or(0, |org| org.state.current().number),
-            invitation: None,
-        })?;
+        let number = known.map_or(0, |org| org.state.current().number);
+        let remote = self.fetch_organization(id, number, None)?;
         let states = decode_all(&remote.states)?;
         let approvals = decode_all(&remote.approvals)?;
         let (organization, genesis, mut all) = match known {
@@ -587,6 +592,23 @@ impl Client {
         self.organizations.insert(*id, org);
         self.update_vaults(id);
         Ok(())
+    }
+
+    /// Gets the states after `known` and everything else.
+    fn fetch_organization(
+        &self,
+        id: &Hash,
+        known: u64,
+        invitation: Option<api::Id>,
+    ) -> Result<api::Organization, Error> {
+        let fetch = |more| {
+            self.call(&api::GetOrganization {
+                org_id: (*id).into(),
+                known: known + more,
+                invitation,
+            })
+        };
+        all_pages(fetch, |answer| (&mut answer.states, answer.more))
     }
 
     fn refresh_organization(&mut self, id: &Hash) -> Result<(), Error> {
@@ -1202,11 +1224,8 @@ impl Client {
         if link.server != self.server().trim_end_matches('/') {
             return Err(Error::OtherServer);
         }
-        let remote = self.call(&api::GetOrganization {
-            org_id: link.org_id.into(),
-            known: 0,
-            invitation: Some(link.invitation_id.into()),
-        })?;
+        let invitation = Some(link.invitation_id.into());
+        let remote = self.fetch_organization(&link.org_id, 0, invitation)?;
         let organization = Organization::open(
             &link.org_id,
             &Signed::decode(&remote.genesis.0)?,

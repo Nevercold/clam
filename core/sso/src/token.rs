@@ -207,7 +207,7 @@ pub fn verify(token: &str, keys: &Keys, expected: &Expected) -> Result<Claims, E
     }
     let clean = |name: Option<String>| {
         let name = name?.trim().to_lowercase();
-        (!name.is_empty()).then_some(name)
+        (!name.is_empty() && !name.contains(vault_protocol::is_hidden)).then_some(name)
     };
     // Anyone could have entered it, unless the provider says otherwise.
     let is_verified = payload
@@ -315,6 +315,17 @@ mod tests {
         assert_eq!(claims.user_name.as_deref(), Some("ada"));
         assert_eq!(claims.expires_at, NOW + 300);
         assert_eq!(claims.logged_in_at, Some(NOW - 9));
+    }
+
+    #[test]
+    fn names_have_no_hidden_characters() {
+        let mut payload = payload();
+        payload["email"] = json!("a\u{200b}da@example.org");
+        let claims = Issuer::new().check(&payload).unwrap();
+        assert_eq!((claims.email.as_deref(), claims.name()), (None, "ada"));
+        payload["preferred_username"] = json!("ada\u{202e}");
+        let claims = Issuer::new().check(&payload).unwrap();
+        assert!(claims.user_name.is_none());
     }
 
     #[test]

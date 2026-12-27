@@ -126,6 +126,8 @@ pub struct OrganizationMember {
     pub is_deactivated: bool,
     /// Whether this person has deleted the account.
     pub is_deleted: bool,
+    /// When they confirmed that, in seconds since 1970.
+    pub deleted_at: Option<u64>,
     /// Whether this person has replaced their keys and needs a new invitation.
     pub has_new_keys: bool,
 }
@@ -195,6 +197,7 @@ pub(crate) fn organizations(client: &Client) -> Vec<Organization> {
                 is_self,
                 is_deactivated: member.deactivated,
                 is_deleted: member.deleted,
+                deleted_at: member.deleted_at,
                 has_new_keys: member.has_new_identity,
             }
         });
