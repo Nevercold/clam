@@ -479,7 +479,8 @@ impl World {
         }
         for person in 0..PEOPLE.len() {
             // Nobody knows about new devices that the first one has not heard
-            // of. They have to be set up again.
+            // of. They have to be set up again. What only they have is not
+            // checked here, people have to export it before.
             let known = self.devices[person][0].devices();
             self.devices[person].retain(|device| {
                 let own = device.devices().into_iter().find(|(_, own)| *own);
