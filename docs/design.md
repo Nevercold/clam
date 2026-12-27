@@ -237,6 +237,8 @@ A signed manifest per vault commits to the list of valid items with their revisi
 
 The extension needs biometrics. A wrap for those who have none, whose key expires after five minutes, is planned.
 
+Two limits of the editor: when the app locks, it forgets changes that are not saved, because nothing decrypted may stay behind. And fields with several lines, such as private keys, are visible while someone edits them, because the system only hides single lines.
+
 ### Autofill rules
 
 - The system decides which suggestions it shows above the keyboard. The app registers the address of each login for that, but it does not learn which page the suggestion is for. The rules below hold for the list that the extension shows.

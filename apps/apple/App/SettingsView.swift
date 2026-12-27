@@ -538,6 +538,11 @@ private struct NewKeysForm: View {
         if case .everything = reason { true } else { wasUnlocked }
     }
 
+    private var hasClosedOrganizations: Bool {
+        !model.snapshot.pendingOrganizations.isEmpty
+            || model.snapshot.organizations.contains { $0.loginRequired || $0.isDiverged }
+    }
+
     /// What the new password opens.
     private var kind: PasswordKind {
         if case .password(let kind) = reason { kind } else { model.snapshot.passwordKind }
@@ -587,6 +592,11 @@ private struct NewKeysForm: View {
                         )
                         Text("Your stored passwords may be known to someone else. Change the important ones afterwards.")
                     }
+                }
+                if !replacesIdentity, hasClosedOrganizations {
+                    Text(
+                        "This device can’t open all vaults of your organizations yet. Log in to them first, or someone may have to share these vaults with you again."
+                    )
                 }
                 if let message { ErrorLabel(message) }
             }

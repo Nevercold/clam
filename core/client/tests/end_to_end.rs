@@ -7113,6 +7113,89 @@ fn vaults_that_were_never_opened_get_new_keys_too() {
 }
 
 #[test]
+fn vaults_behind_a_login_get_new_keys_too() {
+    let provider = IdentityProvider::start();
+    let server = Server::with_issuers(RegistrationMode::Open, vec![provider.issuer.clone()]);
+    let [mut owner, mut ben, _cleo] = team(&server);
+    let id = organization(&owner).id;
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    ben.share_organization_vault(&vault, &own_id(&owner), Role::Manage)
+        .unwrap();
+    sync(&mut owner);
+    owner.set_sso(&id, Some(sso(&provider))).unwrap();
+
+    // The new device has to log in before it can see the vault.
+    let mut new = sign_in(&server, "ben@example.org", &ben.secret_key());
+    new.sync().unwrap();
+    assert!(organization(&new).login_required);
+    assert!(new.vaults().iter().all(|v| v.id != vault));
+    let device = other_device(&new);
+    new.remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let before = server.count(&epoch);
+    owner.reconnect(PASSWORD, None).unwrap();
+    sync(&mut owner);
+    provider.set_user("2", "ben@example.org");
+    log_in(&mut new, &provider, &id).unwrap();
+    new.sync().unwrap();
+    sync(&mut new);
+    assert_eq!(server.count(&epoch), before + 1);
+}
+
+#[test]
+fn own_copies_of_keys_survive_a_race() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let [mut owner, ben, _cleo] = team(&server);
+    let id = organization(&owner).id;
+    let vault = owner.create_organization_vault(&id, "Servers").unwrap();
+    owner
+        .share_organization_vault(&vault, &own_id(&ben), Role::Write)
+        .unwrap();
+    server.url = hostile.url.clone();
+    let mut second = sign_in(&server, "ben@example.org", &ben.secret_key());
+    sync(&mut second);
+    assert!(second.vaults().iter().any(|v| v.id == vault));
+
+    // The server does not offer the vault while the other device is removed.
+    let vault_id = serde_json::to_value(api::Hash::from(vault)).unwrap();
+    let hidden = vault_id.clone();
+    hostile.change_answers(move |name, answer| {
+        if name == "vault/list" {
+            let vaults = answer["vaults"].as_array_mut().unwrap();
+            vaults.retain(|head| head["vault_id"] != hidden);
+        }
+    });
+    let device = other_device(&second);
+    second
+        .remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let copies = format!(
+        "SELECT count(*) FROM grants JOIN users ON id = user_id
+         WHERE email = 'ben@example.org' AND vault_id = x'{hex}'"
+    );
+    assert_eq!(server.count(&copies), 0);
+
+    // Someone else is faster when it stores its copy again.
+    let mut is_first = true;
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/push" && request["vault_id"] == vault_id && is_first {
+            is_first = false;
+            add_login(&mut owner, &vault, "Router", "x");
+            sync(&mut owner);
+        }
+        forward(request)
+    });
+    second.sync().unwrap();
+    second.sync().unwrap();
+    assert_eq!(server.count(&copies), 1);
+    assert_eq!(titles(&second, &vault), ["Router"]);
+}
+
+#[test]
 fn hidden_organizations_do_not_cost_the_keys() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);

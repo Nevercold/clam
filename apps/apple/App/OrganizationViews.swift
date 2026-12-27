@@ -90,7 +90,7 @@ struct OrganizationSettingsView: View {
                 if let removed { forget(removed.id) }
             }
         } message: {
-            Text("This also removes its vaults from this device, and that may be the only copy of their items. To get back in, you need a new invitation.")
+            Text("This also removes its vaults from this device, and that may be the only copy of their items. To get back in on any of your devices, you need a new invitation.")
         }
     }
 

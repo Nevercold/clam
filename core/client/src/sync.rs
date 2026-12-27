@@ -308,6 +308,8 @@ impl Client {
         // The organization already says so.
         if self.organizations.values().any(|o| o.data.login_required) {
             let is_login = |e: &_| matches!(e, Error::Refused(api::ErrorCode::LoginRequired));
+            let waiting = report.problems.iter().filter(|(_, e)| is_login(e));
+            report.others.extend(waiting.map(|(id, _)| *id));
             report.problems.retain(|(_, error)| !is_login(error));
         }
         self.observe_items();
@@ -380,10 +382,15 @@ impl Client {
         Ok(())
     }
 
-    fn store_own_key(&self, vault: &LocalVault) -> Result<(), Error> {
+    fn send_own_key(&self, vault: &LocalVault) -> Result<(), Error> {
         let (epoch, key) = vault.key()?;
         let grant = own_grant(&self.account_key, &self.user_id(), vault.id(), epoch, key)?;
-        match self.send(vault.id(), vault.grant_push(vec![grant])) {
+        self.send(vault.id(), vault.grant_push(vec![grant]))
+    }
+
+    /// Replaces a share.
+    fn store_own_key(&self, vault: &LocalVault) -> Result<(), Error> {
+        match self.send_own_key(vault) {
             // Someone else was faster. The share stays usable until next time.
             Err(Error::Refused(ErrorCode::Conflict)) => Ok(()),
             other => other,
@@ -478,7 +485,8 @@ impl Client {
             };
             self.publish_members(id, change, &keys)?;
         } else {
-            self.store_own_key(vault)?;
+            // There may be no share to fall back on.
+            self.send_own_key(vault)?;
         }
         self.forget_unfinished_key(id)?;
         self.save()

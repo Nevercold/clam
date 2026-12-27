@@ -3635,8 +3635,11 @@
     "Remove %@ from your account?" : {
       "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "%@ aus deinem Account entfernen?" } } }
     },
-    "This also removes its vaults from this device, and that may be the only copy of their items. To get back in, you need a new invitation." : {
-      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Das entfernt auch ihre Tresore von diesem Gerät, vielleicht die einzige Kopie der Einträge. Um wieder hineinzukommen, brauchst du eine neue Einladung." } } }
+    "This device can’t open all vaults of your organizations yet. Log in to them first, or someone may have to share these vaults with you again." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Dieses Gerät kann noch nicht alle Tresore deiner Organisationen öffnen. Melde dich dort zuerst an, sonst muss sie vielleicht jemand neu mit dir teilen." } } }
+    },
+    "This also removes its vaults from this device, and that may be the only copy of their items. To get back in on any of your devices, you need a new invitation." : {
+      "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Das entfernt auch ihre Tresore von diesem Gerät, vielleicht die einzige Kopie der Einträge. Um auf einem deiner Geräte wieder hineinzukommen, brauchst du eine neue Einladung." } } }
     },
     "Discard your changes?" : {
       "localizations" : { "de" : { "stringUnit" : { "state" : "translated", "value" : "Änderungen verwerfen?" } } }
