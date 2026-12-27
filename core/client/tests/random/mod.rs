@@ -29,8 +29,8 @@ impl Random {
         (self.next() % limit as u64) as usize
     }
 
-    fn pick<T: Clone>(&mut self, all: &[T]) -> Option<T> {
-        (!all.is_empty()).then(|| all[self.below(all.len())].clone())
+    fn pick<'a, T>(&mut self, all: &'a [T]) -> Option<&'a T> {
+        (!all.is_empty()).then(|| &all[self.below(all.len())])
     }
 }
 
@@ -308,7 +308,7 @@ impl World {
             .filter(|v| v.available && v.role >= Role::Write && !v.owners_vault)
             .map(|v| v.id)
             .collect();
-        let Some(vault) = self.random.pick(&vaults) else {
+        let Some(&vault) = self.random.pick(&vaults) else {
             return;
         };
         let number = self.entries.len();
@@ -339,10 +339,8 @@ impl World {
         found.sort_by_key(|(_, _, title)| number(title));
         if let Some((vault, id, title)) = self.random.pick(&found) {
             self.log(format!("delete {title} by {person}.{device}"));
-            self.devices[person][device]
-                .delete_item(&vault, &id)
-                .unwrap();
-            self.entries.get_mut(&number(&title)).unwrap().deleted = true;
+            self.devices[person][device].delete_item(vault, id).unwrap();
+            self.entries.get_mut(&number(title)).unwrap().deleted = true;
         }
     }
 
@@ -401,7 +399,7 @@ impl World {
         let role = self
             .random
             .pick(&[None, Some(Role::Read), Some(Role::Write)]);
-        let role = role.unwrap();
+        let role = *role.unwrap();
         self.log(format!("access of {person}: {role:?}"));
         let owner = &mut self.devices[0][0];
         let result = match role {
