@@ -276,7 +276,7 @@ private struct AccountSettings: View {
                                 Text(session.secretKey())
                                     .font(.body.monospaced())
                                     .withoutHyphens()
-                                    .textSelection(.enabled)
+                                CopyButton(text: session.secretKey(), label: String(localized: "Secret Key"))
                             } else {
                                 Button("Show") { isKeyVisible = true }
                                     .accessibilityLabel("Show Secret Key")
@@ -427,9 +427,21 @@ private struct DeviceSettings: View {
     @State private var newKeys: NewKeys?
     @State private var isAdding = false
 
+    private var unfinished: String {
+        model.snapshot.vaults.filter(\.needsNewKey).map(\.title).formatted()
+    }
+
     var body: some View {
         if model.isUnlocked {
             Form {
+                if !unfinished.isEmpty {
+                    Section {
+                        Text("A device you removed may still be able to read these vaults: \(unfinished)")
+                    } footer: {
+                        Text("Their keys are replaced as soon as they can be synced. Until then, don’t save anything new there.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     Button("Add Device…") { isAdding = true }
                 }

@@ -30,6 +30,8 @@ const KEYS_TYPE: &str = "organization-keys";
 /// Items in the home vault.
 const MEMBERSHIP_TYPE: &str = "organization";
 const INVITATION_TYPE: &str = "organization-invitation";
+/// A vault that needs a new key.
+const UNFINISHED_TYPE: &str = "unfinished-key";
 /// Field of a membership with the hash of the state from the invitation.
 const STATE: &str = "state";
 /// Starts the names of the fields with the newest state of each device.
@@ -54,7 +56,7 @@ const MAX_SERVICE_LOGIN_AGE: u64 = 24 * 60 * 60;
 pub fn is_record(item: &crate::Item) -> bool {
     matches!(
         item.text("type"),
-        Some("vault" | "contact" | KEYS_TYPE | MEMBERSHIP_TYPE | INVITATION_TYPE)
+        Some("vault" | "contact" | KEYS_TYPE | MEMBERSHIP_TYPE | INVITATION_TYPE | UNFINISHED_TYPE)
     )
 }
 
@@ -435,6 +437,45 @@ impl Client {
             .map(|(id, item, _)| (id, item))
     }
 
+    /// Vaults whose key a removed device may still know, with their notes.
+    pub(crate) fn unfinished_keys(&self) -> BTreeMap<Hash, Vec<Id>> {
+        let mut vaults: BTreeMap<Hash, Vec<Id>> = BTreeMap::new();
+        for (id, item) in self.records(UNFINISHED_TYPE) {
+            if let Some(vault) = bytes(item, "vault") {
+                vaults.entry(vault).or_default().push(*id);
+            }
+        }
+        vaults
+    }
+
+    /// Leaves a note in the home vault, so that any device can replace the keys
+    /// of these vaults later, and the user knows about it until then.
+    pub(crate) fn note_unfinished_keys(&mut self, vaults: &BTreeSet<Hash>) -> Result<(), Error> {
+        let home = self.home().ok_or(Error::NotFound)?;
+        let known = self.unfinished_keys();
+        for id in vaults.iter().filter(|id| !known.contains_key(*id)) {
+            // Others have to replace the keys of the rest.
+            if !self.may_rotate(self.vault(id)?) {
+                continue;
+            }
+            self.create_item(&home, |item| {
+                item.set_text("type", UNFINISHED_TYPE)?;
+                item.set("vault", Value::Bytes(id.to_vec()))
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn forget_unfinished_key(&mut self, vault: &Hash) -> Result<(), Error> {
+        let notes = self.unfinished_keys().remove(vault);
+        for note in notes.unwrap_or_default() {
+            let home = self.home().ok_or(Error::NotFound)?;
+            self.delete_item(&home, &note)?;
+        }
+        self.state.unfinished_keys.remove(&(*vault).into());
+        Ok(())
+    }
+
     fn remember(&mut self, org_id: &Hash, state: &Hash, name: &str) -> Result<(), Error> {
         let home = self.home().ok_or(Error::NotFound)?;
         // What the devices knew before does not count for a new invitation.
@@ -460,13 +501,23 @@ impl Client {
 
     /// Removes everything about an organization from this account.
     pub fn forget_organization(&mut self, org_id: &Hash) -> Result<(), Error> {
+        // The server could only claim that an owner has no access anymore. Their
+        // copies of the keys may be the only ones.
+        let state = self.organizations.get(org_id).map(|org| &org.state);
+        if state.and_then(|state| self.own_role(state.current())) != Some(OrgRole::Owner) {
+            self.forget_copies(org_id)?;
+        }
         self.forget_membership(org_id)?;
+        self.forget_history(org_id)
+    }
+
+    fn forget_copies(&mut self, org_id: &Hash) -> Result<(), Error> {
         let copies: Vec<Id> = self.own_copies(org_id).map(|(id, _)| *id).collect();
         for id in copies {
             let home = self.home().ok_or(Error::NotFound)?;
             self.delete_item(&home, &id)?;
         }
-        self.forget_history(org_id)
+        Ok(())
     }
 
     /// Removes what this device knows about an organization.
@@ -849,6 +900,8 @@ impl Client {
         // The answer may start with states that are already known.
         let first_new = states.len() + all.len() - organization.states().count();
         all.extend(remote.states.into_iter().skip(first_new));
+        // The server could stop the vaults of an organization otherwise.
+        let login_required = remote.login_required && organization.current().sso.is_some();
         let logins = self.verify_logins(id, organization.current(), &remote.invitations);
         let is_complete = logins.is_some();
         let (logins, unverified_logins) = logins.unzip();
@@ -866,7 +919,7 @@ impl Client {
                 available: true,
                 diverged: false,
                 contradictions,
-                login_required: remote.login_required,
+                login_required,
                 deactivated: remote.deactivated,
                 deleted: remote.deleted,
                 expected: remote.expected,
@@ -1050,7 +1103,11 @@ impl Client {
         list: &MemberList,
     ) -> Result<(), Error> {
         let Some(organization) = &vault.organization else {
-            return Ok(());
+            return match vault.state.genesis().organization {
+                // Nobody knows who is still there.
+                Some(_) => Err(vault_state::Error::Unconfirmed.into()),
+                None => Ok(()),
+            };
         };
         let current = current_members(list, organization);
         let is_current = |member: &Member| {
@@ -1588,6 +1645,7 @@ impl Client {
         self.call(&api::DeleteOrganization {
             org_id: (*id).into(),
         })?;
+        self.forget_copies(id)?;
         self.forget_organization(id)
     }
 
@@ -2417,7 +2475,7 @@ impl Client {
             role: Role::Manage,
         });
         let bundles = self.org_bundles(id, &members)?;
-        self.vaults.insert(*vault_id, vault);
+        let old = self.vaults.insert(*vault_id, vault);
         let change = Change {
             about: None,
             members: Some(members),
@@ -2425,9 +2483,20 @@ impl Client {
             root: Some(keys),
         };
         let result = self.publish_members(vault_id, change, &bundles);
-        if result.is_err() {
-            self.vaults.remove(vault_id);
+        match (result, old) {
+            (Ok(()), Some(old)) if old.has_changes() => {
+                // They could not be published before, and are merged now.
+                self.vaults.insert(*vault_id, old);
+                self.sync_vault(vault_id)
+            }
+            (Ok(()), _) => Ok(()),
+            (Err(error), old) => {
+                match old {
+                    Some(old) => self.vaults.insert(*vault_id, old),
+                    None => self.vaults.remove(vault_id),
+                };
+                Err(error)
+            }
         }
-        result
     }
 }

@@ -147,7 +147,8 @@ private struct ValueRow: View {
 }
 
 /// Sets digits and symbols apart, because they are easily misread when a
-/// password is typed on another device.
+/// password is typed on another device. It cannot be selected, because the
+/// clipboard would then keep it.
 struct SecretText: View {
     let text: String
 
@@ -155,7 +156,6 @@ struct SecretText: View {
         Text(styled)
             .font(.body.monospaced())
             .withoutHyphens()
-            .textSelection(.enabled)
             .speechSpellsOutCharacters()
     }
 

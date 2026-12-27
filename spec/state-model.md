@@ -221,7 +221,7 @@ account_state = {
 - A removed `device_id` MUST NOT return. A device that comes back gets a new one.
 - A state has at most 200 devices, and their public keys at most 128 bytes.
 - Diverged states are not merged automatically. The user decides on an unlocked device. Anything removed on one side stays removed.
-- When a user removes a device, the client also replaces the `vault_key` of all vaults the user manages. Others can cause a problem with a vault that they own, or with the vaults of an organization, and an organization can require a login first. That does not stop the removal of the device. The client notes these vaults, and replaces the key as soon as it can sync them again, or stores the user's own copy of the key if they do not manage the vault. Until then, a removed device that works together with the server can still read new changes there. A problem with a vault that the user owns does stop the removal, and so does one with a vault that this device has never opened.
+- When a user removes a device, the client also replaces the `vault_key` of all vaults the user manages. Others can cause a problem with a vault that they own, or with the vaults of an organization, and an organization can require a login first. That does not stop the removal of the device. The client notes the vaults the user manages in the home vault, as items of the type `unfinished-key` with the id in the field `vault`. The first device of the user that can sync such a vault replaces its key and deletes the note. Until then, a removed device that works together with the server can still read new changes there, and the server can keep it that way. Clients therefore MUST show the user which vaults this concerns. For vaults that others manage, the client stores the user's own copy of the key later. A problem with a vault that the user owns does stop the removal, and so does a new vault of which the client cannot tell the owner.
 
 ### Replacing the identity key
 
@@ -255,10 +255,12 @@ Lists of members that others have signed still name a user who has deleted the a
 | `blocked` | Nothing until the admin decides |
 
 - `pending` to `reconciled`: a device answers the challenge (`server-challenge`: server ID, nonce, `user_id`, `device_id`), its account state is equal to or descends from the server's, and the OPAQUE records match the hashes in it or have been registered again.
-- `reconciled` to `pending` or `reconciled`: within 7 days after the restore, a device answers the challenge with a state that continues the one of the server. Another device was faster, but did not know the newest state. It may even be one that was removed after the backup. The server ends the sessions of all devices that are not in the new state. A state that does not continue the one of the server is refused, and does not block the account.
-- `pending` to `blocked`: a device presents a state where neither it nor the server's is an ancestor of the other.
+- `reconciled` to `pending` or `reconciled`: within 7 days after the restore, a device answers the challenge with a state that continues the one of the server. Another device was faster, but did not know the newest state. It may even be one that was removed after the backup. The server ends the sessions of all devices that are not in the new state. It refuses a state that is older than its own.
+- `pending` to `blocked`, and `reconciled` to `blocked` within 7 days after the restore: a device presents a state where neither it nor the server's is an ancestor of the other. The server cannot know which one is right. A device that was stolen and removed after the backup may have been faster than the others. It may also be the one that causes the block, but then nothing is lost, and the admin can decide.
+- If a device has continued the history of the server, the account cannot be deleted for 7 days, and its identity key cannot be replaced, unless the admin has released it. These are the changes that the right device could not object to anymore.
+- After the challenge alone, a session does not count as fresh, unless the credentials have to be registered again. Clients log in with the password right after it.
 - A device whose identity key is not the one the server knows is rejected and the account stays `pending`. The key may have been replaced after the backup or before it. Only the admin can tell.
-- The admin can move `pending` and `blocked` accounts to `reconciled` after verifying the person. The devices of the account are not told.
+- The admin can move `pending` and `blocked` accounts to `reconciled` after verifying the person. The devices of the account are not told. If the account was `blocked` or a device had continued its history, the server accepts no other history for it after that.
 
 Restore mode protects against stale credentials after an honest restore. Only sections 4 to 9 protect against a malicious server.
 

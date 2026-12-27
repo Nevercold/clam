@@ -129,7 +129,9 @@ fn the_key_is_not_kept_with_the_database() {
     // Also not with a detour, or if someone has moved it there.
     std::fs::copy(operator.path("key"), &in_data).unwrap();
     let detour = operator.path("data").join("../data/key");
-    for key in [&in_data, &detour] {
+    let link = operator.path("link");
+    std::os::unix::fs::symlink(&in_data, &link).unwrap();
+    for key in [&in_data, &detour, &link] {
         let (success, output) = run(operator.command(key).arg("list"));
         assert!(
             !success && output.contains("directory of the database"),

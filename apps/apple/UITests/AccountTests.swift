@@ -158,9 +158,13 @@ final class AccountTests: XCTestCase {
         tap(app.navigationBars.buttons["Delete"])
         XCTAssert(app.buttons["Manage Example"].waitForNonExistence(timeout: 20))
         show("organization-deleted")
-        app.navigationBars.buttons.firstMatch.tap()
+        // A tap has no effect while the sheets still close.
+        let account = app.staticTexts["Account"]
+        for _ in 0..<3 where !account.waitForExistence(timeout: 2) {
+            app.navigationBars["Organizations"].buttons.firstMatch.tap()
+        }
 
-        tap(app.staticTexts["Account"])
+        tap(account)
         app.swipeUp()
         tap(app.buttons["Delete Account…"])
         type(password, into: app.secureTextFields["Password"])

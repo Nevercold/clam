@@ -213,6 +213,7 @@ struct OrganizationView: View {
     @State private var isEditingProvider = false
     @State private var isEditingPeople = false
     @State private var removed: OrganizationMember?
+    @State private var accepted: JoinRequest?
     @State private var newOwner: OrganizationMember?
     @State private var newAdmin: OrganizationMember?
     @State private var compared: OrganizationMember?
@@ -326,7 +327,18 @@ struct OrganizationView: View {
                 }
             }
         } message: {
-            Text("It can add anyone as a member after their login, without asking you. It gets no access to vaults.")
+            Text("It can add anyone as a member after their login, without asking you. It gets no access to vaults. Compare the fingerprint first:\n\(newService?.fingerprint ?? "")")
+        }
+        .alert(
+            "Accept \(accepted?.name ?? "")?",
+            isPresented: Binding { accepted != nil } set: { if !$0 { accepted = nil } }
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Accept") {
+                if let accepted { accept(accepted) }
+            }
+        } message: {
+            Text("The email address comes from the server. If you are not sure who this is, compare the fingerprint with them first:\n\(accepted?.fingerprint ?? "")")
         }
         .alert(
             "Replace the keys of \(replaced?.name ?? "")?",
@@ -353,7 +365,7 @@ struct OrganizationView: View {
                 run { [id] in try $0.leaveOrganization(id: id) } then: { dismiss() }
             }
         } message: {
-            Text("You lose access to its vaults. You need a new invitation to come back.")
+            Text("You lose access to its vaults, and changes there that are not synced yet. You need a new invitation to come back.")
         }
         .alert(
             "Get access to “\(opened?.title ?? "")”?",
@@ -381,8 +393,10 @@ struct OrganizationView: View {
                     if !request.isExpected {
                         EmptyView()
                     } else if organization.identityProvider == nil || request.login != nil {
-                        Button(request.replaces == nil ? "Accept" : "Accept…") {
-                            if request.replaces == nil { accept(request) } else { replaced = request }
+                        // The request can be another one after the next sync,
+                        // so the user confirms what the alert shows.
+                        Button("Accept…") {
+                            if request.replaces == nil { accepted = request } else { replaced = request }
                         }
                         .accessibilityLabel("Accept \(request.name)")
                     } else if organization.isOwner {

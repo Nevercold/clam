@@ -82,6 +82,10 @@ pub enum VaultError {
     /// the account has to replace the identity.
     #[error("the server has not confirmed that the account is deleted")]
     DeletionUnconfirmed,
+    /// After a restore, the devices of the user know different histories, or
+    /// might. The admin has to release the account.
+    #[error("the server has to check this account after a restore")]
+    AccountBlocked,
     /// After a restore, the owner has to connect or the admin has to release
     /// the account.
     #[error("the server was restored and has not heard from the owner since")]
@@ -150,6 +154,7 @@ impl From<Error> for VaultError {
                 ErrorCode::UnknownProvider => VaultError::UnknownProvider,
                 ErrorCode::StorageFull => VaultError::StorageFull,
                 ErrorCode::NotFound => VaultError::NotFound,
+                ErrorCode::AccountBlocked => VaultError::AccountBlocked,
                 ErrorCode::Forbidden => VaultError::NotPermitted,
                 _ => VaultError::Other(error.to_string()),
             },
@@ -231,6 +236,7 @@ mod tests {
             Error::Refused(ErrorCode::Unauthorized) => VaultError::SignedOut,
             Error::Refused(ErrorCode::FreshLoginRequired) => VaultError::SignedOut,
             Error::Refused(ErrorCode::ReconcileRequired) => VaultError::SignedOut,
+            Error::Refused(ErrorCode::AccountBlocked) => VaultError::AccountBlocked,
             Error::Refused(ErrorCode::Taken) => VaultError::EmailTaken,
             Error::Refused(ErrorCode::RegistrationClosed) => VaultError::RegistrationClosed,
             Error::Refused(ErrorCode::TooManyRequests) => VaultError::TooManyRequests,

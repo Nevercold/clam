@@ -82,6 +82,7 @@ final class CodeTests: XCTestCase {
             VaultError.Offline, VaultError.UnexpectedResponse, VaultError.InsecureServer, VaultError.WrongPassword, VaultError.WeakPassword,
             VaultError.InvalidKey, VaultError.SignedOut, VaultError.DeviceRemoved, VaultError.IdentityReplaced, VaultError.KeysReplaced, VaultError.KeyServerLogin, VaultError.NoKeyServer,
             VaultError.KeysChanging, VaultError.DeletionUnconfirmed, VaultError.MembersOutdated,
+            VaultError.AccountBlocked,
             VaultError.EmailTaken, VaultError.RegistrationClosed, VaultError.TooManyRequests, VaultError.StorageFull, VaultError.NotFound, VaultError.OtherVersion, VaultError.InvalidLink,
             VaultError.OtherServer, VaultError.LoginRequired, VaultError.OtherInvitation, VaultError.MissingLogin, VaultError.UnknownProvider, VaultError.NotPermitted,
             VaultError.OwnsOrganization, VaultError.UnverifiedContact, VaultError.ChangedIdentity, VaultError.Tampered,

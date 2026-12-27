@@ -319,8 +319,17 @@ fn accept(
             // Managers may also pass on what someone else has signed, because a
             // restored server can have missed a new key.
             let (_, signer) = manifest.verify(Kind::Manifest)?;
-            if role < Role::Manage && vault.members().role_of(&signer) < Some(Role::Manage) {
+            let organization = organization.as_ref();
+            if role < Role::Manage && !manages(&vault, organization, &signer) {
                 check_writer(&vault, known_epoch, &push)?;
+            }
+            if let Some(recovery) = &push.recovery
+                && role < Role::Manage
+                && vault.manifest().map(|m| m.key_epoch) != Some(known_epoch)
+            {
+                // The server cannot check the key in there.
+                let (_, signer) = Signed::decode(&recovery.0)?.verify(Kind::OrgRecovery)?;
+                ensure(manages(&vault, organization, &signer), ErrorCode::Forbidden)?;
             }
             store(tx, user_id, role, &vault_id, &vault, known_list, push)
         }
@@ -339,6 +348,13 @@ fn accept(
         }
         Outcome::ServerBehind | Outcome::Fork { .. } => Err(ErrorCode::Conflict.into()),
     }
+}
+
+/// Whether the owner of a key may manage a vault. Someone who is no admin
+/// anymore can still be a manager in the list.
+fn manages(vault: &Vault, organization: Option<&Organization>, signer: &Hash) -> bool {
+    let is_admin = |o: &Organization| o.current().role_of(signer) >= Some(OrgRole::Admin);
+    vault.members().role_of(signer) >= Some(Role::Manage) && organization.is_none_or(is_admin)
 }
 
 /// Nobody else could go on, and remove the author, after a change with a key

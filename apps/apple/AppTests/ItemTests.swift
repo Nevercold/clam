@@ -100,7 +100,7 @@ final class ItemTests: XCTestCase {
         func vault(_ role: Role, organization: String? = nil) -> Vault {
             Vault(
                 id: "v", name: "Personal", role: role, isHome: false, organizationId: organization, mayExport: true,
-                isAvailable: true, hasChanges: false, members: [])
+                isAvailable: true, hasChanges: false, needsNewKey: false, members: [])
         }
         XCTAssertEqual(vault(.owner).title, "Personal")
         XCTAssertTrue(vault(.owner).canDelete && vault(.owner).canManage)

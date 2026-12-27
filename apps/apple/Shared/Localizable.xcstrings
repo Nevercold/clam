@@ -4601,12 +4601,12 @@
         }
       }
     },
-    "You lose access to its vaults. You need a new invitation to come back." : {
+    "You lose access to its vaults, and changes there that are not synced yet. You need a new invitation to come back." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du verlierst den Zugriff auf ihre Tresore. Um zurückzukommen, brauchst du eine neue Einladung."
+            "value" : "Du verlierst den Zugriff auf ihre Tresore und Änderungen darin, die noch nicht synchronisiert sind. Um zurückzukommen, brauchst du eine neue Einladung."
           }
         }
       }
@@ -5401,12 +5401,52 @@
         }
       }
     },
-    "It can add anyone as a member after their login, without asking you. It gets no access to vaults." : {
+    "Accept %@?" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Er kann nach der Anmeldung jeden als Mitglied hinzufügen, ohne dich zu fragen. Auf Tresore bekommt er keinen Zugriff."
+            "value" : "%@ aufnehmen?"
+          }
+        }
+      }
+    },
+    "A device you removed may still be able to read these vaults: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Gerät, das du entfernt hast, kann diese Tresore vielleicht noch lesen: %@"
+          }
+        }
+      }
+    },
+    "Their keys are replaced as soon as they can be synced. Until then, don’t save anything new there." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Schlüssel werden ersetzt, sobald sie sich synchronisieren lassen. Speichere dort bis dahin nichts Neues."
+          }
+        }
+      }
+    },
+    "The server was restored from a backup, and your devices may know different things about this account. Ask the person who runs the server to check it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server wurde aus einem Backup wiederhergestellt, und deine Geräte kennen diesen Account vielleicht in verschiedenen Ständen. Bitte die Person, die den Server betreibt, das zu prüfen."
+          }
+        }
+      }
+    },
+    "It can add anyone as a member after their login, without asking you. It gets no access to vaults. Compare the fingerprint first:\n%@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Er kann nach der Anmeldung jeden als Mitglied hinzufügen, ohne dich zu fragen. Auf Tresore bekommt er keinen Zugriff. Vergleiche zuerst den Fingerabdruck:\n%@"
           }
         }
       }

@@ -101,7 +101,10 @@ fn require_other_directory(key_file: &Path, data: &Path) -> Result<(), Error> {
         Some(parent) if parent != Path::new("") => parent,
         _ => Path::new("."),
     };
-    if directory.canonicalize()?.starts_with(data.canonicalize()?) {
+    let data = data.canonicalize()?;
+    // The file itself can be a link.
+    let file = key_file.canonicalize().ok();
+    if directory.canonicalize()?.starts_with(&data) || file.is_some_and(|f| f.starts_with(&data)) {
         return Err(Error::Internal(
             "the key must not be in the directory of the database".into(),
         ));

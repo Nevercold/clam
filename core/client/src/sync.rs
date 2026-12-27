@@ -34,6 +34,8 @@ pub struct Report {
     pub incomplete: Vec<Hash>,
     /// Those of the problems that do not concern the vault itself.
     pub(crate) unfinished: Vec<Hash>,
+    /// New vaults that belong to someone else.
+    pub(crate) others: BTreeSet<Hash>,
 }
 
 /// A shared vault that is not opened, because its owner is not a contact.
@@ -163,6 +165,8 @@ impl Client {
             }
             match self.vaults.get(&id) {
                 Some(vault) if vault.owner() != Some(&own) => waiting.insert(id),
+                // This account never had a key for it that could get lost.
+                None if report.others.contains(&id) => continue,
                 // One that this device has never opened may lose its key.
                 _ => return Err(error),
             };
@@ -206,6 +210,9 @@ impl Client {
             match self.pull(&id, None).and_then(|remote| {
                 let genesis = Genesis::verify(&Signed::decode(&remote.genesis.0)?, &id)?;
                 let owner = genesis.owner;
+                if owner != self.fingerprint() || genesis.organization.is_some() {
+                    report.others.insert(id);
+                }
                 if genesis.organization.is_some() {
                     in_organizations.push((id, genesis, remote));
                 } else if owner == self.fingerprint() {
@@ -292,9 +299,10 @@ impl Client {
             })
             .collect();
         // The organization already says so.
-        report
-            .problems
-            .retain(|(_, e)| !matches!(e, Error::Refused(api::ErrorCode::LoginRequired)));
+        if self.organizations.values().any(|o| o.data.login_required) {
+            let is_login = |e: &_| matches!(e, Error::Refused(api::ErrorCode::LoginRequired));
+            report.problems.retain(|(_, error)| !is_login(error));
+        }
         self.observe_items();
         self.save()?;
         Ok(report)
@@ -465,7 +473,7 @@ impl Client {
         } else {
             self.store_own_key(vault)?;
         }
-        self.state.unfinished_keys.remove(&(*id).into());
+        self.forget_unfinished_key(id)?;
         self.save()
     }
 
@@ -602,9 +610,9 @@ impl Client {
     /// ones.
     fn publish(&mut self, id: &Hash) -> Result<(), Error> {
         self.replace_large_about(id)?;
-        if self.state.unfinished_keys.contains(&(*id).into())
-            && self.has_one_history(self.vault(id)?)
-        {
+        let is_unfinished = self.state.unfinished_keys.contains(&(*id).into())
+            || self.unfinished_keys().contains_key(id);
+        if is_unfinished && self.has_one_history(self.vault(id)?) {
             self.finish_keys(id)?;
         }
         let needs_work = |vault: &LocalVault| vault.has_changes() || self.needs_new_key(vault);
@@ -783,6 +791,7 @@ impl Client {
             return Err(Error::NotPermitted);
         }
         self.vaults.remove(id);
+        self.forget_unfinished_key(id)?;
         self.save()?;
         self.collect_garbage()
     }

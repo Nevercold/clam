@@ -85,6 +85,7 @@ impl Session {
         token: &[u8; 32],
         login: &DeviceLogin,
         proof: Option<api::Bytes>,
+        fresh: bool,
     ) -> Result<(), Error> {
         let now = now();
         // Otherwise someone could use the account without being in the list of
@@ -103,7 +104,7 @@ impl Session {
                 sha256(token),
                 login.user_id,
                 login.device_id,
-                now + FRESH,
+                if fresh { now + FRESH } else { 0 },
                 now + lifetime,
                 is_listed
             ],
@@ -122,6 +123,22 @@ impl Session {
 
     pub(crate) fn require_fresh(&self) -> Result<(), Error> {
         ensure(self.fresh, ErrorCode::FreshLoginRequired)
+    }
+
+    /// For what no other device could undo. After a restore, a device can go on
+    /// with the history of the account without the password. If it was the wrong
+    /// one, the right one still has to get the chance to object.
+    fn require_settled(&self, tx: &Transaction) -> Result<(), Error> {
+        ensure(self.is_settled(tx)?, ErrorCode::AccountBlocked)
+    }
+
+    fn is_settled(&self, tx: &Transaction) -> Result<bool, Error> {
+        let continued_at: Option<i64> = tx.query_row(
+            "SELECT continued_at FROM users WHERE id = ?1",
+            [self.user_id],
+            |row| row.get(0),
+        )?;
+        Ok(continued_at.is_none_or(|time| now() >= time + db::CATCHING_UP))
     }
 }
 
@@ -157,9 +174,15 @@ fn is_pending(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
     )?)
 }
 
-fn is_active(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
+/// Whether other devices may still know a newer history than the server. The
+/// admin can settle that.
+fn may_be_outdated(tx: &Transaction, user_id: &Id) -> Result<bool, Error> {
+    if !db::is_catching_up(tx)? {
+        return Ok(false);
+    }
     Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status = 'active')",
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND status = 'active'
+                        AND COALESCE(continued_at, 1) != 0)",
         [user_id],
         |row| row.get(0),
     )?)
@@ -533,7 +556,7 @@ impl App {
             device_id: request.device_id.0,
             session: DeviceSession::Token(sha256(token)),
         };
-        Session::create(tx, &token, &login, request.device_proof)?;
+        Session::create(tx, &token, &login, request.device_proof, true)?;
         let (email, site) = attempt.client;
         self.known_logins.insert(email, site);
         Ok(api::Empty {})
@@ -571,7 +594,7 @@ impl App {
         // even have been removed since.
         let is_pending = is_pending(tx, &user_id)?;
         ensure(
-            is_pending || is_active(tx, &user_id)? && db::is_catching_up(tx)?,
+            is_pending || may_be_outdated(tx, &user_id)?,
             ErrorCode::Forbidden,
         )?;
 
@@ -595,11 +618,16 @@ impl App {
         let stored = stored_states(tx, &user_id)?;
         if !starts_with(&request.states, &stored)? {
             // The device may simply have an older state than the server.
-            let is_older = starts_with(&stored, &request.states)?;
-            ensure(is_pending || !is_older, ErrorCode::Forbidden)?;
-            // A removed device could otherwise block an account that is in use.
-            ensure(is_pending && !is_older, ErrorCode::Conflict)?;
-            // Only a valid chain of the account proves that there are two.
+            if starts_with(&stored, &request.states)? {
+                let code = if is_pending {
+                    ErrorCode::Conflict
+                } else {
+                    ErrorCode::Forbidden
+                };
+                return Err(code.into());
+            }
+            // Only a valid chain of the account proves that there are two. The
+            // server cannot know which one is right, also if one was faster.
             AccountChain::open(&user_id, &fingerprint, &decode_all(&request.states)?)?;
             tx.execute(
                 "UPDATE users SET status = 'blocked' WHERE id = ?1",
@@ -628,12 +656,18 @@ impl App {
         let current = records_match(&state, &opaque_record, &recovery_record);
         // Nobody can log in with old credentials until the new ones are there.
         tx.execute(
-            "UPDATE users SET status = ?2 WHERE id = ?1",
-            params![user_id, if current { "active" } else { "pending" }],
+            "UPDATE users SET status = ?2, continued_at = COALESCE(?3, continued_at)
+             WHERE id = ?1",
+            params![
+                user_id,
+                if current { "active" } else { "pending" },
+                has_more.then(now)
+            ],
         )?;
         end_sessions(tx, &state)?;
         let token: Hash = random()?;
-        Session::create(tx, &token, &login, proof)?;
+        // With the right credentials there, the device can use the password.
+        Session::create(tx, &token, &login, proof, !current)?;
         Ok(Ok(api::Reconciled {
             token: token.into(),
             credentials_outdated: !current,
@@ -666,6 +700,7 @@ pub(crate) fn logout(tx: &Transaction, session: &Session) -> Result<api::Empty, 
 
 pub(crate) fn get(tx: &Transaction, session: &Session) -> Result<api::Account, Error> {
     let states = stored_states(tx, &session.user_id)?;
+    let unsettled = !session.is_settled(tx)?;
     Ok(tx.query_row(
         "SELECT email, level, password_record, password_wrap, recovery_record, recovery_wrap,
             identity, key_bundle
@@ -685,6 +720,7 @@ pub(crate) fn get(tx: &Transaction, session: &Session) -> Result<api::Account, E
                     key_bundle: api::Bytes(row.get(7)?),
                 },
                 states,
+                unsettled,
             })
         },
     )?)
@@ -698,6 +734,7 @@ pub(crate) fn delete(
     request: api::DeleteAccount,
 ) -> Result<api::Empty, Error> {
     session.require_fresh()?;
+    session.require_settled(tx)?;
     let user_id = session.user_id;
     let statement = verify_account_deletion(&Signed::decode(&request.statement.0)?)?;
     ensure(
@@ -867,6 +904,7 @@ pub(crate) fn replace_identity(
     request: api::ReplaceIdentity,
 ) -> Result<api::Empty, Error> {
     session.require_fresh()?;
+    session.require_settled(tx)?;
     let new = request.credentials;
     let user_id = session.user_id;
     let new_fingerprint = check_credentials(&user_id, &new)?;

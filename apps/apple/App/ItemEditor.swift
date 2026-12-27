@@ -205,6 +205,7 @@ private struct FieldEditor: View {
             TextField(text: $text, axis: .vertical) { Text(label).fontDesign(.default) }
                 .lineLimit(2...6)
                 .fontDesign(.monospaced)
+                .autocorrectionDisabled(name != "notes")
         } else if name == "totp" {
             CodeSettingsEditor(label: label, settings: $text)
         } else if FieldName.secret.contains(name) {

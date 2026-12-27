@@ -111,6 +111,7 @@ final class LoginTests: ViewTests {
         await model.syncAndWait()
         try await screen.waitFor(text("Logged in as \(user)"))
         try await screen.tap(text("Accept \(user)"))
+        try await screen.answer(text("Accept"))
         try await wait("the member") { model.snapshot.organizations.first?.members.count == 2 }
         await ben.syncAndWait()
         XCTAssertEqual(ben.snapshot.organizations.first?.isAvailable, true)

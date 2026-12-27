@@ -15,10 +15,12 @@ class ViewTests: ServerTests {
         MainActor.assumeIsolated { removeApp }
     }
 
-    /// Only once, because later there are windows of the system as well.
+    /// Only once, and not the windows of the system, which may be there already.
     private static let removeApp: Void = {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        for window in scenes.flatMap(\.windows) { window.rootViewController = UIViewController() }
+        for window in scenes.flatMap(\.windows) where window.windowLevel == .normal {
+            window.rootViewController = UIViewController()
+        }
     }()
 
     override func setUp() async throws {

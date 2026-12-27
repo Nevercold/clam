@@ -358,6 +358,7 @@ impl Client {
                     email: email.to_owned(),
                     credentials,
                     states,
+                    unsettled: false,
                 },
                 vaults: BTreeMap::new(),
                 emergency: api::Emergency::default(),
@@ -630,7 +631,9 @@ impl Client {
         }
         let result = match self.log_in(&login_password) {
             Ok(kek) => self.refresh_account(password, &kek),
-            Err(Error::Refused(ErrorCode::ReconcileRequired)) => self.reconcile(),
+            Err(Error::Refused(ErrorCode::ReconcileRequired)) => {
+                self.reconcile(password, &login_password)
+            }
             // A restored server may still have the records of an old password.
             Err(Error::WrongPassword) if self.profile.unwrap(password).is_ok() => {
                 if let Some(next) = self.state.next_login.clone()
@@ -638,7 +641,7 @@ impl Client {
                 {
                     return Ok(());
                 }
-                match self.reconcile() {
+                match self.reconcile(password, &login_password) {
                     Err(Error::Refused(ErrorCode::Forbidden)) => {
                         Err(match self.profile.password_kind {
                             PasswordKind::Master => Error::WrongPassword,
@@ -815,7 +818,7 @@ impl Client {
     }
 
     /// Proves to a restored server which state is the newest.
-    fn reconcile(&mut self) -> Result<(), Error> {
+    fn reconcile(&mut self, password: &str, login_password: &str) -> Result<(), Error> {
         let user_id = self.profile.user_id;
         let started = call(&*self.transport, None, &api::ReconcileStart { user_id })?;
         let challenge = record([
@@ -853,7 +856,9 @@ impl Client {
             let account = self.state.account.clone();
             self.repair_account(&account)?;
         }
-        Ok(())
+        // The server only allows important changes after the password was used.
+        let kek = self.log_in(login_password)?;
+        self.refresh_account(password, &kek)
     }
 
     /// Changes the master password. All other devices have to sign in again
@@ -944,6 +949,8 @@ impl Client {
         removed_devices: &[Id],
         waiting: &BTreeSet<Hash>,
     ) -> Result<(), Error> {
+        // The other devices of the user can do it as well then.
+        self.note_unfinished_keys(waiting)?;
         let account_key = AccountKey::generate()?;
         let user_id = self.user_id();
         let (registration, password_request, recovery_request) =
@@ -1005,8 +1012,10 @@ impl Client {
         profile.protect(passwords.local, &kit.secret_key, &account_key)?;
         self.store_new_keys(passwords, kit, state.hash())?;
         if !waiting.is_empty() {
-            let waiting = waiting.iter().map(|id| api::Hash::from(*id));
-            self.state.unfinished_keys.extend(waiting);
+            let noted = self.unfinished_keys();
+            let others = waiting.iter().filter(|id| !noted.contains_key(*id));
+            let others = others.map(|id| api::Hash::from(*id));
+            self.state.unfinished_keys.extend(others);
             self.save()?;
         }
         if passwords.account.is_some() || self.state.account_password.is_some() {
@@ -1081,6 +1090,9 @@ impl Client {
         }
         // Before anything is given up.
         self.check_key_ticket()?;
+        if self.call(&api::GetAccount {})?.unsettled {
+            return Err(Error::Refused(ErrorCode::AccountBlocked));
+        }
         for organization in organizations {
             // Lets the others replace the keys right away. If it does not work,
             // an admin does it because of the statement.

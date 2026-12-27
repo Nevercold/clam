@@ -42,7 +42,8 @@ struct AddDeviceView: View {
                         LabeledContent("Server", value: model.session?.server() ?? "")
                             .textSelection(.enabled)
                         LabeledContent("Code") {
-                            Text(code).font(.title3.monospaced()).textSelection(.enabled)
+                            Text(code).font(.title3.monospaced())
+                            CopyButton(text: code, label: String(localized: "Code"))
                         }
                     } footer: {
                         Text("On the new device, choose Set Up with Another Device. Scan the QR code, or enter the server and this code. It works once and expires after five minutes.")

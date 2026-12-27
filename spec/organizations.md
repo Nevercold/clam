@@ -136,7 +136,7 @@ A manager may have to accept a change that someone made shortly before leaving. 
 
 A client that receives a list referring to an organization state it does not know fetches the missing states first. The server cannot hide a removal from someone who sees newer changes to a vault.
 
-A member who is no manager cannot replace the key. As long as the list they know names someone who is not in the newest state anymore, or has another fingerprint there, their client MUST NOT publish changes of its own, also not as part of a merge. It keeps them and tells the user. As soon as a client of a manager has synced, it sends them.
+A member who is no manager cannot replace the key. As long as the list they know names someone who is not in the newest state anymore, or has another fingerprint there, their client MUST NOT publish changes of its own, also not as part of a merge. The same goes for a vault whose organization the client does not know. It keeps them and tells the user. As soon as a client of a manager has synced, it sends them.
 
 People who delete their account sign a [statement](state-model.md#deleting-the-account). Clients of admins and owners then remove them without asking, as far as the rules in section 3 allow it. Owners cannot delete their account.
 

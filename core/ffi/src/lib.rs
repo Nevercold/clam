@@ -104,6 +104,9 @@ pub struct Vault {
     pub may_export: bool,
     pub is_available: bool,
     pub has_changes: bool,
+    /// Whether a device that the user has removed may still be able to read new
+    /// changes. The next sync that can change this does it.
+    pub needs_new_key: bool,
     pub members: Vec<VaultMember>,
 }
 
@@ -682,6 +685,7 @@ fn snapshot(client: &Client) -> Snapshot {
             may_export: client.may_export(&vault.id),
             is_available: vault.available,
             has_changes: vault.has_changes,
+            needs_new_key: vault.needs_new_key,
         });
     }
     let emergency_contacts = client.emergency_contacts().into_iter().map(|contact| {

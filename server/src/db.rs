@@ -48,7 +48,7 @@ macro_rules! versioned_users {
 }
 
 /// How long clients have to bring a restored server up to date, in seconds.
-const CATCHING_UP: i64 = 7 * 24 * 60 * 60;
+pub(crate) const CATCHING_UP: i64 = 7 * 24 * 60 * 60;
 
 /// Each entry upgrades the schema by one version.
 const MIGRATIONS: &[&str] = &[
@@ -330,6 +330,9 @@ const MIGRATIONS: &[&str] = &[
     // Organizations and their vaults that someone has deleted for all members.
     "
     CREATE TABLE deleted_shares (id BLOB PRIMARY KEY) STRICT;
+    -- When a device went on with the history of the account after a restore, 0
+    -- once the admin has decided about it.
+    ALTER TABLE users ADD COLUMN continued_at INTEGER;
 ",
 ];
 
@@ -368,7 +371,9 @@ impl Database {
     /// Unlocks an account after a restore. Returns whether there was one.
     pub fn release(&self, email: &str) -> Result<bool, Error> {
         let changed = self.0.execute(
-            "UPDATE users SET status = 'active' WHERE email = ?1 AND status != 'active'",
+            "UPDATE users SET status = 'active',
+                 continued_at = CASE status WHEN 'pending' THEN continued_at ELSE 0 END
+             WHERE email = ?1 AND (status != 'active' OR continued_at > 0)",
             [email.trim().to_lowercase()],
         )?;
         Ok(changed == 1)
@@ -655,8 +660,8 @@ mod tests {
             "DELETE FROM org_people",
             "INSERT INTO org_invites (id, org_id, created_by, expires_at) VALUES (x'04', x'01', x'02', 0)",
             "INSERT INTO org_requests VALUES (x'04', x'05', x'', '', 0)",
-            "INSERT INTO users VALUES (x'02', 'a', '', x'', 1, x'', x'', x'', x'', x'', x'')",
-            "INSERT INTO users VALUES (x'05', 'b', '', x'', 1, x'', x'', x'', x'', x'', x'')",
+            "INSERT INTO users VALUES (x'02', 'a', '', x'', 1, x'', x'', x'', x'', x'', x'', NULL)",
+            "INSERT INTO users VALUES (x'05', 'b', '', x'', 1, x'', x'', x'', x'', x'', x'', NULL)",
             "UPDATE users SET key_bundle = x'01' WHERE id = x'02'",
             "UPDATE users SET key_bundle = x'01' WHERE id = x'05'",
             "DELETE FROM users WHERE id = x'02'",

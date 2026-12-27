@@ -49,6 +49,11 @@ extension Error {
                 localized:
                     "For this organization, you need an account first. Create one, then open the invitation in the settings."
             )
+        case .AccountBlocked:
+            String(
+                localized:
+                    "The server was restored from a backup, and your devices may know different things about this account. Ask the person who runs the server to check it."
+            )
         case .MembersOutdated:
             String(
                 localized:

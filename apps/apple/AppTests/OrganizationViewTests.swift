@@ -37,6 +37,7 @@ final class OrganizationViewTests: ViewTests {
 
         await model.syncAndWait()
         try await screen.tap(text("Accept \(email)"))
+        try await screen.answer(text("Accept"))
         var organization: Organization? { model.snapshot.organizations.first }
         try await wait("the member") { organization?.members.count == 2 }
         await ben.syncAndWait()
@@ -139,6 +140,8 @@ final class OrganizationViewTests: ViewTests {
         try await wait("the member to go") { model.snapshot.organizations.first?.members.count == 1 }
         screen.close()
 
+        // The view syncs as well, maybe only after the first one of these.
+        await model.syncAndWait()
         await model.syncAndWait()
         contradict()
         let list = try openSettings(for: model)

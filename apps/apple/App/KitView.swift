@@ -99,7 +99,6 @@ private struct KitContents: View {
             if kind == .master { row("Secret Key", kit.secretKey, isKey: true) }
             row("Recovery Key", kit.recoveryKey, isKey: true)
         }
-        .textSelection(.enabled)
     }
 
     private func row(_ label: LocalizedStringKey, _ value: String, isKey: Bool = false) -> some View {

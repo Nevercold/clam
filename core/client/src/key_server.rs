@@ -10,7 +10,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use vault_crypto::opaque::Credential;
-use vault_crypto::{KeyServerAnswer, KeyServerRequest, PasswordInput, SecretKey, key_server_nonce};
+use vault_crypto::{
+    KeyServerAnswer, KeyServerRequest, PasswordInput, SecretKey, blob_hash, key_server_nonce,
+};
 use vault_protocol as api;
 use vault_protocol::ErrorCode;
 use vault_sso::{Expected, Login, Provider, Verifier};
@@ -603,7 +605,12 @@ impl Client {
         ticket.is_none_or(|ticket| ticket.delete().is_ok())
     }
 
+    /// The credentials of this device, unless another one has replaced them.
     fn current_login(&self) -> Option<api::ManagedLogin> {
+        let record = blob_hash(&self.state.account.credentials.opaque_record.0);
+        if self.chain.current().opaque_record != Some(record) {
+            return None;
+        }
         Some(api::ManagedLogin {
             password: self.state.account_password.clone()?,
             secret_key: self.profile.secret_key,

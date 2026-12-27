@@ -4933,6 +4933,58 @@ fn newest_state(hostile: &HostileServer, id: &Hash) -> OrgState {
 }
 
 #[test]
+fn the_copies_of_the_keys_outlive_a_contradiction() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    server.url = hostile.url.clone();
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    ada.create_organization("Example").unwrap();
+    sync(&mut ada);
+    let id = organization(&ada).id;
+    let home = ada.home().unwrap();
+    let keys = own_keys(&hostile, "ada@example.org", &kit);
+    let records = |ada: &mut Client, kind: &str| {
+        ada.sync().unwrap();
+        let mut ids = item_ids(&hostile, &home, &keys);
+        ada.sync().unwrap();
+        ids.retain(|id| {
+            ada.item(&home, id)
+                .is_ok_and(|item| item.text("type") == Some(kind))
+        });
+        ids
+    };
+    let copies = records(&mut ada, "organization-keys");
+    assert_eq!(copies.len(), 1);
+
+    // The server only claims that there is no such organization.
+    let link = ada.invite(&id, "myself").unwrap();
+    hostile.change_answers(|name, answer| {
+        if name == "organization/list" {
+            answer["organizations"] = serde_json::Value::Array(Vec::new());
+        }
+    });
+    ada.sync().unwrap();
+    assert!(!organization(&ada).available);
+    ada.forget_organization(&id).unwrap();
+    hostile.behave();
+    assert_eq!(records(&mut ada, "organization-keys"), copies);
+    // With a link, they work again.
+    ada.join_organization(&link, None).unwrap();
+    ada.sync().unwrap();
+    ada.rename_organization(&id, "Back").unwrap();
+    let membership = records(&mut ada, "organization")[0];
+    ada.edit_item(&home, &membership, |item| {
+        item.set("state", Value::Bytes(vec![7; 32]))
+    })
+    .unwrap();
+    ada.sync().unwrap();
+    assert!(organization(&ada).diverged);
+    ada.leave_organization(&id).unwrap();
+    assert!(ada.organizations().is_empty());
+    assert_eq!(records(&mut ada, "organization-keys"), copies);
+}
+
+#[test]
 fn former_owners_do_not_choose_the_new_root_key() {
     for is_approved in [false, true] {
         let mut server = Server::new(RegistrationMode::Open);
@@ -6838,6 +6890,161 @@ fn removed_devices_do_not_win_after_a_restore() {
     ));
 }
 
+fn assert_blocked(result: Result<(), Error>) {
+    assert!(
+        matches!(result, Err(Error::Refused(ErrorCode::AccountBlocked))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn nobody_wins_a_race_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, kit) = register(&server, "ada@example.org");
+    let mut stolen = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let backup = server.back_up();
+    let device = other_device(&ada);
+    let new_kit = Kit::generate().unwrap();
+    ada.remove_devices(&[device], PASSWORD, &new_kit).unwrap();
+
+    // The stolen device is faster and removes the right one.
+    server.restore(&backup);
+    stolen.reconnect(PASSWORD, None).unwrap();
+    let device = other_device(&stolen);
+    stolen
+        .remove_devices(&[device], PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+    assert_blocked(ada.reconnect(PASSWORD, None));
+    // Nobody can do anything until the admin has decided.
+    assert!(stolen.sync().is_err());
+    assert!(stolen.delete_account(PASSWORD).is_err());
+    let status = "SELECT count(*) FROM users WHERE status = 'blocked'";
+    assert_eq!(server.count(status), 1);
+}
+
+#[test]
+fn nobody_destroys_an_account_right_after_a_restore() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    sync(&mut ada);
+    let backup = server.back_up();
+    ada.change_password(PASSWORD, NEW_PASSWORD, &Kit::generate().unwrap())
+        .unwrap();
+
+    // Other devices first get the chance to object.
+    server.restore(&backup);
+    ada.reconnect(NEW_PASSWORD, None).unwrap();
+    sync(&mut ada);
+    assert_blocked(ada.delete_account(NEW_PASSWORD).map(drop));
+    let kit = Kit::generate().unwrap();
+    assert_blocked(ada.replace_identity(NEW_PASSWORD, PASSWORD, &kit));
+    let database = vault_server::Database::open(&server.database).unwrap();
+    assert!(database.release("ada@example.org").unwrap());
+    assert!(!database.release("ada@example.org").unwrap());
+    ada.reconnect(NEW_PASSWORD, None).unwrap();
+    ada.delete_account(NEW_PASSWORD).unwrap();
+}
+
+#[test]
+fn any_device_can_replace_the_keys_that_are_left() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let [mut owner, mut ben, _cleo] = team(&server);
+    let kit = Kit {
+        secret_key: ben.secret_key(),
+        ..Kit::generate().unwrap()
+    };
+    let id = organization(&owner).id;
+    let vault = ben.create_organization_vault(&id, "Servers").unwrap();
+    add_login(&mut ben, &vault, "Router", "x");
+    sync(&mut ben);
+    server.url = hostile.url.clone();
+    let mut second = sign_in(&server, "ben@example.org", &kit.secret_key);
+    sync(&mut second);
+    sync(&mut owner);
+
+    // Without a provider in the signed state, nobody has to log in.
+    hostile.change_answers(|name, answer| {
+        if name == "organization/get" {
+            answer["login_required"] = true.into();
+        }
+    });
+    owner.rename_organization(&id, "Renamed").unwrap();
+    second.sync().unwrap();
+    assert_eq!(organization(&second).name, "Renamed");
+    assert!(!organization(&second).login_required);
+
+    // The server shows nothing of the vault while the device is removed.
+    let vault_id = serde_json::to_value(api::Hash::from(vault)).unwrap();
+    hostile.handle(move |name, request, forward| {
+        if name == "vault/pull" && request["vault_id"] == vault_id {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
+    let epoch = format!("SELECT max(key_epoch) FROM grants WHERE vault_id = x'{hex}'");
+    let before = server.count(&epoch);
+    let device = other_device(&second);
+    let kit = Kit::generate().unwrap();
+    second.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    let needs_new_key = |client: &Client| {
+        let vaults = client.vaults();
+        vaults.iter().find(|v| v.id == vault).unwrap().needs_new_key
+    };
+    assert!(needs_new_key(&second));
+    assert_eq!(server.count(&epoch), before);
+
+    // The device that has removed the other one is lost.
+    hostile.behave();
+    let mut third = sign_in(&server, "ben@example.org", &kit.secret_key);
+    sync(&mut third);
+    sync(&mut third);
+    assert_eq!(server.count(&epoch), before + 1);
+    assert!(!needs_new_key(&third));
+    // It does not do it again if it comes back.
+    sync(&mut second);
+    assert_eq!(server.count(&epoch), before + 1);
+    assert!(!needs_new_key(&second));
+    assert_eq!(titles(&second, &vault), ["Router"]);
+}
+
+#[test]
+fn broken_vaults_of_others_do_not_protect_a_stolen_device() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut stolen, kit) = register(&server, "ada@example.org");
+    let person = stolen.find_person("ben@example.org").unwrap();
+    stolen.add_contact(&person).unwrap();
+    sync(&mut stolen);
+    server.url = hostile.url.clone();
+    let mut ada = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut ada);
+    let person = ben.find_person("ada@example.org").unwrap();
+    ben.add_contact(&person).unwrap();
+    let family = ben.create_vault("Family").unwrap();
+    ben.share_vault(&family, "ada@example.org", Role::Write)
+        .unwrap();
+    hostile.change_answers(|name, answer| {
+        if name == "vault/pull" {
+            for grant in answer["grants"].as_array_mut().unwrap() {
+                if grant["kind"] == "share" {
+                    grant["data"] = serde_json::to_value(api::Bytes(vec![0; 9])).unwrap();
+                }
+            }
+        }
+    });
+    assert_eq!(ada.sync().unwrap().problems.len(), 1);
+    let device = other_device(&ada);
+    let kit = Kit::generate().unwrap();
+    ada.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    hostile.behave();
+    sync(&mut ada);
+    assert!(ada.vaults().iter().any(|v| v.id == family));
+}
+
 #[test]
 fn nobody_writes_for_people_who_have_left() {
     let server = Server::new(RegistrationMode::Open);
@@ -7055,6 +7262,14 @@ fn former_admins_manage_nothing_on_the_server() {
         vault_id: vault.into(),
     };
     assert_eq!(hostile.call(&request).err(), Some(ErrorCode::Forbidden));
+    // Also not with a key that nobody else has.
+    let kit = Kit {
+        secret_key: ben.secret_key(),
+        ..Kit::generate().unwrap()
+    };
+    let keys = own_keys(&hostile, "ben@example.org", &kit);
+    let result = publish_list(&hostile, &vault, &keys, 1, &|_| {});
+    assert_eq!(result.err(), Some(ErrorCode::Forbidden));
     let hex: String = vault.iter().map(|b| format!("{b:02x}")).collect();
     let query = format!("SELECT count(*) FROM vaults WHERE id = x'{hex}'");
     assert_eq!(server.count(&query), 1);

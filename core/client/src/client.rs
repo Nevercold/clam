@@ -57,6 +57,8 @@ pub struct VaultInfo {
     /// False if the server no longer offers the vault. Its contents are kept.
     pub available: bool,
     pub has_changes: bool,
+    /// Whether a device that the user has removed may still know the key.
+    pub needs_new_key: bool,
 }
 
 /// Writes fields of an item.
@@ -312,6 +314,7 @@ impl Client {
 
     pub fn vaults(&self) -> Vec<VaultInfo> {
         let own = self.fingerprint();
+        let unfinished = self.unfinished_keys();
         self.vaults
             .iter()
             .map(|(id, vault)| VaultInfo {
@@ -331,6 +334,7 @@ impl Client {
                 members: vault.state.members().clone(),
                 available: vault.available,
                 has_changes: vault.has_changes(),
+                needs_new_key: vault.available && unfinished.contains_key(id),
             })
             .collect()
     }
