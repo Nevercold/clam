@@ -32,6 +32,8 @@ pub struct Report {
     /// Vaults with items that the server does not have. Someone who may write
     /// can cause that, so the rest of the vault stays usable.
     pub incomplete: Vec<Hash>,
+    /// Those of the problems that do not concern the vault itself.
+    pub(crate) unfinished: Vec<Hash>,
 }
 
 /// A shared vault that is not opened, because its owner is not a contact.
@@ -125,6 +127,7 @@ impl Client {
         for (id, error) in self.maintain_organizations()? {
             if report.problems.iter().all(|(known, _)| *known != id) {
                 report.problems.push((id, error));
+                report.unfinished.push(id);
             }
         }
         if self.state.offer_files {
@@ -146,9 +149,14 @@ impl Client {
         Ok(report)
     }
 
-    /// Like [`Self::sync`], but fails if any vault has a problem.
+    /// Like [`Self::sync`], but fails if any vault has a problem. Nobody has to
+    /// wait for the keys of an organization to remove a device.
     pub(crate) fn sync_all(&mut self) -> Result<(), Error> {
-        match self.sync()?.problems.pop() {
+        let mut report = self.sync()?;
+        report
+            .problems
+            .retain(|(id, _)| !report.unfinished.contains(id));
+        match report.problems.pop() {
             Some((_, error)) => Err(error),
             None => Ok(()),
         }

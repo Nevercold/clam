@@ -320,6 +320,12 @@ fn device_state(device_id: &api::Id) -> String {
     format!("{DEVICE_STATE}{device_id}")
 }
 
+/// The field for one pair of keys. Depends on both of them.
+fn field_name(keys: &OrgKeys) -> String {
+    let hash = vault_crypto::blob_hash(&keys.to_bytes());
+    format!("{ROOT}{}", api::Hash::from(hash))
+}
+
 fn has_all(organization: &Organization, hashes: &[Hash]) -> bool {
     let known: BTreeSet<Hash> = organization.states().map(OrgState::hash).collect();
     hashes.iter().all(|hash| known.contains(hash))
@@ -896,6 +902,9 @@ impl Client {
             if let Err(Error::Network(e)) = self.remove_deleted(&id) {
                 return Err(Error::Network(e));
             }
+            if let Err(Error::Network(e)) = self.keep_root_keys(&id) {
+                return Err(Error::Network(e));
+            }
             match self.continue_replacement(&id) {
                 Ok(()) | Err(Error::Busy) => {}
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
@@ -907,6 +916,12 @@ impl Client {
                 }
                 Err(_) => {}
             }
+        }
+        if let Some(home) = self.home()
+            && self.vault(&home)?.has_changes()
+            && let Err(Error::Network(e)) = self.sync_vault(&home)
+        {
+            return Err(Error::Network(e));
         }
         let vaults: Vec<Hash> = self.vaults.keys().copied().collect();
         for id in vaults {
@@ -1002,13 +1017,71 @@ impl Client {
     }
 
     /// All private keys in the owners vault, also those of a change that never
-    /// happened. An item that could not be merged leaves a copy.
+    /// happened, and the user's own copies.
     fn all_keys(&self, state: &OrgState) -> Vec<OrgKeys> {
         let vault = self.vaults.get(&state.owners_vault);
         let items = vault.into_iter().flat_map(LocalVault::items);
-        let items = items.filter(|(_, item, _)| item.text("type") == Some(KEYS_TYPE));
+        let items = items.map(|(_, item, _)| item);
+        let items = items.filter(|item| item.text("type") == Some(KEYS_TYPE));
+        let own = self.own_copies(&state.org_id).map(|(_, item)| item);
+        Self::read_keys(items.chain(own))
+    }
+
+    /// Items in the home vault with keys of an organization.
+    fn own_copies(&self, org_id: &Hash) -> impl Iterator<Item = (&Id, &crate::Item)> {
+        let org_id = *org_id;
+        self.records(KEYS_TYPE)
+            .filter(move |(_, item)| bytes(item, "organization") == Some(org_id))
+    }
+
+    /// Stores keys in the home vault. Another owner could delete those in the
+    /// owners vault, and then be the only one who has them.
+    fn keep_own_copy(&mut self, org_id: &Hash, keys: &OrgKeys) -> Result<(), Error> {
+        let name = field_name(keys);
+        let is_known = self
+            .own_copies(org_id)
+            .any(|(_, item)| item.get(&name).is_some());
+        if is_known {
+            return Ok(());
+        }
+        let known = self.own_copies(org_id).map(|(id, _)| *id).next();
+        let id = known.map_or_else(vault_crypto::random, Ok)?;
+        let home = self.home().ok_or(Error::NotFound)?;
+        self.write(&home, id, |item| {
+            item.set_text("type", KEYS_TYPE)?;
+            item.set("organization", Value::Bytes(org_id.to_vec()))?;
+            item.set(&name, Value::Bytes(keys.to_bytes().to_vec()))
+        })
+    }
+
+    /// Makes sure that the user has a copy of the current keys, and puts them
+    /// back if another owner has deleted them.
+    fn keep_root_keys(&mut self, id: &Hash) -> Result<(), Error> {
+        self.require_one_history(id)?;
+        let org = self.organization(id)?;
+        let state = org.state.current();
+        if !org.data.available || self.own_role(state) != Some(OrgRole::Owner) {
+            return Ok(());
+        }
+        let (vault_id, root) = (state.owners_vault, state.root);
+        let is_safe = self.is_new_enough(&org.state);
+        let keys = self.org_keys(id)?;
+        self.keep_own_copy(id, &keys)?;
+        let items = self.vault(&vault_id)?.items();
+        let items = items.filter(|(_, item, deleted_at)| {
+            deleted_at.is_none() && item.text("type") == Some(KEYS_TYPE)
+        });
+        let mut stored = Self::read_keys(items.map(|(_, item, _)| item)).into_iter();
+        if is_safe && !stored.any(|keys| keys.root() == root) {
+            self.store_keys(&vault_id, vault_crypto::random()?, &keys, None)?;
+            self.sync_vault(&vault_id)?;
+        }
+        Ok(())
+    }
+
+    fn read_keys<'a>(items: impl Iterator<Item = &'a crate::Item>) -> Vec<OrgKeys> {
         let mut found = BTreeMap::new();
-        for (_, item, _) in items {
+        for item in items {
             for (name, value) in item.fields() {
                 let values = match value {
                     // Behind the keys, there is the approval.
@@ -1032,14 +1105,32 @@ impl Client {
 
     /// New keys that a current owner has chosen. A former owner can have left
     /// some as well, or can have approved theirs, so nobody may have lost the
-    /// role since. If there are several, all clients take the same ones.
+    /// role since. If there are several, those with the most approvals count, so
+    /// that nobody can start this again and again.
     fn proposed_keys(&self, organization: &Organization) -> Option<OrgKeys> {
-        let vault = self.vaults.get(&organization.current().owners_vault)?;
-        let items = vault.items().map(|(_, item, _)| item);
+        let current = organization.current();
+        let vault = self.vaults.get(&current.owners_vault)?;
+        let data = &self.organizations.get(&current.org_id)?.data;
+        let approvals = decode_all(&data.approvals).ok()?;
+        let approvals: BTreeSet<(Hash, Hash)> = approvals
+            .iter()
+            .filter_map(|approval| vault_state::verify_approval(approval).ok())
+            .filter(|(_, signer)| current.role_of(signer) == Some(OrgRole::Owner))
+            .collect();
+        let count = |keys: &OrgKeys| {
+            let next = with_root(current, keys).map(|next| next.hash()).ok();
+            approvals
+                .iter()
+                .filter(|(hash, _)| Some(*hash) == next)
+                .count()
+        };
+        // The next change would remove deleted ones for good.
+        let items = vault.items().filter(|(_, item, deleted_at)| {
+            deleted_at.is_none() && item.text("type") == Some(KEYS_TYPE)
+        });
         items
-            .filter(|item| item.text("type") == Some(KEYS_TYPE))
-            .filter_map(|item| Self::check_proposal(organization, item.get("next")?))
-            .min_by_key(OrgKeys::root)
+            .filter_map(|(_, item, _)| Self::check_proposal(organization, item.get("next")?))
+            .min_by_key(|keys| (std::cmp::Reverse(count(keys)), keys.root()))
     }
 
     fn check_proposal(organization: &Organization, next: &Value) -> Option<OrgKeys> {
@@ -1071,19 +1162,14 @@ impl Client {
     fn store_keys(
         &mut self,
         vault_id: &Hash,
+        id: Id,
         keys: &OrgKeys,
         next: Option<(&OrgKeys, Signed)>,
     ) -> Result<(), Error> {
-        // Another item each time. A former owner can have filled the others.
-        let id = match &next {
-            Some(_) => vault_crypto::random()?,
-            None => KEYS,
-        };
         self.write(vault_id, id, |item| {
             item.set_text("type", KEYS_TYPE)?;
             for keys in std::iter::once(keys).chain(next.as_ref().map(|(next, _)| *next)) {
-                let hash = vault_crypto::blob_hash(&keys.to_bytes());
-                let name = format!("{ROOT}{}", api::Hash::from(hash));
+                let name = field_name(keys);
                 if item.item().get(&name).is_none() {
                     item.set(&name, Value::Bytes(keys.to_bytes().to_vec()))?;
                 }
@@ -1174,7 +1260,7 @@ impl Client {
         self.organizations.insert(org_id, org);
         self.vaults.insert(vault_id, vault);
         self.describe_vault(&vault_id, name.trim(), false)?;
-        self.store_keys(&vault_id, &keys, None)?;
+        self.store_keys(&vault_id, KEYS, &keys, None)?;
         self.remember(&org_id, &state.hash(), name.trim())?;
         if let Err(error) = self.call(&request) {
             self.forget_organization(&org_id)?;
@@ -1458,7 +1544,9 @@ impl Client {
         // Tells the other owners, and other devices, who has chosen them.
         let approval = root_approval(&with_root(state, &next)?.hash());
         let approval = self.identity.sign(Kind::OrgRootApproval, approval);
-        self.store_keys(&vault_id, &keys, Some((&next, approval)))?;
+        // Another item each time. A former owner can have filled the others.
+        let item = vault_crypto::random()?;
+        self.store_keys(&vault_id, item, &keys, Some((&next, approval)))?;
         self.sync_vault(&vault_id)?;
         self.approve_replacement(id)
     }
@@ -1514,6 +1602,9 @@ impl Client {
         let new = with_root(state, &next)?;
         let hash = new.hash();
         let signed = keys.sign(Kind::OrgState, new.encode());
+        self.keep_own_copy(id, &keys)?;
+        self.keep_own_copy(id, &next)?;
+        let org = self.organization(id)?;
 
         let mut approvals = Vec::new();
         for approval in decode_all(&org.data.approvals)? {

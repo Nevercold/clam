@@ -4083,6 +4083,83 @@ fn simultaneous_changes_do_not_end_emergency_access() {
 }
 
 #[test]
+fn owners_cannot_destroy_the_root_keys() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ada, ada_kit) = register(&server, "ada@example.org");
+    let (mut ben, ben_kit) = register(&server, "ben@example.org");
+    let id = ada.create_organization("Example").unwrap();
+    admit(&mut ada, &mut ben, OrgRole::Owner);
+    sync(&mut ben);
+    sync(&mut ada);
+    server.url = hostile.url.clone();
+    let _other = sign_in(&server, "ben@example.org", &ben_kit.secret_key);
+    let owners = ben.vaults().into_iter().find(|v| v.name == "Example");
+    let owners = owners.unwrap().id;
+    let keys = own_keys(&hostile, "ben@example.org", &ben_kit);
+
+    // A proposal that is about to disappear is not approved.
+    let approvals = "SELECT count(*) FROM org_approvals";
+    ada.replace_organization_keys(&id).unwrap();
+    let old = newest_state(&hostile, &id).root;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = now.as_millis() as u64;
+    let delete = |time: u64| {
+        publish_list(&hostile, &owners, &keys, 0, &|list| {
+            for (id, entry) in &mut list.entries {
+                if *id != [0; 16] {
+                    entry.deleted_at = Some(time);
+                }
+            }
+        })
+        .unwrap();
+    };
+    delete(now);
+    let before = server.count(approvals);
+    sync(&mut ben);
+    assert_eq!(server.count(approvals), before);
+    assert_eq!(newest_state(&hostile, &id).root, old);
+
+    // Nor does it help to delete everything right before a removal.
+    delete(1);
+    ada.remove_organization_member(&id, &keys.0).unwrap();
+    sync(&mut ada);
+    let mut second = sign_in(&server, "ada@example.org", &ada_kit.secret_key);
+    assert_ne!(newest_state(&hostile, &id).root, old);
+    second.rename_organization(&id, "New").unwrap();
+}
+
+#[test]
+fn unfinished_root_keys_do_not_stop_the_removal_of_devices() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let hostile = HostileServer::start(&server.url);
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut lost, kit) = register(&server, "ada@example.org");
+    let id = lost.create_organization("Example").unwrap();
+    admit(&mut lost, &mut ben, OrgRole::Owner);
+    sync(&mut lost);
+    server.url = hostile.url.clone();
+    let mut ada = sign_in(&server, "ada@example.org", &kit.secret_key);
+    hostile.handle(|name, request, forward| {
+        if name == "organization/approve" {
+            return serde_json::Value::Null;
+        }
+        forward(request)
+    });
+    assert!(ada.remove_organization_member(&id, &own_id(&ben)).is_err());
+    // The user learns that a former owner still knows the keys.
+    assert_eq!(ada.sync().unwrap().problems.len(), 1);
+    let device = ada.devices().into_iter().find(|(_, own)| !own).unwrap().0;
+    let kit = Kit::generate().unwrap();
+    ada.remove_devices(&[device], PASSWORD, &kit).unwrap();
+    assert_eq!(ada.devices().len(), 1);
+    hostile.behave();
+    sync(&mut ada);
+}
+
+#[test]
 fn owners_cannot_fill_the_place_of_new_root_keys() {
     let mut server = Server::new(RegistrationMode::Open);
     let hostile = HostileServer::start(&server.url);

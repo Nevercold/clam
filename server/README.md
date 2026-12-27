@@ -26,7 +26,7 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 | --- | --- | --- |
 | `VAULT_LISTEN` | `127.0.0.1:8080` | Address and port |
 | `VAULT_DATA` | `data` | Directory of the database |
-| `VAULT_REGISTRATION` | `invite` | `open`, `invite`, `organizations` or `closed`. With `organizations`, an invitation of an organization that has an identity provider also works. Such an invitation works for one account, or for any number if a confirmation service has created it. Every account can create an organization, so everyone with an account can let others in. |
+| `VAULT_REGISTRATION` | `invite` | `open`, `invite`, `organizations` or `closed`. With `organizations`, an invitation of an organization that has an identity provider also works. Such an invitation works for one account, or for any number if a confirmation service has created it. Every account can create an organization, so everyone with an account can let any number of others in. Only use this mode if you trust everyone who gets an account. |
 | `VAULT_BEHIND_PROXY` | `false` | Read client addresses from `X-Forwarded-For` |
 | `VAULT_TRUSTED_PROXIES` | none | Addresses or networks of the proxies, such as `10.0.0.0/8`, separated by commas. Needed if there are several in a row, or if they are not in a private network. |
 | `VAULT_STORAGE_LIMIT` | `2048` | MiB each account can store, `0` for no limit. Signed states and keys have a limit of their own, which is always 128 MiB. |
