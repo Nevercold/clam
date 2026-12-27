@@ -212,10 +212,31 @@ fn resolution_table() {
         (Some(Some(old)), Some(old), Some(deleted), Keep(deleted)),
         (Some(Some(old)), Some(old), gone, Remove),
         (Some(Some(old)), Some(edit), gone, Keep(edit)),
-        (Some(Some(old)), Some(edit), Some(deleted), Keep(edit)),
-        (Some(Some(old)), Some(deleted), Some(edit), Keep(edit)),
+        (
+            Some(Some(old)),
+            Some(edit),
+            Some(deleted),
+            Merge {
+                ours: edit,
+                theirs: deleted,
+            },
+        ),
         (Some(None), Some(old), gone, Keep(old)),
-        (None, Some(old), Some(deleted), Keep(old)),
+        (
+            None,
+            Some(old),
+            Some(deleted),
+            Merge {
+                ours: old,
+                theirs: deleted,
+            },
+        ),
+        (
+            None,
+            Some(entry(3, 0, Some(4))),
+            Some(deleted),
+            Keep(entry(3, 0, Some(4))),
+        ),
         (None, gone, Some(old), Keep(old)),
         (
             Some(Some(old)),

@@ -201,6 +201,12 @@ impl Write for Hashing {
 pub(crate) fn snapshot(database: &Database) -> Result<PathBuf, Error> {
     let original = database.0.path().ok_or_else(|| other("no database file"))?;
     let path = Path::new(original).with_extension("snapshot");
+    // Left over if the server was stopped meanwhile.
+    for end in ["-journal", "-wal", "-shm"] {
+        let mut file = path.clone().into_os_string();
+        file.push(end);
+        let _ = fs::remove_file(file);
+    }
     drop(new_file(&path)?);
     let name = path.to_str().ok_or_else(|| other("path is not UTF-8"))?;
     database.0.execute("VACUUM INTO ?1", [name])?;

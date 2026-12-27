@@ -32,7 +32,7 @@ pub(crate) fn load(tx: &Transaction, org_id: &Hash) -> Result<Organization, Erro
         .iter()
         .map(|state| {
             let signed = Signed::decode(&state.0)?;
-            Ok(OrgState::decode(signed.verify(Kind::OrgState)?.0)?)
+            Ok(OrgState::decode(signed.stored_payload())?)
         })
         .collect::<Result<_, Error>>()?;
     Ok(Organization::from_trusted(
@@ -109,7 +109,10 @@ pub(crate) fn require(
 pub(crate) fn rebuild_members(tx: &Transaction) -> Result<Vec<String>, Error> {
     let rebuild = |org_id: &Hash, genesis: Vec<u8>| {
         let states = states(tx, org_id)?;
-        let approvals = approvals(tx, org_id)?;
+        let mut query = tx.prepare("SELECT data FROM org_approvals WHERE org_id = ?1")?;
+        let approvals: Vec<api::Bytes> = query
+            .query_map([org_id], |row| row.get(0).map(api::Bytes))?
+            .collect::<Result<_, _>>()?;
         let organization = open(org_id, &api::Bytes(genesis), &states, &approvals)?;
         store_members(tx, organization.current())
     };
@@ -432,11 +435,13 @@ pub(crate) fn get(
     };
     let genesis = genesis(tx, &org_id)?;
     let (states, more) = states_after(tx, &org_id, request.known)?;
+    let mut approvals = approvals(tx, &org_id, &states)?;
     if more {
         return Ok(api::Organization {
             genesis,
             states,
             more,
+            approvals,
             ..Default::default()
         });
     }
@@ -450,6 +455,7 @@ pub(crate) fn get(
     } else {
         None
     };
+    approvals.extend(self::approvals(tx, &org_id, proposal.as_slice())?);
     // Others only see who is in the same vaults.
     let login_required = logins::is_required(tx, &org_id, user_id)?;
     let is_admin = role >= OrgRole::Admin && !login_required;
@@ -469,8 +475,8 @@ pub(crate) fn get(
         Vec::new()
     };
     let deleted = if is_admin {
-        let organization = load(tx, &org_id)?;
-        let members = organization.current().members.iter();
+        let state = newest_state(tx, &org_id)?;
+        let members = state.members.iter();
         deletions(tx, members.map(|m| (m.user_id, m.fingerprint)))?
     } else {
         Vec::new()
@@ -479,7 +485,7 @@ pub(crate) fn get(
         genesis,
         states,
         more,
-        approvals: approvals(tx, &org_id)?,
+        approvals,
         proposal,
         users,
         // Confirmation services have no login.
@@ -588,13 +594,9 @@ pub(crate) fn preview(
     let (states, more) = states_after(tx, &org_id, request.known)?;
     Ok(api::OrganizationPreview {
         genesis: genesis(tx, &org_id)?,
+        approvals: approvals(tx, &org_id, &states)?,
         states,
         more,
-        approvals: if more {
-            Vec::new()
-        } else {
-            approvals(tx, &org_id)?
-        },
     })
 }
 
@@ -613,7 +615,7 @@ pub(crate) fn allows_registration(
          WHERE org_id = ?1 AND id = ?2 AND expires_at > ?3 AND (is_open OR NOT registered)",
         params![org_id, invitation.invitation_id.0, now()],
     )?;
-    Ok(used == 1 && load(tx, &org_id)?.current().sso.is_some())
+    Ok(used == 1 && newest_state(tx, &org_id)?.sso.is_some())
 }
 
 /// Whether someone is in the newest state, even if they are deactivated.
@@ -634,11 +636,25 @@ fn is_invited(tx: &Transaction, org_id: &Hash, invitation_id: &Id) -> Result<boo
     )?)
 }
 
-fn approvals(tx: &Transaction, org_id: &Hash) -> Result<Vec<api::Bytes>, Error> {
-    let mut query =
-        tx.prepare("SELECT data FROM org_approvals WHERE org_id = ?1 ORDER BY state, signer")?;
-    let approvals = query.query_map([org_id], |row| row.get(0).map(api::Bytes))?;
-    Ok(approvals.collect::<Result<_, _>>()?)
+/// The approvals of some states that are stored.
+fn approvals(
+    tx: &Transaction,
+    org_id: &Hash,
+    states: &[api::Bytes],
+) -> Result<Vec<api::Bytes>, Error> {
+    let mut query = tx.prepare(
+        "SELECT data FROM org_approvals WHERE org_id = ?1 AND state = ?2 ORDER BY signer",
+    )?;
+    let mut approvals = Vec::new();
+    for state in states {
+        let signed = Signed::decode(&state.0)?;
+        let state = vault_state::hash(Kind::OrgState, signed.stored_payload());
+        let rows = query.query_map(params![org_id, state], |row| row.get(0).map(api::Bytes))?;
+        for approval in rows {
+            approvals.push(approval?);
+        }
+    }
+    Ok(approvals)
 }
 
 pub(crate) fn delete(

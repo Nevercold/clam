@@ -139,7 +139,8 @@ entry = {
 
 The list is padded like an item, with a maximum of 64 MiB, and encrypted with the `vault_key`. The associated data is `["vault/v1/item-list", vault_id, seq]`. `items_root` in the manifest is the SHA-256 of this ciphertext.
 
-- A deleted item keeps its entry and blob for 30 days, so it can be restored. After that a client removes the entry.
+- A deleted item keeps its entry and blob for 30 days, so it can be restored. After that, a client replaces the blob by 32 zero bytes and increases the `revision`. The entry stays for good. Without it, nobody could tell later that an old copy of the item is not a new one.
+- Restoring an item writes one of its fields again with the same value, so that this is newer than the deletion.
 - Every change to an item increases its `revision` and creates a new blob.
 
 ### Merging lists
@@ -151,11 +152,11 @@ The list is padded like an item, with a maximum of 64 MiB, and encrypted with th
 | equal | keep |
 | only one side changed since `base` | that side, including a deletion or a removed entry |
 | missing on one side, no `base` or changed on the other | keep the one that exists |
-| both changed, one deleted | the one that was edited |
+| both changed, one deleted | merge the items. The result is deleted, unless a field has a later write than the time of the deletion. |
 | both changed, both active | merge the items |
 | both deleted | the higher revision, then the larger hash |
 
-Without `base`, everything counts as changed. The result may then bring back a deleted item but never loses an edit. A merged item gets the higher revision plus one.
+Without `base`, everything counts as changed. A server that shows an old list to a device can therefore not bring deleted items back. A merged item gets the higher revision plus one. Revisions do not tell which side is newer, because a new `vault_key` increases them too.
 
 ## 6. Open questions
 

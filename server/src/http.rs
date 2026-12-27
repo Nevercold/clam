@@ -237,7 +237,7 @@ async fn receive_public<C: Call>(
         discard_body(body, C::MAX_REQUEST).await;
         return Err(ErrorCode::TooManyRequests.into());
     }
-    read::<C, _>(&app.public_memory, site(client.address), client, body).await
+    read::<C, _>(&app.public_memory, client.address, client, body).await
 }
 
 /// A request of someone who has a session.

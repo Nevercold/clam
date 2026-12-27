@@ -121,13 +121,17 @@ impl Person {
     /// Names of attributes don't depend on case. Unknown ones are ignored.
     fn set(&mut self, name: &str, value: &Value) -> Result<(), Failure> {
         let text = || match value.as_str() {
-            Some(text) if text.len() <= MAX_TEXT && !text.contains(api::is_hidden) => {
-                Ok(text.trim())
-            }
+            Some(text) if text.len() <= MAX_TEXT => Ok(text.trim()),
             _ => Err(Failure::Invalid),
         };
+        let is_hidden = value.as_str().is_some_and(|s| s.contains(api::is_hidden));
         match name.to_ascii_lowercase().as_str() {
+            // Whoever got such a name before they were refused can still leave.
+            "username" if is_hidden && !self.active && text()?.to_lowercase() == self.user_name => {
+            }
+            "username" if is_hidden => return Err(Failure::Invalid),
             "username" => self.user_name = text()?.to_lowercase(),
+            "externalid" if is_hidden && self.active => return Err(Failure::Invalid),
             "externalid" if value.is_null() => self.external_id = None,
             "externalid" => self.external_id = Some(text()?.to_owned()),
             // Some providers send it as text.

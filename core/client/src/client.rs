@@ -436,12 +436,16 @@ impl Client {
             return Err(Error::NotPermitted);
         }
         let item = self.item(vault, id)?.clone();
-        self.put(vault, *id, item, Some(now()))
+        // The clocks of other devices may be ahead.
+        let time = now().max(item.last_write().unwrap_or_default());
+        self.put(vault, *id, item, Some(time))
     }
 
     pub fn restore_item(&mut self, vault: &Hash, id: &Id) -> Result<(), Error> {
         self.require_role(vault, Role::Write)?;
-        let item = self.item(vault, id)?.clone();
+        let mut item = self.item(vault, id)?.clone();
+        // Otherwise the deletion would count when histories are merged.
+        item.touch(self.clock.tick(now())?)?;
         self.put(vault, *id, item, None)
     }
 }

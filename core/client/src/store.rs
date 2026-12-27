@@ -74,6 +74,11 @@ pub(crate) struct State {
     /// From the last sync.
     #[serde(default)]
     pub emergency: Emergency,
+    /// Emergency access that the user has confirmed on this device, by contact.
+    /// Missing on the device that has created the account. All others cannot
+    /// know whether the server has shown them the newest settings.
+    #[serde(default)]
+    pub confirmed_access: Option<BTreeMap<Id, Hash>>,
     /// Whether the server may have lost something that this device has.
     #[serde(default)]
     pub offer_files: bool,
@@ -100,6 +105,10 @@ pub(crate) struct OrgData {
     pub proposal: Option<Bytes>,
     pub version: Option<Hash>,
     pub available: bool,
+    /// Whether there are two histories. Nothing is shared any longer then,
+    /// until the user has joined again.
+    #[serde(default)]
+    pub diverged: bool,
     #[serde(default)]
     pub login_required: bool,
     #[serde(default)]

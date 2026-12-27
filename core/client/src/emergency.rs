@@ -12,7 +12,7 @@ use vault_state::cbor::Value;
 use vault_state::{Hash, Id, Signed};
 
 use crate::organizations::is_record;
-use crate::sharing::verify_bundle;
+use crate::sharing::{looks_like, verify_bundle};
 use crate::sync::fetch_blobs;
 use crate::vault::{ABOUT, Change, LocalVault, verify_new};
 use crate::{Client, Contact, Error, Person};
@@ -34,6 +34,9 @@ pub struct EmergencyContact {
     pub settings: EmergencySettings,
     /// Whether the server has the current keys for this contact.
     pub active: bool,
+    /// Whether this device waits for [`Client::set_emergency_access`]. The
+    /// server may have hidden from it that the access was taken back.
+    pub needs_confirmation: bool,
     /// When the contact gets access, in seconds since 1970, if they have
     /// asked for it.
     pub available_at: Option<u64>,
@@ -42,6 +45,7 @@ pub struct EmergencyContact {
 /// Access that someone else has given to this user.
 #[derive(Debug, Clone)]
 pub struct EmergencyOffer {
+    /// The address is empty if it could be taken for the one of a contact.
     pub owner: Person,
     /// False if the owner is not a contact with this identity.
     pub trusted: bool,
@@ -64,6 +68,18 @@ pub(crate) fn settings(contact: &Item) -> Option<EmergencySettings> {
 
 fn read(entry: &api::EmergencyEntry) -> Result<(EmergencyAccess, Hash), Error> {
     Ok(EmergencyAccess::read(&Signed::decode(&entry.data.0)?)?)
+}
+
+/// Stands for a contact and the settings that the user has confirmed.
+fn summary(contact: &Contact) -> Hash {
+    let settings = contact.emergency.iter();
+    let vaults = settings.clone().flat_map(|s| &s.vaults);
+    let fields = [
+        Value::Bytes(contact.person.fingerprint.to_vec()),
+        Value::Array(settings.map(|s| Value::Uint(s.days)).collect()),
+        Value::Array(vaults.map(|id| Value::Bytes(id.to_vec())).collect()),
+    ];
+    vault_crypto::blob_hash(&Value::Array(fields.into()).encode())
 }
 
 impl Client {
@@ -97,14 +113,23 @@ impl Client {
             .is_some_and(|(theirs, signer)| theirs == *access && signer == self.fingerprint())
     }
 
+    /// Whether this device may give a contact the current keys.
+    fn is_confirmed(&self, contact: &Contact) -> bool {
+        self.state.confirmed_access.as_ref().is_none_or(|known| {
+            known.get(&contact.person.user_id.into()) == Some(&summary(contact).into())
+        })
+    }
+
     pub fn emergency_contacts(&self) -> Vec<EmergencyContact> {
         self.contacts()
             .into_iter()
             .filter_map(|contact| {
                 let access = self.desired_access(&contact)?;
                 let entry = self.given_entry(&access.contact);
+                let active = self.is_current(&access);
                 Some(EmergencyContact {
-                    active: self.is_current(&access),
+                    active,
+                    needs_confirmation: !active && !self.is_confirmed(&contact),
                     available_at: entry.and_then(|entry| entry.available_at),
                     settings: contact.emergency?,
                     person: contact.person,
@@ -119,20 +144,31 @@ impl Client {
         received
             .filter_map(|entry| {
                 let (access, signer) = read(entry).ok()?;
-                let owner = Person {
-                    // Whoever offers it could have chosen something that looks
-                    // like another address.
-                    email: entry.user.email.replace(api::is_hidden, "\u{fffd}"),
-                    user_id: entry.user.user_id.0,
-                    fingerprint: signer,
-                };
-                if access.owner != owner.user_id || access.fingerprint != self.fingerprint() {
+                let user_id = entry.user.user_id.0;
+                if access.owner != user_id || access.fingerprint != self.fingerprint() {
                     return None;
                 }
+                let contact = contacts
+                    .iter()
+                    .find(|c| c.person.user_id == user_id && c.person.fingerprint == signer);
+                // The server could give the name of a contact to someone else,
+                // or one that looks like it.
+                let is_misleading = contacts
+                    .iter()
+                    .map(|c| &c.person)
+                    .any(|p| p.user_id != user_id && looks_like(&p.email, &entry.user.email));
+                let email = match contact {
+                    Some(contact) => contact.person.email.clone(),
+                    None if is_misleading => String::new(),
+                    None => entry.user.email.replace(api::is_hidden, "\u{fffd}"),
+                };
+                let owner = Person {
+                    email,
+                    user_id,
+                    fingerprint: signer,
+                };
                 Some(EmergencyOffer {
-                    trusted: contacts.iter().any(|c| {
-                        c.person.user_id == owner.user_id && c.person.fingerprint == signer
-                    }),
+                    trusted: contact.is_some(),
                     owner,
                     days: access.days,
                     vaults: access.vaults.len(),
@@ -178,6 +214,13 @@ impl Client {
                 item.remove(VAULTS)
             }
         })?;
+        if let Some(known) = &mut self.state.confirmed_access {
+            let confirmed = Contact {
+                emergency: settings.clone(),
+                ..contact.clone()
+            };
+            known.insert((*user_id).into(), summary(&confirmed).into());
+        }
         self.sync_all()?;
         if let Some(settings) = settings {
             lost.retain(|id| !settings.vaults.contains(id));
@@ -215,10 +258,10 @@ impl Client {
             Err(Error::Response) => return Ok(()),
             other => other?,
         };
-        let access: Vec<(String, EmergencyAccess)> = self
-            .contacts()
+        let contacts = self.contacts();
+        let access: Vec<(&Contact, EmergencyAccess)> = contacts
             .iter()
-            .filter_map(|c| Some((c.person.email.clone(), self.desired_access(c)?)))
+            .filter_map(|c| Some((c, self.desired_access(c)?)))
             .collect();
 
         let mut changed = false;
@@ -229,11 +272,11 @@ impl Client {
                 changed = true;
             }
         }
-        for (email, access) in &access {
-            if self.is_current(access) {
+        for (contact, access) in &access {
+            if self.is_current(access) || !self.is_confirmed(contact) {
                 continue;
             }
-            match self.give_access(email, access) {
+            match self.give_access(&contact.person.email, access) {
                 Ok(()) => changed = true,
                 Err(Error::Network(e)) => return Err(Error::Network(e)),
                 Err(_) => {}

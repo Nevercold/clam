@@ -50,6 +50,10 @@ pub(crate) struct Prepared {
     list: ItemList,
     sealed_list: Vec<u8>,
     key: (u64, VaultKey),
+    /// Whether the other members do not have the key yet.
+    pub new_key: bool,
+    /// Those who are members afterwards.
+    pub members: MemberList,
     /// Payloads of headers that are new to this device.
     headers: Vec<Vec<u8>>,
     /// All blobs that the new list needs.
@@ -112,6 +116,15 @@ fn next_revision(revision: u64) -> Result<u64, Error> {
     revision
         .checked_add(1)
         .ok_or(vault_model::Error::InvalidList.into())
+}
+
+fn next_key(epoch: u64) -> Result<(u64, VaultKey), Error> {
+    let epoch = epoch.checked_add(1).ok_or(Error::Response)?;
+    Ok((epoch, VaultKey::generate()?))
+}
+
+fn is_same(a: &VaultKey, b: &VaultKey) -> bool {
+    a.expose() == b.expose()
 }
 
 /// Hashes of all blocks of an item's attachments.
@@ -471,9 +484,10 @@ impl LocalVault {
 
     /// Hashes of all blobs that a list needs, including attachments.
     fn needed(&self, list: &ItemList) -> BTreeSet<Hash> {
-        let blobs = list.entries.values().map(|e| e.blob);
-        blobs
-            .flat_map(|blob| {
+        let entries = list.entries.values().filter(|e| !e.is_purged());
+        entries
+            .flat_map(|entry| {
+                let blob = entry.blob;
                 let files = self.files.get(&blob).into_iter().flatten().copied();
                 std::iter::once(blob).chain(files)
             })
@@ -596,6 +610,45 @@ impl LocalVault {
         self.items.insert(id, item);
     }
 
+    /// Whether our newest state was signed by someone who may still write
+    /// according to `list`.
+    fn signer_may_write(&self, list: &MemberList) -> Result<bool, Error> {
+        let signed = Signed::decode(&self.manifest.0)?;
+        let (_, signer) = signed.verify(Kind::Manifest)?;
+        Ok(list.role_of(&signer) >= Some(Role::Write))
+    }
+
+    /// Key and items of a state from the server. After the histories have
+    /// diverged, the same epoch can have different keys.
+    fn open_remote(
+        &self,
+        keys: &Keys,
+        remote: &api::VaultState,
+        manifest: &Manifest,
+        newest: &MemberList,
+    ) -> Result<(VaultKey, ItemList), Error> {
+        let epoch = manifest.key_epoch;
+        let open = |key: VaultKey| {
+            let (id, seq) = (self.id(), manifest.seq);
+            let list = &remote.item_list.0;
+            let list = ItemList::open(list, &manifest.items_root, &key, id, seq)?;
+            Ok((key, list))
+        };
+        if let Some(key) = self.keys.get(&epoch)
+            && let Ok(opened) = open(key.clone())
+        {
+            return Ok(opened);
+        }
+        open(key_from_grants(
+            &remote.grants,
+            epoch,
+            keys.account_key,
+            keys.identity,
+            keys.user_id,
+            newest,
+        )?)
+    }
+
     /// Takes over a newer state from the server. Local changes are kept.
     pub fn receive(
         &mut self,
@@ -619,7 +672,7 @@ impl LocalVault {
             },
             other => other?,
         };
-        let signer_may_write = match outcome {
+        let mut their_changes_count = match outcome {
             Outcome::Unchanged => return Ok(Received::Unchanged),
             Outcome::ServerBehind => return Ok(Received::ServerBehind),
             Outcome::Advanced => true,
@@ -633,40 +686,64 @@ impl LocalVault {
             Some(list) if list.number > self.state.members().number => list,
             _ => self.state.members().clone(),
         };
-        let forked = matches!(outcome, Outcome::Fork { .. });
-        let may_write = newest.role_of(&keys.identity.fingerprint()) >= Some(Role::Write);
-        if forked && !(signer_may_write && may_write) {
+        let mut forked = matches!(outcome, Outcome::Fork { .. });
+        let mut is_replaced = false;
+        if forked && their_changes_count && !self.signer_may_write(&newest)? {
+            // Someone who was removed made the last change that we know. The
+            // other history goes on without it.
+            state.replace(&signed, &headers, &lists, self.organization.as_deref())?;
+            forked = false;
+            is_replaced = true;
+        }
+        let role = newest.role_of(&own);
+        // Only managers can end a history that someone went on with after they
+        // were removed. Nothing of it is taken over.
+        let required = if their_changes_count {
+            Role::Write
+        } else {
+            Role::Manage
+        };
+        if forked && role < Some(required) {
             return Err(Error::VaultFork(*self.id()));
         }
+        their_changes_count |= !forked;
 
-        let their_key = match self.keys.get(&theirs.key_epoch) {
-            Some(key) => key.clone(),
-            None => key_from_grants(
-                &remote.grants,
-                theirs.key_epoch,
-                keys.account_key,
-                keys.identity,
-                keys.user_id,
-                &newest,
-            )?,
+        let (our_epoch, our_key) = self.key()?;
+        let (their_key, their_list) = if their_changes_count {
+            self.open_remote(keys, remote, &theirs, &newest)?
+        } else {
+            (our_key.clone(), self.working.clone())
         };
-        let their_list = ItemList::open(
-            &remote.item_list.0,
-            &theirs.items_root,
-            &their_key,
-            self.id(),
-            theirs.seq,
-        )?;
         fetch(&missing_blobs(store, &their_list))?;
 
+        let their_epoch = theirs.key_epoch;
+        let (epoch, target) = if !forked {
+            (their_epoch, their_key.clone())
+        } else if role >= Some(Role::Manage) {
+            // Each history may have a key that former members know.
+            next_key(our_epoch.max(their_epoch))?
+        } else {
+            // Those who are not in the newest list may know keys that are not
+            // from its history.
+            let ours = self.state.members().number == newest.number;
+            let theirs = theirs.list_number == newest.number;
+            if theirs && their_epoch >= our_epoch {
+                (their_epoch, their_key.clone())
+            } else if ours && our_epoch > their_epoch {
+                (our_epoch, our_key.clone())
+            } else {
+                return Err(Error::VaultFork(*self.id()));
+            }
+        };
         // The published list is only a common state if nothing has diverged.
         let base = (!forked).then_some(&self.published);
-        let (our_epoch, our_key) = self.key()?;
         let merged = Merge {
             store,
             vault_id: *self.id(),
-            ours: (our_epoch, our_key),
-            theirs: (theirs.key_epoch, &their_key),
+            ours: our_key,
+            theirs: &their_key,
+            target: &target,
+            dropped: is_replaced.then_some(&self.published),
         }
         .run(base, &self.working, &their_list)?;
 
@@ -689,20 +766,16 @@ impl LocalVault {
             headers: [headers, vec![payload.to_vec()]].concat(),
             lists,
         };
-        let key = if theirs.key_epoch > our_epoch {
-            (theirs.key_epoch, their_key)
-        } else {
-            (our_epoch, our_key.clone())
-        };
-        let merge = self.seal(
+        let mut merge = self.seal(
             store,
             keys.identity,
             merged,
-            key,
+            (epoch, target),
             newest,
             Vec::new(),
             Some(other),
         )?;
+        merge.new_key = role >= Some(Role::Manage);
         Ok(Received::Merged(Box::new(merge)))
     }
 
@@ -717,16 +790,19 @@ impl LocalVault {
         let (epoch, key) = self.key()?;
         let mut key = (epoch, key.clone());
         let mut list = self.working.clone();
-        list.entries.retain(|_, e| {
-            e.deleted_at
-                .is_none_or(|t| t.saturating_add(RETENTION) > now)
-        });
+        for entry in list.entries.values_mut() {
+            let time = entry.deleted_at.filter(|_| !entry.is_purged());
+            if time.is_some_and(|time| time.saturating_add(RETENTION) <= now) {
+                entry.purge()?;
+            }
+        }
 
         if change.new_key {
-            key = (epoch + 1, VaultKey::generate()?);
+            key = next_key(epoch)?;
             for (id, entry) in &mut list.entries {
                 // Unreadable items stay as they are.
-                if let Some(item) = self.items.get(id) {
+                let item = self.items.get(id).filter(|_| !entry.is_purged());
+                if let Some(item) = item {
                     let revision = next_revision(entry.revision)?;
                     let vault_id = *self.id();
                     *entry = seal_item(
@@ -758,7 +834,9 @@ impl LocalVault {
                 None => identity.sign(Kind::MemberList, members.encode()),
             });
         }
-        self.seal(store, identity, list, key, members, lists, None)
+        let mut prepared = self.seal(store, identity, list, key, members, lists, None)?;
+        prepared.new_key = change.new_key;
+        Ok(prepared)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -796,7 +874,8 @@ impl LocalVault {
         let old = self.needed(&self.published);
         let mut new = self.needed(&list);
         for (id, entry) in &list.entries {
-            if !self.files.contains_key(&entry.blob)
+            if !entry.is_purged()
+                && !self.files.contains_key(&entry.blob)
                 && let Ok(item) = open_item(store, &key.1, *self.id(), *id, entry)
             {
                 new.extend(blocks(&item));
@@ -808,6 +887,8 @@ impl LocalVault {
             lists,
             sealed_list,
             key,
+            new_key: false,
+            members,
             headers,
             released: old.difference(&new).map(|h| (*h).into()).collect(),
             blobs: new.difference(&old).copied().collect(),
@@ -931,18 +1012,31 @@ impl LocalVault {
         prepared: &Prepared,
         bundles: &BTreeMap<Id, KeyBundle>,
     ) -> Result<Vec<api::Grant>, Error> {
-        let members = match prepared.lists.last() {
-            Some(list) => decode_list(list)?,
-            None => self.state.members().clone(),
-        };
+        let (epoch, key) = &prepared.key;
+        self.share_with(identity, &prepared.members, (*epoch, key), bundles)
+    }
+
+    /// Wraps the current key for all other members.
+    pub fn current_shares(
+        &self,
+        identity: &Identity,
+        bundles: &BTreeMap<Id, KeyBundle>,
+    ) -> Result<Vec<api::Grant>, Error> {
+        self.share_with(identity, self.state.members(), self.key()?, bundles)
+    }
+
+    fn share_with(
+        &self,
+        identity: &Identity,
+        members: &MemberList,
+        (epoch, key): (u64, &VaultKey),
+        bundles: &BTreeMap<Id, KeyBundle>,
+    ) -> Result<Vec<api::Grant>, Error> {
         let own = identity.fingerprint();
         let others = members.members.iter().filter(|m| m.fingerprint != own);
         others
             .filter_map(|member| Some((member, bundles.get(&member.user_id)?)))
-            .map(|(member, bundle)| {
-                let (epoch, key) = &prepared.key;
-                share_grant(identity, member, bundle, self.id(), *epoch, key)
-            })
+            .map(|(member, bundle)| share_grant(identity, member, bundle, self.id(), epoch, key))
             .collect()
     }
 
@@ -1023,7 +1117,8 @@ pub(crate) fn descends_from(remote: &api::VaultState, earlier: &Hash) -> Result<
 }
 
 fn missing_blobs(store: &Store, list: &ItemList) -> Vec<Hash> {
-    let hashes: HashSet<Hash> = list.entries.values().map(|e| e.blob).collect();
+    let entries = list.entries.values().filter(|e| !e.is_purged());
+    let hashes: HashSet<Hash> = entries.map(|e| e.blob).collect();
     hashes.into_iter().filter(|h| !store.has_blob(h)).collect()
 }
 
@@ -1039,9 +1134,14 @@ pub(crate) enum Received {
 struct Merge<'a> {
     store: &'a Store,
     vault_id: Hash,
-    /// Epoch and key of each side. The result uses the newer one.
-    ours: (u64, &'a VaultKey),
-    theirs: (u64, &'a VaultKey),
+    /// The key of each side.
+    ours: &'a VaultKey,
+    theirs: &'a VaultKey,
+    /// The key of the result.
+    target: &'a VaultKey,
+    /// A list with changes that do not count. Only what is new since then is
+    /// taken over from our side.
+    dropped: Option<&'a ItemList>,
 }
 
 impl Merge<'_> {
@@ -1066,14 +1166,6 @@ impl Merge<'_> {
         Ok(result)
     }
 
-    fn target(&self) -> (u64, &VaultKey) {
-        if self.ours.0 > self.theirs.0 {
-            self.ours
-        } else {
-            self.theirs
-        }
-    }
-
     fn open(&self, id: Id, entry: &Entry, key: &VaultKey) -> Result<Item, Error> {
         open_item(self.store, key, self.vault_id, id, entry)
     }
@@ -1085,10 +1177,9 @@ impl Merge<'_> {
         revision: u64,
         deleted_at: Option<u64>,
     ) -> Result<Entry, Error> {
-        let (_, key) = self.target();
         seal_item(
             self.store,
-            key,
+            self.target,
             self.vault_id,
             id,
             item,
@@ -1098,8 +1189,8 @@ impl Merge<'_> {
     }
 
     /// Encrypts an entry again if its key is outdated.
-    fn keep(&self, id: Id, entry: Entry, (epoch, key): (u64, &VaultKey)) -> Result<Entry, Error> {
-        if epoch == self.target().0 {
+    fn keep(&self, id: Id, entry: Entry, key: &VaultKey) -> Result<Entry, Error> {
+        if is_same(key, self.target) || entry.is_purged() {
             return Ok(entry);
         }
         match self.open(id, &entry, key) {
@@ -1112,24 +1203,52 @@ impl Merge<'_> {
     }
 
     fn merge(&self, id: Id, ours: Entry, theirs: Entry) -> Result<Entry, Error> {
-        // If one side cannot be read, only the other one is worth keeping.
-        let Ok(our_item) = self.open(id, &ours, self.ours.1) else {
-            return self.keep(id, theirs, self.theirs);
+        let our_item = self.open(id, &ours, self.ours);
+        let dropped = self.dropped.and_then(|list| {
+            let entry = list.entries.get(&id)?;
+            self.open(id, entry, self.ours).ok()
+        });
+        let our_item = our_item.map(|item| match &dropped {
+            Some(dropped) => item.without(dropped),
+            None => item,
+        });
+        let their_item = self.open(id, &theirs, self.theirs);
+        // At most one side has deleted the item. A later write brings it back.
+        let is_newer = |item: &Result<Item, Error>, time| {
+            let written = item.as_ref().ok().and_then(Item::last_write);
+            written > Some(time)
         };
-        let Ok(their_item) = self.open(id, &theirs, self.theirs.1) else {
-            return self.keep(id, ours, self.ours);
+        let deleted_at = match (ours.deleted_at, theirs.deleted_at) {
+            (Some(time), _) if !is_newer(&their_item, time) => Some(time),
+            (_, Some(time)) if !is_newer(&our_item, time) => Some(time),
+            _ => None,
+        };
+        let (our_item, their_item) = match (our_item, their_item) {
+            (Ok(ours), Ok(theirs)) => (ours, theirs),
+            // If one side cannot be read, only the other one is worth keeping,
+            // but not if that would undo the deletion.
+            (_, Err(_)) if deleted_at.is_some() && deleted_at == theirs.deleted_at => {
+                return self.keep(id, theirs, self.theirs);
+            }
+            (Err(_), _) if deleted_at.is_some() && deleted_at == ours.deleted_at => {
+                return self.keep(id, ours, self.ours);
+            }
+            (Err(_), _) => return self.keep(id, theirs, self.theirs),
+            (_, Err(_)) => return self.keep(id, ours, self.ours),
         };
         let mut merged = our_item.clone();
         merged.merge(&their_item);
-        let target = self.target().0;
-        if merged == their_item && self.theirs.0 == target {
+        let fits = |item: &Item, entry: &Entry, key: &VaultKey| {
+            merged == *item && entry.deleted_at == deleted_at && is_same(key, self.target)
+        };
+        if fits(&their_item, &theirs, self.theirs) {
             return Ok(theirs);
         }
-        if merged == our_item && self.ours.0 == target && ours.revision > theirs.revision {
+        if fits(&our_item, &ours, self.ours) && ours.revision > theirs.revision {
             return Ok(ours);
         }
         let revision = next_revision(ours.revision.max(theirs.revision))?;
-        self.seal(id, &merged, revision, None)
+        self.seal(id, &merged, revision, deleted_at)
     }
 }
 
@@ -1138,5 +1257,48 @@ pub(crate) fn bytes<const N: usize>(item: &Item, name: &str) -> Option<[u8; N]> 
     match item.get(name)? {
         Value::Bytes(bytes) => bytes.as_slice().try_into().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_items_leave_a_mark() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let account_key = AccountKey::generate().unwrap();
+        let identity = Identity::generate().unwrap();
+        let keys = Keys {
+            account_key: &account_key,
+            identity: &identity,
+            user_id: &[1; 16],
+        };
+        let genesis = LocalVault::genesis(&keys, None).unwrap();
+        let (mut vault, _) = LocalVault::create(&keys, genesis, None).unwrap();
+        let id = [2; 16];
+        vault.put(&store, id, Item::new(), Some(5)).unwrap();
+        let publish = |vault: &mut LocalVault, now, new_key| {
+            let change = Change {
+                new_key,
+                ..Change::default()
+            };
+            let prepared = vault.prepare(&store, &identity, change, now).unwrap();
+            vault.adopt(&store, prepared).unwrap();
+            vault.working.entries[&id]
+        };
+
+        let kept = publish(&mut vault, 5 + RETENTION - 1, false);
+        assert!(!kept.is_purged());
+        assert_eq!(vault.items().count(), 1);
+        for new_key in [false, true, false] {
+            let entry = publish(&mut vault, 5 + RETENTION, new_key);
+            assert!(entry.is_purged());
+            assert_eq!((entry.revision, entry.deleted_at), (2, Some(5)));
+            assert_eq!(vault.items().count(), 0);
+            assert!(vault.blobs().is_empty());
+        }
     }
 }

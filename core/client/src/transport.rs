@@ -88,7 +88,9 @@ impl Transport for Http {
         let body = response
             .body_mut()
             .with_config()
-            .limit(4 * MAX_BODY as u64)
+            // More than everything that a server stores for an account besides
+            // items, which are fetched one after the other.
+            .limit(8 * MAX_BODY as u64)
             .read_to_vec()
             .map_err(|e| Error::Network(e.to_string()))?;
         Ok((response.status().as_u16(), body))
@@ -117,7 +119,7 @@ const MAX_PAGES_LENGTH: usize = 512 << 20;
 /// there already. `list` returns the entries of an answer, and whether there are
 /// more. The last answer has the complete list then.
 pub(crate) fn all_pages<T>(
-    fetch: impl Fn(u64) -> Result<T, Error>,
+    mut fetch: impl FnMut(u64) -> Result<T, Error>,
     list: impl Fn(&mut T) -> (&mut Vec<Bytes>, bool),
 ) -> Result<T, Error> {
     let (mut entries, mut length) = (Vec::new(), 0);
@@ -135,6 +137,26 @@ pub(crate) fn all_pages<T>(
         }
     }
     Err(Error::Response)
+}
+
+/// Puts the lists of all answers but the last one into the last one. They are
+/// part of what [`all_pages`] fetches, but nobody has to ask for more of them.
+pub(crate) fn with_approvals<T>(
+    fetch: impl Fn(u64) -> Result<T, Error>,
+    list: impl Fn(&mut T) -> (&mut Vec<Bytes>, bool),
+    approvals: impl Fn(&mut T) -> &mut Vec<Bytes>,
+) -> Result<T, Error> {
+    let mut found = Vec::new();
+    let mut last = all_pages(
+        |known| {
+            let mut answer = fetch(known)?;
+            found.append(approvals(&mut answer));
+            Ok(answer)
+        },
+        list,
+    )?;
+    *approvals(&mut last) = found;
+    Ok(last)
 }
 
 /// Asks a relay for a handle for this device. See [`crate::Client::set_push`].

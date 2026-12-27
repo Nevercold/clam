@@ -10,6 +10,12 @@ use crate::{Result, Session};
 #[derive(uniffi::Object)]
 pub struct ManagedSetup(Mutex<vault_client::ManagedSetup>);
 
+/// Whoever has written the link could try to make an address look like another
+/// one.
+fn visible(text: &str) -> String {
+    text.replace(vault_client::is_hidden, "\u{fffd}")
+}
+
 impl ManagedSetup {
     fn setup(&self) -> MutexGuard<'_, vault_client::ManagedSetup> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -28,22 +34,22 @@ impl ManagedSetup {
 
     /// Name of the organization.
     pub fn organization(&self) -> String {
-        self.setup().organization().to_owned()
+        visible(self.setup().organization())
     }
 
     /// Address of the server for the account. Like the following ones, the user
     /// should see it before the login.
     pub fn server(&self) -> String {
-        self.setup().server().to_owned()
+        visible(self.setup().server())
     }
 
     /// Address of the identity provider.
     pub fn issuer(&self) -> String {
-        self.setup().issuer().to_owned()
+        visible(self.setup().issuer())
     }
 
     pub fn key_server(&self) -> String {
-        self.setup().key_server().to_owned()
+        visible(self.setup().key_server())
     }
 
     /// The app opens this address in a browser.

@@ -206,6 +206,7 @@ HPKE `info` is `vault/v1/emergency-access`. The associated data is the CBOR arra
 
 - The owner only creates this object for contacts whose fingerprint they have compared, and only for vaults they own.
 - After every sync, the owner's client compares the objects on the server with its settings. It replaces those with other contents, such as an old `key_epoch`, and deletes those of contacts it has no settings for.
+- Only the device that created the account does this on its own. All others cannot know whether the server hides that the user has taken the access back. They create an object only after the user has saved the settings of this contact on the device, and again when its `key_epoch` changes. Other settings or another fingerprint need another confirmation.
 - When a contact loses access to a vault, the owner replaces its `vault_key`.
 - The contact opens the object only if the signer is one of their own contacts. They verify the vaults like those shared with them, except that they are not in the member list.
 

@@ -4,9 +4,10 @@ use std::sync::Arc;
 use vault_crypto::{KeyBundle, blob_hash};
 use vault_protocol as api;
 use vault_protocol::{ErrorCode, MAX_BLOB, MAX_FETCH};
-use vault_state::{Genesis, Hash, Id, Role, Signed};
+use vault_state::{Genesis, Hash, Id, MemberList, Role, Signed};
 
 use crate::client::now;
+use crate::organizations::current_members;
 use crate::store::Store;
 use crate::transport::{Transport, all_pages, call};
 use crate::vault::{ABOUT, Change, LocalVault, Prepared, Received, own_grant};
@@ -288,13 +289,23 @@ impl Client {
                 }
                 Received::ServerBehind => self.catch_up(id),
                 Received::Merged(prepared) => {
-                    let grants = vec![vault.own_grant(&prepared, &self.keys())?];
+                    let mut grants = vec![vault.own_grant(&prepared, &self.keys())?];
+                    if prepared.new_key {
+                        let bundles = self.entitled_keys(&vault, &prepared.members)?;
+                        grants.extend(vault.shares(&self.identity, &prepared, &bundles)?);
+                    }
                     let mut push = vault.merge_push(&prepared, grants)?;
                     self.upload_missing(id, &mut push)?;
                     self.send(id, push).and_then(|()| {
+                        let new_key = prepared.new_key;
                         vault.adopt(&self.store, *prepared)?;
                         self.vaults.insert(*id, vault);
-                        self.save()
+                        self.save()?;
+                        if new_key {
+                            self.share_again(id)
+                        } else {
+                            Ok(())
+                        }
                     })
                 }
             };
@@ -304,6 +315,37 @@ impl Client {
             }
         }
         Err(Error::Busy)
+    }
+
+    /// The keys of those members who may have the key of a vault now.
+    fn entitled_keys(
+        &self,
+        vault: &LocalVault,
+        list: &MemberList,
+    ) -> Result<BTreeMap<Id, KeyBundle>, Error> {
+        let mut members = list.members.clone();
+        if let Some(organization) = &vault.organization {
+            let current = current_members(list, organization);
+            members.retain(|member| {
+                let mut current = current.iter();
+                current.any(|m| m.user_id == member.user_id && m.fingerprint == member.fingerprint)
+            });
+        }
+        self.keys_for(vault.id(), &members)
+    }
+
+    /// Sends the key to all members again. A restored server may not have known
+    /// all of them before it got the newest list.
+    fn share_again(&self, id: &Hash) -> Result<(), Error> {
+        let vault = self.vault(id)?;
+        let bundles = self.entitled_keys(vault, vault.state.members())?;
+        let grants = vault.current_shares(&self.identity, &bundles)?;
+        if grants.is_empty() {
+            return Ok(());
+        }
+        let mut push = vault.full_push(&self.identity, grants)?;
+        push.blobs.clear();
+        self.send(id, push)
     }
 
     fn send(&self, id: &Hash, push: api::Push) -> Result<(), Error> {
@@ -343,6 +385,11 @@ impl Client {
     /// Publishes local changes. Fails with `Conflict` if the server has newer
     /// ones.
     fn publish(&mut self, id: &Hash) -> Result<(), Error> {
+        if !self.vault(id)?.has_changes() {
+            return Ok(());
+        }
+        // Someone who has left may have chosen the current key.
+        self.renew_org_vault(id)?;
         let vault = self.vault(id)?;
         if !vault.has_changes() {
             return Ok(());

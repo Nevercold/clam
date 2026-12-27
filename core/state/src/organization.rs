@@ -478,6 +478,26 @@ impl Organization {
         self.states().find(|s| s.number == number)
     }
 
+    /// Whether someone who was allowed to change the organization has signed a
+    /// state that contradicts ours. The server alone cannot make one up.
+    pub fn is_contradicted_by(&self, states: &[Signed]) -> bool {
+        states.iter().any(|signed| {
+            let Ok((payload, signer)) = signed.verify(Kind::OrgState) else {
+                return false;
+            };
+            let Ok(other) = OrgState::decode(payload) else {
+                return false;
+            };
+            let previous = self.states().find(|s| s.number + 1 == other.number);
+            let contradicts = self.state(other.number).is_some_and(|s| *s != other)
+                || previous.is_some_and(|s| other.previous != Some(s.hash()));
+            let could_sign = |state: &OrgState| {
+                state.root == signer || state.role_of(&signer) >= Some(OrgRole::Admin)
+            };
+            other.org_id == self.current.org_id && contradicts && self.states().any(could_sign)
+        })
+    }
+
     /// Adopts all of `states`, in strictly ascending order, or none of them.
     /// States that are already known have to be the same.
     pub fn advance(

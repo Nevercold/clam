@@ -19,7 +19,7 @@ use vault_state::{Hash, Id, OrgState, Organization, Signed};
 use crate::client::now;
 use crate::kit::{Kit, PasswordKind, Passwords};
 use crate::organizations::{LOGIN_REDIRECT, Link};
-use crate::transport::{Http, Transport, all_pages, call};
+use crate::transport::{Http, Transport, call, with_approvals};
 use crate::vault::{bytes, decode_all};
 use crate::{Client, Error, check_password};
 
@@ -228,7 +228,11 @@ impl ManagedSetup {
             let org_id = link.org_id.into();
             call(&server, None, &api::PreviewOrganization { org_id, known })
         };
-        let remote = all_pages(fetch, |answer| (&mut answer.states, answer.more));
+        let remote = with_approvals(
+            fetch,
+            |answer| (&mut answer.states, answer.more),
+            |answer| &mut answer.approvals,
+        );
         let remote = match remote {
             Err(Error::Refused(ErrorCode::NotFound)) => return Err(Error::NoKeyServer),
             result => result?,

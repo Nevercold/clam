@@ -139,6 +139,34 @@ impl Item {
         limit(name, writes);
     }
 
+    /// Removes all writes that are also in `other`.
+    pub fn without(mut self, other: &Item) -> Item {
+        for (name, writes) in &mut self.fields {
+            if let Some(known) = other.fields.get(name) {
+                writes.retain(|clock, value| known.get(clock) != Some(value));
+            }
+        }
+        self.fields.retain(|_, writes| !writes.is_empty());
+        self
+    }
+
+    /// Time of the newest write of any field, in milliseconds.
+    pub fn last_write(&self) -> Option<u64> {
+        let clocks = self.fields.values().flat_map(BTreeMap::keys);
+        clocks.map(|clock| clock.millis).max()
+    }
+
+    /// Writes one field again, so that this counts as the newest change.
+    pub fn touch(&mut self, clock: Clock) -> Result<(), Error> {
+        let mut fields = self.fields().filter(|(name, _)| !is_written_once(name));
+        let Some((name, value)) = fields.next() else {
+            return Ok(());
+        };
+        let (name, value) = (name.to_owned(), value.clone());
+        drop(fields);
+        self.set(&name, value, clock)
+    }
+
     pub fn observe(&self, source: &mut ClockSource, now_millis: u64) {
         self.fields
             .values()

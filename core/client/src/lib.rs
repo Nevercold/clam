@@ -43,6 +43,6 @@ pub use sync::{Invitation, Report, Watcher};
 pub use transport::{Http, Transport, push_handle, server_info};
 pub use vault_crypto::{QuickKey, RecoveryKey, SecretKey};
 pub use vault_model::{Assertion, Attachment, Item, Passkey};
-pub use vault_protocol::{ErrorCode, Info, RegistrationMode};
+pub use vault_protocol::{ErrorCode, Info, RegistrationMode, is_hidden};
 pub use vault_state::cbor::Value;
 pub use vault_state::{Hash, Id, OrgRole, OrgSso, Role};

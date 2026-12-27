@@ -20,7 +20,7 @@ use crate::key_server::{RECORD_TYPE, check_address};
 use crate::sharing::{find_deletion, is_deleted, looks_like, verify_bundle, verify_deletions};
 use crate::store::OrgData;
 use crate::sync::{Report, fetch_blobs};
-use crate::transport::all_pages;
+use crate::transport::with_approvals;
 use crate::vault::{ABOUT, Change, LocalVault, bytes, decode_all};
 use crate::{Client, Error};
 
@@ -59,6 +59,14 @@ pub(crate) struct Org {
 }
 
 impl Org {
+    /// Nobody can tell which of two histories is the right one.
+    fn require_one_history(&self) -> Result<(), Error> {
+        if self.data.diverged {
+            return Err(vault_state::Error::DivergedOrganization.into());
+        }
+        Ok(())
+    }
+
     pub fn load(id: &Hash, data: &OrgData) -> Result<Org, Error> {
         let genesis = OrgGenesis::verify(&Signed::decode(&data.genesis.0)?, id)?;
         let states = decode_all(&data.states)?
@@ -249,7 +257,7 @@ fn owners(state: &OrgState) -> Vec<Member> {
 
 /// Members that a vault should have, given the newest state. People who have
 /// left since the list was signed are not among them, even if they are back.
-fn current_members(list: &MemberList, organization: &Organization) -> Vec<Member> {
+pub(crate) fn current_members(list: &MemberList, organization: &Organization) -> Vec<Member> {
     let state = organization.current();
     if state.owners_vault == list.vault_id {
         return owners(state);
@@ -374,6 +382,7 @@ impl Client {
 
     fn require_org_role(&self, id: &Hash, minimum: OrgRole) -> Result<(), Error> {
         let org = self.organization(id)?;
+        org.require_one_history()?;
         if org.data.available && self.own_role(org.state.current()) >= Some(minimum) {
             Ok(())
         } else {
@@ -528,6 +537,7 @@ impl Client {
     ) -> Result<(), Error> {
         let known = self.organizations.get(id);
         if let Some(known) = known {
+            known.require_one_history()?;
             if self.state.offer_files {
                 let request = api::UpdateOrganization {
                     org_id: (*id).into(),
@@ -547,15 +557,34 @@ impl Client {
                 return Ok(());
             }
         }
-        let number = known.map_or(0, |org| org.state.current().number);
+        // The answer has our newest state again, if the server has the same one.
+        let number = known.map_or(0, |org| org.state.current().number - 1);
         let remote = self.fetch_organization(id, number, None)?;
         let states = decode_all(&remote.states)?;
         let approvals = decode_all(&remote.approvals)?;
+        let mut all_approvals = remote.approvals;
         let (organization, genesis, mut all) = match known {
             Some(known) => {
                 let mut organization = (*known.state).clone();
-                organization.advance(&states, &approvals, Some(confirmed))?;
+                let result = organization.advance(&states, &approvals, Some(confirmed));
+                if result.is_err() && organization.is_contradicted_by(&states) {
+                    if let Some(org) = self.organizations.get_mut(id) {
+                        org.data.diverged = true;
+                    }
+                    self.save()?;
+                    return Err(vault_state::Error::DivergedOrganization.into());
+                }
+                result?;
                 let data = &known.data;
+                // The answer only has those of its states.
+                for approval in &data.approvals {
+                    let (state, _) = vault_state::verify_approval(&Signed::decode(&approval.0)?)?;
+                    if organization.states().any(|s| s.hash() == state)
+                        && !all_approvals.contains(approval)
+                    {
+                        all_approvals.push(approval.clone());
+                    }
+                }
                 (organization, data.genesis.clone(), data.states.clone())
             }
             None => {
@@ -574,13 +603,14 @@ impl Client {
             data: OrgData {
                 genesis,
                 states: all,
-                approvals: remote.approvals,
+                approvals: all_approvals,
                 users: remote.users,
                 invitations: remote.invitations,
                 proposal: remote.proposal,
                 // Tried again with the next sync.
                 version: version.filter(|_| logins.is_some()),
                 available: true,
+                diverged: false,
                 login_required: remote.login_required,
                 deactivated: remote.deactivated,
                 deleted: remote.deleted,
@@ -608,7 +638,11 @@ impl Client {
                 invitation,
             })
         };
-        all_pages(fetch, |answer| (&mut answer.states, answer.more))
+        with_approvals(
+            fetch,
+            |answer| (&mut answer.states, answer.more),
+            |answer| &mut answer.approvals,
+        )
     }
 
     fn refresh_organization(&mut self, id: &Hash) -> Result<(), Error> {
@@ -661,6 +695,7 @@ impl Client {
     /// server does not work as it should. That is left to the user.
     fn remove_deleted(&mut self, id: &Hash) -> Result<(), Error> {
         let org = self.organization(id)?;
+        org.require_one_history()?;
         let deleted = self.recent_deletions(&org.data.deleted);
         if deleted.is_empty() || !org.data.available {
             return Ok(());
@@ -694,6 +729,7 @@ impl Client {
             return Ok(());
         };
         let state = organization.current();
+        self.organization(&state.org_id)?.require_one_history()?;
         let list = vault.state.members();
         let Some(named) = list.organization.and_then(|(n, _)| organization.state(n)) else {
             return Ok(());
@@ -825,6 +861,7 @@ impl Client {
             proposal: None,
             version: None,
             available: true,
+            diverged: false,
             login_required: false,
             deactivated: Vec::new(),
             deleted: Vec::new(),
@@ -1068,6 +1105,7 @@ impl Client {
     /// question to the user.
     fn continue_replacement(&mut self, id: &Hash) -> Result<(), Error> {
         let org = self.organization(id)?;
+        org.require_one_history()?;
         let state = org.state.current();
         if !org.data.available || self.own_role(state) != Some(OrgRole::Owner) {
             return Ok(());

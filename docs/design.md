@@ -18,7 +18,7 @@ There is one exception to the first point. Organizations can run a key server fo
 - Protecting an unlocked device that is fully compromised.
 - Hiding all metadata. The server sees the number and approximate size of items, change times, IP addresses and who shares with whom.
 - Availability. The server can delete data or refuse service. Local copies and exports are the remedy.
-- Preventing forks. A malicious server can show an old but validly signed state to a new device, or keep existing devices on separate valid histories. Clients cannot reliably detect this through the server. Comparing two devices directly does detect it.
+- Preventing forks. A malicious server can show an old but validly signed state to a new device, or keep existing devices on separate valid histories. Clients cannot reliably detect this through the server. Comparing two devices directly does detect it. What the user has changed elsewhere, such as a contact they no longer trust, may be missing on a new device that was set up with the emergency kit. That is why such a device gives nobody emergency access before the user has confirmed it there.
 - Recovery without either the master password plus Secret Key, or the recovery key.
 
 ## Threat model
@@ -182,7 +182,7 @@ When a member is removed, the client creates a new `vault_key`, re-encrypts all 
 
 For an admin, a new state without them is signed, and every vault they had access to gets a new key and a new member list. For an owner, the root key, the organization recovery key and the keys of all organization vaults are replaced as well.
 
-A signature by the old root key is not enough to introduce a new one, because a former owner could make it too. Clients accept a new root key automatically only if the old root key and more than half of the owners in the last known state signed the transition. Otherwise members compare the new fingerprint through another channel. A client that sees two different successors pauses all sharing in the organization.
+A signature by the old root key is not enough to introduce a new one, because a former owner could make it too. Clients accept a new root key automatically only if the old root key and more than half of the owners in the last known state signed the transition. Otherwise members compare the new fingerprint through another channel. A client that sees two different successors, both signed by someone who could, stops all changes in the organization and its vaults. This stays that way until the user has left and joined again, because nobody can tell which one is right.
 
 If all owners are lost, the root key is gone. The app recommends at least two owners and warns while there is only one.
 

@@ -140,6 +140,30 @@ impl Vault {
         lists: &[Signed],
         organization: Option<&Organization>,
     ) -> Result<Outcome, Error> {
+        self.take(manifest, headers, lists, organization, false)
+    }
+
+    /// Like [`Self::accept`], but also adopts a manifest that does not descend
+    /// from ours. That is only right if our head was signed by someone who has
+    /// lost the right to write in a newer member list.
+    pub fn replace(
+        &mut self,
+        manifest: &Signed,
+        headers: &[Vec<u8>],
+        lists: &[Signed],
+        organization: Option<&Organization>,
+    ) -> Result<Outcome, Error> {
+        self.take(manifest, headers, lists, organization, true)
+    }
+
+    fn take(
+        &mut self,
+        manifest: &Signed,
+        headers: &[Vec<u8>],
+        lists: &[Signed],
+        organization: Option<&Organization>,
+        replace: bool,
+    ) -> Result<Outcome, Error> {
         let (payload, signer) = manifest.verify(Kind::Manifest)?;
         let new = Manifest::decode(payload)?;
         if new.vault_id != self.list.vault_id {
@@ -157,7 +181,7 @@ impl Vault {
         let organization = self.genesis.organization(organization)?;
         let is_current = is_current(&signer, &new.vault_id, organization);
         let (visited, reached) = walk(&self.history, new_hash, new.clone(), headers)?;
-        if !reached.contains(&self.head) {
+        if !reached.contains(&self.head) && !replace {
             return Ok(Outcome::Fork {
                 signer_may_write: is_current && list.role_of(&signer) >= Some(Role::Write),
             });

@@ -156,7 +156,7 @@ The states, invitations and keys are described in [organizations](organizations.
 | Call | Purpose |
 | --- | --- |
 | `organization/list` | Organizations of the user, each with a hash that changes with anything in `organization/get` |
-| `organization/get` | New states and approvals. Admins also get the members and their own invitations, unless they have to log in first. The address of a member is empty until they have asked to join or used the organization, because admins can list anyone. People who are not members need the id of an invitation. |
+| `organization/get` | New states and their approvals, and those of the proposal. Clients ask again for the newest state they know, and compare it. Admins also get the members and their own invitations, unless they have to log in first. The address of a member is empty until they have asked to join or used the organization, because admins can list anyone. People who are not members need the id of an invitation. |
 | `organization/preview` | States of an organization, for people who have an invitation but no account yet. Without a key server, the answer is `not_found`. Needs no session. |
 | `organization/create` | First state and owners vault. Owners also use it to put an organization back on a restored server. |
 | `organization/update` | New states, together with changes of vaults |

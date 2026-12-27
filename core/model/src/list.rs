@@ -16,6 +16,21 @@ pub struct Entry {
     pub deleted_at: Option<u64>,
 }
 
+impl Entry {
+    /// What stays of an item that was deleted long ago. Without it, nobody
+    /// could tell later that an old copy of the item is not a new one.
+    pub fn purge(&mut self) -> Result<(), Error> {
+        self.revision = self.revision.checked_add(1).ok_or(Error::InvalidList)?;
+        self.blob = [0; 32];
+        Ok(())
+    }
+
+    /// Whether the contents are gone for good.
+    pub fn is_purged(&self) -> bool {
+        self.deleted_at.is_some() && self.blob == [0; 32]
+    }
+}
+
 /// All items of a vault. The manifest commits to its ciphertext.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemList {
@@ -98,7 +113,9 @@ pub enum Resolution {
     Keep(Entry),
     /// Drop the entry.
     Remove,
-    /// Both sides were edited. The contents have to be merged.
+    /// Both sides have changed, and one of them may have deleted the item. The
+    /// contents have to be merged. A deletion counts unless there is a later
+    /// write.
     Merge {
         ours: Entry,
         theirs: Entry,
@@ -138,12 +155,10 @@ fn resolve_entry(
     }
     match (ours, theirs) {
         (Some(ours), Some(theirs)) => match (ours.deleted_at, theirs.deleted_at) {
-            (None, None) => Resolution::Merge {
+            (None, _) | (_, None) => Resolution::Merge {
                 ours: *ours,
                 theirs: *theirs,
             },
-            (None, Some(_)) => Resolution::Keep(*ours),
-            (Some(_), None) => Resolution::Keep(*theirs),
             (Some(_), Some(_)) => {
                 let rank = |e: &Entry| (e.revision, e.blob, e.deleted_at);
                 Resolution::Keep(if rank(ours) >= rank(theirs) {

@@ -61,9 +61,9 @@ Clients offer the hybrid key exchange `X25519MLKEM768` first. Use a proxy that s
 
 ## Backups
 
-The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future and those that this server has not signed since the last restore. The log names them every day until you move them away. So after a restore, move the older backups to another place and keep them there. Only the user of the server can open the directory.
+The server creates a backup when it starts and then every 24 hours. It keeps 7 daily, 4 weekly and 12 monthly ones, and reads all of them back once a day to find damaged files. Those stay where they are and do not count, like files with a time in the future and those that this server has not signed since the last restore. The log names them every day until you move them away. So after a restore, move the older backups to another place and keep them there. If the server creates the directory, only its user can open it. If it exists already, its permissions stay as they are, so check them yourself.
 
-The server first makes a copy of the database next to it, encrypts it and deletes the copy again, so the volume of the database needs as much free space as the database has. If a new backup could not be restored, it is only kept as `failed.db.age`, without a signature, until the next one fails. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
+The server first makes a copy of the database next to it, encrypts it and deletes the copy again, so the volume of the database needs as much free space as the database has. If a new backup could not be restored, it is only kept as `failed.db.age`, without a signature, until the next one fails. It is there to find out what is wrong, so never restore it. Copy the directory to another machine, or [to a bucket](#to-a-bucket).
 
 Check from time to time that you can decrypt a backup. This needs the private key, so do it on your own machine:
 
@@ -81,9 +81,9 @@ vault-server restore --identity backup-key.txt --signer <signer> vault-176722560
 
 The command prints a new signer for the backups from now on. Note it next to the old one, which you still need for the older backups.
 
-If someone had access to the old server, they could also sign backups with its key. Then only use one from before that time. In a bucket with object lock, that is the oldest version of the file, and its upload time is one that nobody can change.
+If someone had access to the old server, they could also sign backups with its key. Then only use one from before that time. In a bucket with object lock, that is the oldest version of the file, and its upload time is one that nobody can change. Compare it with the time in the name before you restore a backup from a bucket. If they are more than a day apart, find out why.
 
-After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`.
+After that, nobody can sign in until one of their devices has connected and shown its newest state. This prevents an old password from working again. If someone has lost all their devices, verify who they are and run `vault-server release <email>`. The password from the backup works again after that, even if the user has changed it since then.
 
 The server also forgets what a backup must not bring back. Contacts have to ask for emergency access again and wait for at least 7 days, organizations need a new token for SCIM, their members log in at the identity provider once more, and all invitations and invite codes are gone. Accounts that were deleted after the backup come back, but nobody can sign in to them. Their contacts get no emergency access either, because nobody is left who could refuse. This applies to everyone who has not connected since the restore. If a contact needs the access because the owner cannot connect anymore, find out what has happened and run `vault-server release <email>` for the owner. The contact can then ask for it.
 

@@ -136,6 +136,8 @@ pub struct EmergencyContact {
     pub vault_ids: Vec<String>,
     /// False until the contact has the current keys.
     pub is_active: bool,
+    /// Whether the user has to save the settings on this device first.
+    pub needs_confirmation: bool,
     /// When the contact gets access, in seconds since 1970, if they have
     /// asked for it.
     pub available_at: Option<u64>,
@@ -683,6 +685,7 @@ fn snapshot(client: &Client) -> Snapshot {
             days: contact.settings.days,
             vault_ids: vaults.map(|id| to_hex(id)).collect(),
             is_active: contact.active,
+            needs_confirmation: contact.needs_confirmation,
             available_at: contact.available_at,
         }
     });

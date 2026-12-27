@@ -151,13 +151,24 @@ Example: the server is at 40, A at 48 and B at 50, all on one line. A brings the
 
 ### Fork
 
-If the client may write, and the signers of both heads may write according to the newest member list, it merges without asking:
+The newer of the two member lists decides who counts. Its history cannot have a head that was signed by someone who may not write, but the other one can.
 
-1. Find the last common ancestor and merge the items per field.
-2. Sign a manifest with both heads as `parents`. M2 to M4 apply.
-3. If the `key_epoch`s differ, the higher one is used. Items from the other side are re-encrypted with its `vault_key`.
+| Head of the server signed by someone who may write | Own head signed by someone who may write | Client |
+| --- | --- | --- |
+| yes | yes | merges both, if it may write |
+| no | yes | ends the other history, if it is a manager. Nothing of it is taken over. |
+| yes | no | adopts the history of the server, and only applies its unpublished changes to it |
 
-Otherwise nothing is merged, and the client reports the fork to the user.
+Otherwise nothing happens, and the client reports the fork to the user. So writers wait for a manager if someone went on with an old history after they were removed.
+
+To merge, or to end a history, the client signs a manifest with both heads as `parents`. M2 to M4 apply. The items are merged without a `base`, because no device keeps old item lists (see [items.md](items.md#merging-lists)).
+
+A former member may know the `vault_key` of either side:
+
+- Managers and owners create a new `vault_key` with an epoch above both, and send it to all members of the newest list. In organizations, only those get it who are still in the organization.
+- Writers use the `vault_key` of the history with the newest member list, if no other epoch is higher. If both have this list, they use the higher epoch. Otherwise they wait for a manager.
+
+Items that were encrypted with another `vault_key` are encrypted again.
 
 Before a client sends a manifest of its own, it applies the rules of section 6 to it. Encrypted keys must not leave the device with a change that others would reject.
 

@@ -115,6 +115,28 @@ impl Server {
         (backup, identity_file)
     }
 
+    /// Copies everything that the server knows, including the sessions.
+    fn remember(&self, name: &str) -> PathBuf {
+        let copy = self.directory.path().join(name);
+        let connection = rusqlite::Connection::open(&self.database).unwrap();
+        let path = copy.to_str().unwrap();
+        connection.execute("VACUUM INTO ?1", [path]).unwrap();
+        copy
+    }
+
+    /// Shows a state from [`Self::remember`] to all devices from now on.
+    fn show(&mut self, state: &Path) {
+        self.runtime.take().unwrap().shutdown_background();
+        // The old listener may need a moment to go away.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        self.database = state.to_owned();
+        let address = self.url.strip_prefix("http://").unwrap().to_owned();
+        let issuers = self.issuers.clone();
+        let (runtime, app, _) = Self::run(state, RegistrationMode::Open, &address, &issuers, None);
+        self.runtime = Some(runtime);
+        self.app = app;
+    }
+
     /// Replaces the server by one with the contents of a backup.
     fn restore(&mut self, (backup, identity): &(PathBuf, PathBuf)) {
         self.runtime.take().unwrap().shutdown_background();
@@ -1314,12 +1336,14 @@ fn former_managers_learn_nothing_after_a_restore() {
     ben.sync().unwrap();
     ada.reconnect(PASSWORD, None).unwrap();
     set(&mut ada, &family, &id, "password", "newer");
-    let problems = ada.sync().unwrap().problems;
-    assert!(matches!(&problems[..], [(vault, Error::VaultFork(_))] if *vault == family));
+    sync(&mut ada);
     ben.sync().unwrap();
     assert_eq!(text(&ada, &family, &id, "password"), "newer");
     assert_eq!(text(&ben, &family, &id, "password"), "old");
     assert_eq!(text(&ada, &family, &id, "username"), "");
+    let count = "SELECT count(*) FROM members JOIN vaults ON id = vault_id";
+    // One vault for each of them, and the shared one of Ada alone.
+    assert_eq!(server.count(count), 3);
 }
 
 #[test]
@@ -1413,6 +1437,163 @@ fn diverged_histories_are_merged() {
     // A new device can verify the merged history.
     let c = sign_in(&server, "ada@example.org", &kit.secret_key);
     assert_eq!(text(&c, &home, &id, "username"), "from a");
+}
+
+#[test]
+fn servers_cannot_bring_deleted_items_back() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut a, kit) = register(&server, "ada@example.org");
+    register(&server, "bob@example.org");
+    let home = a.home().unwrap();
+    let bob = a.find_person("bob@example.org").unwrap();
+    a.add_contact(&bob).unwrap();
+    let mail = add_login(&mut a, &home, "Mail", "x");
+    let bank = add_login(&mut a, &home, "Bank", "x");
+    sync(&mut a);
+    let mut b = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let old = server.remember("old.db");
+
+    let contact = a.contacts().remove(0);
+    a.remove_contact(&contact).unwrap();
+    a.delete_item(&home, &mail).unwrap();
+    a.delete_item(&home, &bank).unwrap();
+    sync(&mut a);
+    let new = server.remember("new.db");
+
+    // The other device does not get to see that, and makes changes.
+    server.show(&old);
+    add_login(&mut b, &home, "Shop", "x");
+    set(&mut b, &home, &bank, "username", "ada");
+    sync(&mut b);
+    server.show(&new);
+    sync(&mut b);
+    sync(&mut a);
+    for client in [&a, &b] {
+        assert!(client.contacts().is_empty());
+        assert_eq!(titles(client, &home), ["Bank", "Shop"]);
+    }
+
+    // An item that was put back does not disappear again.
+    let old = server.remember("later.db");
+    a.restore_item(&home, &mail).unwrap();
+    sync(&mut a);
+    let new = server.remember("newest.db");
+    server.show(&old);
+    set(&mut b, &home, &bank, "username", "bob");
+    sync(&mut b);
+    server.show(&new);
+    sync(&mut b);
+    assert_eq!(titles(&b, &home), ["Bank", "Mail", "Shop"]);
+}
+
+#[test]
+fn changes_by_former_managers_do_not_survive_a_merge() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    let (mut eve, _) = register(&server, "eve@example.org");
+    introduce(&mut ada, &mut ben);
+    introduce(&mut ada, &mut eve);
+    let family = ada.create_vault("Family").unwrap();
+    let id = add_login(&mut ada, &family, "Router", "old");
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    ada.share_vault(&family, "eve@example.org", Role::Manage)
+        .unwrap();
+    for client in [&mut ada, &mut ben, &mut eve] {
+        sync(client);
+    }
+    let old = server.remember("old.db");
+    let eve_id = ada.find_person("eve@example.org").unwrap().user_id;
+    ada.remove_member(&family, &eve_id).unwrap();
+    sync(&mut ada);
+    let new = server.remember("new.db");
+
+    // Ben is shown changes that Eve makes after she was removed.
+    server.show(&old);
+    set(&mut eve, &family, &id, "url", "https://eve.example.org");
+    sync(&mut eve);
+    sync(&mut ben);
+    set(&mut ben, &family, &id, "notes", "from ben");
+    server.show(&new);
+    sync(&mut ben);
+    sync(&mut ada);
+    for client in [&ada, &ben] {
+        assert_eq!(text(client, &family, &id, "url"), "");
+        assert_eq!(text(client, &family, &id, "notes"), "from ben");
+    }
+}
+
+#[test]
+fn merges_replace_the_key_of_a_shared_vault() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut ada, _) = register(&server, "ada@example.org");
+    let (mut ben, _) = register(&server, "ben@example.org");
+    introduce(&mut ada, &mut ben);
+    let family = ada.create_vault("Family").unwrap();
+    let id = add_login(&mut ada, &family, "Router", "old");
+    ada.share_vault(&family, "ben@example.org", Role::Write)
+        .unwrap();
+    sync(&mut ada);
+    sync(&mut ben);
+    let old = server.remember("old.db");
+    set(&mut ada, &family, &id, "notes", "from ada");
+    sync(&mut ada);
+
+    // Nobody knows who has the keys of the other history.
+    let epoch = "SELECT max(key_epoch) FROM grants";
+    server.show(&old);
+    set(&mut ben, &family, &id, "username", "from ben");
+    sync(&mut ben);
+    let before = server.count(epoch);
+    sync(&mut ada);
+    assert_eq!(server.count(epoch), before + 1);
+    sync(&mut ben);
+    for client in [&ada, &ben] {
+        assert_eq!(text(client, &family, &id, "notes"), "from ada");
+        assert_eq!(text(client, &family, &id, "username"), "from ben");
+    }
+}
+
+#[test]
+fn new_devices_give_no_emergency_access_on_their_own() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut a, kit) = register(&server, "ada@example.org");
+    register(&server, "bob@example.org");
+    let bob = a.find_person("bob@example.org").unwrap();
+    a.add_contact(&bob).unwrap();
+    let family = a.create_vault("Family").unwrap();
+    let settings = EmergencySettings {
+        days: 7,
+        vaults: vec![family],
+    };
+    a.set_emergency_access(&bob.user_id, Some(settings.clone()))
+        .unwrap();
+    let old = server.remember("old.db");
+    a.set_emergency_access(&bob.user_id, None).unwrap();
+
+    // The settings are old, and the server has nothing for them.
+    server.show(&old);
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    database.execute("DELETE FROM emergency", []).unwrap();
+    let mut b = sign_in(&server, "ada@example.org", &kit.secret_key);
+    sync(&mut b);
+    let given = "SELECT count(*) FROM emergency";
+    assert_eq!(server.count(given), 0);
+    let contact = b.emergency_contacts().remove(0);
+    assert!(!contact.active && contact.needs_confirmation);
+
+    // The user decides about it, and not about anything else.
+    let longer = EmergencySettings {
+        days: 9,
+        ..settings.clone()
+    };
+    b.set_emergency_access(&bob.user_id, Some(longer)).unwrap();
+    let contact = b.emergency_contacts().remove(0);
+    assert!(contact.active && !contact.needs_confirmation);
+    database.execute("DELETE FROM emergency", []).unwrap();
+    sync(&mut b);
+    assert_eq!(server.count(given), 1);
 }
 
 #[test]
@@ -3353,6 +3534,24 @@ fn providers_manage_a_list_of_people() {
         assert_eq!(scim("POST", "Users", body).0, 400, "{body}");
     }
 
+    // From before such names were refused.
+    let database = rusqlite::Connection::open(&server.database).unwrap();
+    let rename = "UPDATE org_people SET user_name = ?1 WHERE user_name = ?2";
+    let hidden = "c\u{200b}leo@example.org";
+    database
+        .execute(rename, [hidden, "cleo@example.org"])
+        .unwrap();
+    let cleo = format!("Users/{}", people[1]);
+    for (active, name, status) in [
+        (true, "C\u{200b}leo@example.org", 400),
+        (false, "c\u{200b}\u{200b}leo@example.org", 400),
+        (false, "C\u{200b}leo@example.org", 200),
+    ] {
+        let body = format!(r#"{{"userName": "{name}", "active": {active}}}"#);
+        assert_eq!(scim("PUT", &cleo, &body).0, status, "{body}");
+    }
+    assert_eq!(scim("GET", &cleo, "").1["active"], false);
+
     // Someone who comes back is the same person.
     assert_eq!(scim("DELETE", &path, "").0, 204);
     let (status, back) = scim("POST", "Users", r#"{"userName": "bea@example.org"}"#);
@@ -3532,6 +3731,103 @@ fn servers_cannot_bring_back_old_states_of_an_organization() {
     hostile.behave();
     sync(&mut owner);
     owner.rename_organization(&id, "Even newer").unwrap();
+}
+
+#[test]
+fn two_histories_of_an_organization_stop_all_changes() {
+    let mut server = Server::new(RegistrationMode::Open);
+    let (mut owner, kit) = register(&server, "ada@example.org");
+    let (mut admin, _) = register(&server, "ben@example.org");
+    let (mut member, _) = register(&server, "cleo@example.org");
+    let id = owner.create_organization("Example").unwrap();
+    admit(&mut owner, &mut admin, OrgRole::Admin);
+    admit(&mut owner, &mut member, OrgRole::Member);
+    sync(&mut admin);
+    let vault = owner.create_organization_vault(&id, "Servers").unwrap();
+    let mut second = sign_in(&server, "ada@example.org", &kit.secret_key);
+    let (ben, cleo) = (own_id(&admin), own_id(&member));
+    let old = server.remember("old.db");
+    owner.remove_organization_member(&id, &ben).unwrap();
+    let new = server.remember("new.db");
+
+    server.show(&old);
+    admin.remove_organization_member(&id, &cleo).unwrap();
+    let hidden = server.remember("hidden.db");
+    sync(&mut second);
+    assert_eq!(organization(&second).members.len(), 2);
+
+    let diverged = |result: Result<(), Error>| {
+        matches!(
+            result,
+            Err(Error::State(vault_state::Error::DivergedOrganization))
+        )
+    };
+    server.show(&new);
+    assert_eq!(second.sync().unwrap().problems.len(), 1);
+    // It does not help to hide one of them again.
+    server.show(&hidden);
+    let Device { directory, client } = second;
+    drop(client);
+    let mut second = Client::unlock(directory.path(), PASSWORD).unwrap();
+    assert_eq!(second.sync().unwrap().problems.len(), 1);
+    assert!(diverged(second.invite(&id, "Dora").map(|_| ())));
+    assert!(diverged(
+        second.create_organization_vault(&id, "Other").map(|_| ())
+    ));
+    assert!(diverged(second.share_organization_vault(
+        &vault,
+        &ben,
+        Role::Write
+    )));
+    add_login(&mut second, &vault, "Router", "x");
+    assert!(second.sync().unwrap().problems.len() > 1);
+}
+
+#[test]
+fn keys_of_people_who_have_left_are_not_used_again() {
+    let server = Server::new(RegistrationMode::Open);
+    let [mut owner, mut admin, mut member] = team(&server);
+    let id = organization(&owner).id;
+    owner
+        .set_organization_role(&id, &own_id(&member), OrgRole::Admin)
+        .unwrap();
+    for client in [&mut owner, &mut admin, &mut member] {
+        sync(client);
+    }
+    let vault = admin.create_organization_vault(&id, "Servers").unwrap();
+    let router = add_login(&mut admin, &vault, "Router", "x");
+    sync(&mut admin);
+    admin
+        .share_organization_vault(&vault, &own_id(&member), Role::Manage)
+        .unwrap();
+    sync(&mut member);
+
+    // The last change is by someone who has left, and there is another one that
+    // nobody has seen yet.
+    set(&mut member, &vault, &router, "notes", "y");
+    sync(&mut member);
+    owner
+        .remove_organization_member(&id, &own_id(&member))
+        .unwrap();
+    set(&mut admin, &vault, &router, "password", "z");
+    let headers = |server: &Server| -> Vec<u64> {
+        let database = rusqlite::Connection::open(&server.database).unwrap();
+        let mut query = database
+            .prepare("SELECT payload FROM headers WHERE vault_id = ?1")
+            .unwrap();
+        let rows = query.query_map([vault], |row| row.get::<_, Vec<u8>>(0));
+        let epoch = |payload: Vec<u8>| Manifest::decode(&payload).unwrap().key_epoch;
+        rows.unwrap()
+            .map(|payload| epoch(payload.unwrap()))
+            .collect()
+    };
+    let before = headers(&server);
+    sync(&mut admin);
+    let after = headers(&server);
+    let newest = before.iter().max();
+    let with_old_key = |epochs: &[u64]| epochs.iter().filter(|e| Some(*e) <= newest).count();
+    assert!(after.len() > before.len());
+    assert_eq!(with_old_key(&after), before.len());
 }
 
 #[test]
@@ -4138,9 +4434,20 @@ fn emergency_contacts_have_no_address_on_the_server() {
             }
         }
     });
+    let shown = |b: &Client| b.emergency_offers()[0].owner.email.clone();
     b.sync().unwrap();
-    let offers = b.emergency_offers();
-    assert_eq!(offers[0].owner.email, "a\u{fffd}da@example.org");
+    assert_eq!(shown(&b), "ada@example.org");
+    let ada = b.contacts().remove(0);
+    b.remove_contact(&ada).unwrap();
+    assert_eq!(shown(&b), "a\u{fffd}da@example.org");
+    // It looks like another contact, who is someone else.
+    let person = vault_client::Person {
+        user_id: [9; 16],
+        fingerprint: [9; 32],
+        ..ada.person
+    };
+    b.add_contact(&person).unwrap();
+    assert_eq!(shown(&b), "");
 }
 
 #[test]

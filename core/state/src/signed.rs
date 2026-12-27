@@ -109,6 +109,12 @@ impl Signed {
         })
     }
 
+    /// The payload without a check. Only for what was verified before it was
+    /// stored.
+    pub fn stored_payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     /// Checks type and signature. Returns the payload and the fingerprint of
     /// the signer. Whether that signer is allowed to sign is up to the caller.
     pub fn verify(&self, expected: Kind) -> Result<(&[u8], Hash), Error> {
