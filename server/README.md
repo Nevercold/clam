@@ -17,7 +17,7 @@ docker compose -f server/compose.yaml exec vault vault-server invite
 The compose file builds the image from this repository. Releases are also published as `ghcr.io/nevercold/vault-server` for amd64 and arm64. To check that such an image was built from this repository by its own workflow:
 
 ```
-gh attestation verify oci://ghcr.io/nevercold/vault-server:<version> --repo Nevercold/vault
+gh attestation verify oci://ghcr.io/nevercold/vault-server:<version> --repo Nevercold/clam
 ```
 
 Without Docker, run `cargo run --release --package vault-server -- serve`.

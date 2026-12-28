@@ -4,7 +4,7 @@ This is an early draft that nobody has reviewed externally. Do not use it for re
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Use [Report a vulnerability](https://github.com/Nevercold/vault/security/advisories/new) instead, which only the maintainers can read.
+Please do not open a public issue. Use [Report a vulnerability](https://github.com/Nevercold/clam/security/advisories/new) instead, which only the maintainers can read.
 
 Helpful details are the commit, the steps to reproduce the problem, and what an attacker gains. Please use test accounts and your own server, and do not send real vault data.
 

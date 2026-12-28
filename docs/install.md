@@ -136,8 +136,8 @@ On the server, download two files into the directory with `compose.yaml`:
 
 ```
 mkdir -p s3
-curl -fo compose.s3.yaml https://raw.githubusercontent.com/Nevercold/vault/main/server/compose.s3.yaml
-curl -fo s3/upload.sh https://raw.githubusercontent.com/Nevercold/vault/main/server/s3/upload.sh
+curl -fo compose.s3.yaml https://raw.githubusercontent.com/Nevercold/clam/main/server/compose.s3.yaml
+curl -fo s3/upload.sh https://raw.githubusercontent.com/Nevercold/clam/main/server/s3/upload.sh
 chmod 644 s3/upload.sh
 ```
 
@@ -178,5 +178,5 @@ docker compose up -d
 To check that an image was built from this repository by its own workflow:
 
 ```
-gh attestation verify oci://ghcr.io/nevercold/vault-server:0.1.1 --repo Nevercold/vault
+gh attestation verify oci://ghcr.io/nevercold/vault-server:0.1.1 --repo Nevercold/clam
 ```

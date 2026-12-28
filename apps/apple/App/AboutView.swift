@@ -2,8 +2,8 @@ import SwiftUI
 
 enum AppInfo {
     static let copyright = "© 2026 Moritz Walter"
-    static let source = URL(string: "https://github.com/Nevercold/vault")!
-    static let serverUpdate = URL(string: "https://github.com/Nevercold/vault/blob/main/server/README.md#updating")!
+    static let source = URL(string: "https://github.com/Nevercold/clam")!
+    static let serverUpdate = URL(string: "https://github.com/Nevercold/clam/blob/main/server/README.md#updating")!
     static let legalNotice = URL(string: "https://wltr.digital/de/rechtliches/impressum")!
     static let support = URL(string: "mailto:moritz@wltr.digital?subject=Clam")!
 
