@@ -6,6 +6,7 @@ This is an early draft. There is a design, a specification of the formats, a ser
 
 - [Design](docs/design.md)
 - [Specification](spec/README.md)
+- [Installing a server on Linux](docs/install.md)
 - [Running a server](server/README.md)
 - [Single sign-on for organizations](docs/organizations.md)
 - [Mac, iPhone and iPad app](apps/apple/README.md)

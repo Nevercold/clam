@@ -1,0 +1,126 @@
+# Installing a server on Linux
+
+This guide sets up a server with Docker and Caddy, from the published image. All settings, and how to restore a backup, are in the [README of the server](../server/README.md).
+
+This is an early draft that nobody has reviewed externally. Do not use it for real passwords.
+
+You need:
+
+- a Linux server, amd64 or arm64, with Docker and its Compose plugin
+- a domain that points to the server. This guide uses `vault.example.org`.
+- ports 80 and 443 open to the internet. Clients only connect to `https://` addresses.
+
+## 1. Create a key for the backups
+
+Do this on your own machine, not on the server. It needs [age](https://github.com/FiloSottile/age) 1.3 or newer, on a Mac for example from `brew install age`.
+
+```
+age-keygen -pq -o backup-key.txt
+```
+
+The command prints the public key, which starts with `age1pq1`. The file contains the private key. Without it, nobody can restore a backup, so keep it in a safe place and never copy it to the server.
+
+## 2. Start the server
+
+On the server, create a directory with the public key in `.env`:
+
+```
+mkdir vault && cd vault
+echo 'VAULT_BACKUP_RECIPIENT=age1pq1…' > .env
+chmod 600 .env
+```
+
+Save this as `compose.yaml` in the same directory:
+
+```yaml
+services:
+  vault:
+    image: ghcr.io/nevercold/vault-server:0.1.0
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Each connection needs one.
+    ulimits:
+      nofile: 20000
+    # Only for the reverse proxy on this machine.
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - data:/data
+      # Copy these to another machine.
+      - backups:/backups
+    environment:
+      VAULT_REGISTRATION: invite
+      VAULT_BEHIND_PROXY: "true"
+      VAULT_BACKUP_RECIPIENT: ${VAULT_BACKUP_RECIPIENT:?}
+
+volumes:
+  data:
+  backups:
+```
+
+Then start it:
+
+```
+docker compose up -d
+docker compose ps
+```
+
+After about half a minute, the status is `healthy`. If it is not, `docker compose logs vault` shows why.
+
+## 3. Set up Caddy
+
+[Install Caddy](https://caddyserver.com/docs/install) 2.10 or newer on the server. The packages of many distributions are older, so use the repository of Caddy. Add this to `/etc/caddy/Caddyfile`:
+
+```
+vault.example.org {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+```
+sudo systemctl reload caddy
+```
+
+Caddy gets the certificate for TLS on its own. The [README of the server](../server/README.md#running-it) has the settings for nginx.
+
+## 4. Note the signer
+
+```
+docker compose exec vault vault-server signer
+```
+
+This prints who signs the backups of this server. Keep it together with `backup-key.txt`. You need both to restore a backup.
+
+## 5. Create an account
+
+```
+docker compose exec vault vault-server invite
+```
+
+The code works for one registration. In the app, enter `https://vault.example.org` as the server and the code as the invitation code. Run the command again for each further person.
+
+## Backups
+
+The server creates an encrypted backup every day, but only in a volume on the same machine. Copy them to another one regularly. This writes them to the directory `backups`:
+
+```
+docker compose cp vault:/backups ./backups
+```
+
+The server can also copy them [to a bucket](../server/README.md#to-a-bucket). Check from time to time that you can [decrypt a backup](../server/README.md#backups).
+
+## Updates
+
+Copy the latest backup to another machine first. Then change the version of the image in `compose.yaml` and run:
+
+```
+docker compose pull
+docker compose up -d
+```
+
+To check that an image was built from this repository by its own workflow:
+
+```
+gh attestation verify oci://ghcr.io/nevercold/vault-server:0.1.0 --repo Nevercold/vault
+```
