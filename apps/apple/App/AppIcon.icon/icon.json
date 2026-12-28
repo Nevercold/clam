@@ -9,8 +9,8 @@
     {
       "layers": [
         {
-          "image-name": "inner.svg",
-          "name": "inner",
+          "image-name": "hole.svg",
+          "name": "hole",
           "glass": true
         }
       ],
@@ -26,8 +26,8 @@
     {
       "layers": [
         {
-          "image-name": "middle.svg",
-          "name": "middle",
+          "image-name": "pearl.svg",
+          "name": "pearl",
           "glass": true
         }
       ],
@@ -43,8 +43,30 @@
     {
       "layers": [
         {
-          "image-name": "outer.svg",
-          "name": "outer",
+          "image-name": "lower.svg",
+          "name": "lower",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "grooves.svg",
+          "name": "grooves",
+          "glass": true
+        },
+        {
+          "image-name": "upper.svg",
+          "name": "upper",
           "glass": true
         }
       ],

@@ -55,13 +55,13 @@ private struct FillUnlockView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Vault Is Locked", systemImage: "lock")
+            Label("Clam Is Locked", systemImage: "lock")
         } description: {
             if let message = model.message {
                 Text(message)
             } else if !isAvailable {
                 Text(
-                    "Open Vault and unlock it with your password. To fill in passwords here, turn on \(QuickUnlock.name) in its settings."
+                    "Open Clam and unlock it with your password. To fill in passwords here, turn on \(QuickUnlock.name) in its settings."
                 )
             }
         } actions: {
@@ -91,7 +91,7 @@ private struct FillUnlockView: View {
                 .font(.system(size: 36))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("Vault Is Locked")
+            Text("Clam Is Locked")
                 .font(.title2.bold())
             SecureField("Password", text: $password)
                 .textFieldStyle(.roundedBorder)
@@ -174,7 +174,7 @@ private struct NewPasskeyView: View {
             if let message = model.message {
                 ErrorLabel(message)
             } else if model.hasPasskeyForUser {
-                Text("Vault already has a passkey for this account. It is kept.")
+                Text("Clam already has a passkey for this account. It is kept.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

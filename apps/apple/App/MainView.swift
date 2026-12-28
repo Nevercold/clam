@@ -184,7 +184,7 @@ struct SidebarView: View {
         .onChange(of: model.place) { model.selection = nil }
         .safeAreaInset(edge: .top) { Notices() }
         #if os(iOS)
-            .navigationTitle(Text(verbatim: "Vault"))
+            .navigationTitle(Text(verbatim: "Clam"))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gear") { model.sheet = .settings(nil) }

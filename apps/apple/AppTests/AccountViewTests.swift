@@ -163,7 +163,7 @@ final class AccountViewTests: ViewTests {
         try await screen.tap(text("Change"))
         try await screen.waitFor(text("Use a Master Password…"))
         model.lock()
-        try await screen.waitFor(text("Vault Is Locked"))
+        try await screen.waitFor(text("Clam Is Locked"))
         try await model.unlock(password: Self.password)
     }
 

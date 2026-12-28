@@ -15,7 +15,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A50000000000000000000001"
-               BuildableName = "Vault.app"
+               BuildableName = "Clam.app"
                BlueprintName = "Vault"
                ReferencedContainer = "container:Vault.xcodeproj">
             </BuildableReference>
@@ -75,7 +75,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A50000000000000000000001"
-            BuildableName = "Vault.app"
+            BuildableName = "Clam.app"
             BlueprintName = "Vault"
             ReferencedContainer = "container:Vault.xcodeproj">
          </BuildableReference>

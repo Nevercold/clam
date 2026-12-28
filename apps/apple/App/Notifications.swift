@@ -105,7 +105,7 @@
     extension Notifications.Failure: LocalizedError {
         var errorDescription: String? {
             switch self {
-            case .notAllowed: String(localized: "Allow notifications for Vault in the system settings first.")
+            case .notAllowed: String(localized: "Allow notifications for Clam in the system settings first.")
             case .notRegistered: String(localized: "This device can’t receive notifications.")
             }
         }

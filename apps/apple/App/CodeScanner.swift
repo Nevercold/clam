@@ -131,7 +131,7 @@ enum CodeScanner {
                             .ignoresSafeArea()
                     } else if isAllowed == false {
                         ContentUnavailableView {
-                            Label("Vault Can’t Use the Camera", systemImage: "camera")
+                            Label("Clam Can’t Use the Camera", systemImage: "camera")
                         } description: {
                             Text("Allow access to the camera in Settings to scan QR codes.")
                         } actions: {

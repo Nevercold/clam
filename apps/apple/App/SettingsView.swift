@@ -117,7 +117,7 @@ private struct SecuritySettings: View {
                     Toggle("Unlock with \(QuickUnlock.name)", isOn: .constant(false))
                         .disabled(true)
                 } footer: {
-                    Text("Set up \(QuickUnlock.name) on this Mac first and allow Vault to use it.")
+                    Text("Set up \(QuickUnlock.name) on this Mac first and allow Clam to use it.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -129,7 +129,7 @@ private struct SecuritySettings: View {
                         }
                     }
                 } footer: {
-                    Text("Allow Vault there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Vault is locked.")
+                    Text("Allow Clam there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Clam is locked.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -147,7 +147,7 @@ private struct SecuritySettings: View {
                     Text("1 Hour").tag(60)
                 }
             } footer: {
-                Text("Vault also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds.")
+                Text("Clam also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -234,7 +234,7 @@ private struct SecuritySettings: View {
 
 private struct LockedNotice: View {
     var body: some View {
-        ContentUnavailableView("Vault Is Locked", systemImage: "lock", description: Text("Unlock it to see your account."))
+        ContentUnavailableView("Clam Is Locked", systemImage: "lock", description: Text("Unlock it to see your account."))
     }
 }
 
@@ -322,7 +322,7 @@ private struct AccountSettings: View {
                 Section {
                     Button("Replace All Keys…") { newKeys = .everything }
                 } footer: {
-                    Text("Do this if someone had access to one of your devices while Vault was unlocked.")
+                    Text("Do this if someone had access to one of your devices while Clam was unlocked.")
                         .foregroundStyle(.secondary)
                 }
                 Section {

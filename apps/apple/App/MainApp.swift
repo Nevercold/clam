@@ -10,7 +10,7 @@ struct MainApp: App {
     var body: some Scene {
         #if os(macOS)
         // The name of the app. The translated "Vault" is the kind that holds items.
-        Window(Text(verbatim: "Vault"), id: "main") {
+        Window(Text(verbatim: "Clam"), id: "main") {
             RootView()
                 .environment(model)
                 .frame(minWidth: 720, minHeight: 440)

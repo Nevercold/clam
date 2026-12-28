@@ -6,13 +6,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault liest QR-Codes für Einmalcodes und zum Einrichten von Geräten."
+            "value" : "Clam liest QR-Codes für Einmalcodes und zum Einrichten von Geräten."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault reads QR codes for one-time codes and for setting up devices."
+            "value" : "Clam reads QR codes for one-time codes and for setting up devices."
           }
         }
       }
@@ -22,13 +22,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault entsperrt deine Passwörter mit Face ID."
+            "value" : "Clam entsperrt deine Passwörter mit Face ID."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault unlocks your passwords with Face ID."
+            "value" : "Clam unlocks your passwords with Face ID."
           }
         }
       }
@@ -38,13 +38,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault verbindet sich mit deinem Server, der in deinem Heimnetz stehen kann."
+            "value" : "Clam verbindet sich mit deinem Server, der in deinem Heimnetz stehen kann."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault connects to your server, which may be in your home network."
+            "value" : "Clam connects to your server, which may be in your home network."
           }
         }
       }

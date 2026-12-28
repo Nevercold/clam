@@ -1,6 +1,6 @@
-# vault
+# Clam
 
-A self-hosted password manager with end-to-end encryption. `vault` is only the package name; the app does not have a name yet.
+A self-hosted password manager with end-to-end encryption. The packages, the server and the command line client are called `vault`.
 
 This is an early draft. There is a design, a specification of the formats, a server, a command line client and an early app for Mac, iPhone and iPad. Nothing has been reviewed externally. Do not use it for real passwords.
 

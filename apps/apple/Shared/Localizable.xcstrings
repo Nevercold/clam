@@ -331,7 +331,7 @@
         }
       }
     },
-    "Allow Vault there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Vault is locked." : {
+    "Allow Clam there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Clam is locked." : {
       "localizations" : {
         "de" : {
           "variations" : {
@@ -339,19 +339,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Erlaube Vault dort, Passwörter und Codes auszufüllen. Dein iPad speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Vault gesperrt ist."
+                  "value" : "Erlaube Clam dort, Passwörter und Codes auszufüllen. Dein iPad speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Clam gesperrt ist."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Erlaube Vault dort, Passwörter und Codes auszufüllen. Dein iPhone speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Vault gesperrt ist."
+                  "value" : "Erlaube Clam dort, Passwörter und Codes auszufüllen. Dein iPhone speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Clam gesperrt ist."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Erlaube Vault dort, Passwörter und Codes auszufüllen. macOS speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Vault gesperrt ist."
+                  "value" : "Erlaube Clam dort, Passwörter und Codes auszufüllen. macOS speichert dann die Websites und Benutzernamen deiner Logins, um sie vorzuschlagen, auch wenn Clam gesperrt ist."
                 }
               }
             }
@@ -363,19 +363,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Allow Vault there to fill in passwords and codes. Your iPad then stores the websites and user names of your logins to suggest them, even while Vault is locked."
+                  "value" : "Allow Clam there to fill in passwords and codes. Your iPad then stores the websites and user names of your logins to suggest them, even while Clam is locked."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Allow Vault there to fill in passwords and codes. Your iPhone then stores the websites and user names of your logins to suggest them, even while Vault is locked."
+                  "value" : "Allow Clam there to fill in passwords and codes. Your iPhone then stores the websites and user names of your logins to suggest them, even while Clam is locked."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Allow Vault there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Vault is locked."
+                  "value" : "Allow Clam there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Clam is locked."
                 }
               }
             }
@@ -2894,7 +2894,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Entsperre Vault, um deinen Account zu sehen."
+            "value" : "Entsperre Clam, um deinen Account zu sehen."
           }
         }
       }
@@ -3009,27 +3009,27 @@
         }
       }
     },
-    "Vault Is Locked" : {
+    "Clam Is Locked" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault ist gesperrt"
+            "value" : "Clam ist gesperrt"
           }
         }
       }
     },
-    "Vault already has a passkey for this account. It is kept." : {
+    "Clam already has a passkey for this account. It is kept." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In Vault gibt es schon einen Passkey für diesen Account. Er bleibt erhalten."
+            "value" : "In Clam gibt es schon einen Passkey für diesen Account. Er bleibt erhalten."
           }
         }
       }
     },
-    "Vault also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds." : {
+    "Clam also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds." : {
       "localizations" : {
         "de" : {
           "variations" : {
@@ -3037,19 +3037,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Gemeint ist die Zeit im Hintergrund. Vault sperrt sich auch, wenn das iPad gesperrt wird. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage entfernt."
+                  "value" : "Gemeint ist die Zeit im Hintergrund. Clam sperrt sich auch, wenn das iPad gesperrt wird. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage entfernt."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Gemeint ist die Zeit im Hintergrund. Vault sperrt sich auch, wenn das iPhone gesperrt wird. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage entfernt."
+                  "value" : "Gemeint ist die Zeit im Hintergrund. Clam sperrt sich auch, wenn das iPhone gesperrt wird. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage entfernt."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Vault sperrt sich auch, wenn der Mac gesperrt wird oder in den Ruhezustand wechselt. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage gelöscht."
+                  "value" : "Clam sperrt sich auch, wenn der Mac gesperrt wird oder in den Ruhezustand wechselt. Kopierte Passwörter werden nach 90 Sekunden aus der Zwischenablage gelöscht."
                 }
               }
             }
@@ -3061,19 +3061,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "This is the time in the background. Vault also locks when the iPad is locked. Copied passwords are cleared after 90 seconds."
+                  "value" : "This is the time in the background. Clam also locks when the iPad is locked. Copied passwords are cleared after 90 seconds."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "This is the time in the background. Vault also locks when the iPhone is locked. Copied passwords are cleared after 90 seconds."
+                  "value" : "This is the time in the background. Clam also locks when the iPhone is locked. Copied passwords are cleared after 90 seconds."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Vault also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds."
+                  "value" : "Clam also locks when the Mac is locked or goes to sleep. Copied passwords are cleared after 90 seconds."
                 }
               }
             }
@@ -4049,12 +4049,12 @@
         }
       }
     },
-    "Do this if someone had access to one of your devices while Vault was unlocked." : {
+    "Do this if someone had access to one of your devices while Clam was unlocked." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mach das, wenn jemand Zugriff auf eines deiner Geräte hatte, während Vault entsperrt war."
+            "value" : "Mach das, wenn jemand Zugriff auf eines deiner Geräte hatte, während Clam entsperrt war."
           }
         }
       }
@@ -4159,12 +4159,12 @@
         }
       }
     },
-    "Vault Can’t Use the Camera" : {
+    "Clam Can’t Use the Camera" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vault darf die Kamera nicht verwenden"
+            "value" : "Clam darf die Kamera nicht verwenden"
           }
         }
       }
@@ -4239,7 +4239,7 @@
         }
       }
     },
-    "Set up %@ on this Mac first and allow Vault to use it." : {
+    "Set up %@ on this Mac first and allow Clam to use it." : {
       "localizations" : {
         "de" : {
           "variations" : {
@@ -4247,19 +4247,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Richte %@ zuerst in den Einstellungen dieses iPads ein und erlaube Vault, es zu verwenden."
+                  "value" : "Richte %@ zuerst in den Einstellungen dieses iPads ein und erlaube Clam, es zu verwenden."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Richte %@ zuerst in den Einstellungen dieses iPhones ein und erlaube Vault, es zu verwenden."
+                  "value" : "Richte %@ zuerst in den Einstellungen dieses iPhones ein und erlaube Clam, es zu verwenden."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Richte %@ zuerst auf diesem Mac ein und erlaube Vault, es zu verwenden."
+                  "value" : "Richte %@ zuerst auf diesem Mac ein und erlaube Clam, es zu verwenden."
                 }
               }
             }
@@ -4271,19 +4271,19 @@
               "ipad" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Set up %@ in the settings of this iPad first and allow Vault to use it."
+                  "value" : "Set up %@ in the settings of this iPad first and allow Clam to use it."
                 }
               },
               "iphone" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Set up %@ in the settings of this iPhone first and allow Vault to use it."
+                  "value" : "Set up %@ in the settings of this iPhone first and allow Clam to use it."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Set up %@ on this Mac first and allow Vault to use it."
+                  "value" : "Set up %@ on this Mac first and allow Clam to use it."
                 }
               }
             }
@@ -5687,22 +5687,22 @@
         }
       }
     },
-    "Open Vault and unlock it with your password. To fill in passwords here, turn on %@ in its settings." : {
+    "Open Clam and unlock it with your password. To fill in passwords here, turn on %@ in its settings." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Öffne Vault und entsperre es mit deinem Passwort. Schalte dort in den Einstellungen %@ ein, um hier Passwörter auszufüllen."
+            "value" : "Öffne Clam und entsperre es mit deinem Passwort. Schalte dort in den Einstellungen %@ ein, um hier Passwörter auszufüllen."
           }
         }
       }
     },
-    "Members need a login to sync the vaults of the organization. They still unlock Vault with their own password. Owners don’t need a login, so that a broken provider can’t lock everyone out." : {
+    "Members need a login to sync the vaults of the organization. They still unlock Clam with their own password. Owners don’t need a login, so that a broken provider can’t lock everyone out." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mitglieder müssen sich anmelden, um die Tresore der Organisation zu synchronisieren. Vault entsperren sie weiterhin mit ihrem eigenen Passwort. Eigentümer brauchen keine Anmeldung, damit ein gestörter Anbieter nicht alle aussperren kann."
+            "value" : "Mitglieder müssen sich anmelden, um die Tresore der Organisation zu synchronisieren. Clam entsperren sie weiterhin mit ihrem eigenen Passwort. Eigentümer brauchen keine Anmeldung, damit ein gestörter Anbieter nicht alle aussperren kann."
           }
         }
       }
@@ -6061,12 +6061,12 @@
         }
       }
     },
-    "Allow notifications for Vault in the system settings first." : {
+    "Allow notifications for Clam in the system settings first." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erlaube zuerst in den Systemeinstellungen Mitteilungen für Vault."
+            "value" : "Erlaube zuerst in den Systemeinstellungen Mitteilungen für Clam."
           }
         }
       }
@@ -6087,13 +6087,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Etwas braucht deine Aufmerksamkeit. Öffne Vault, um es zu sehen."
+            "value" : "Etwas braucht deine Aufmerksamkeit. Öffne Clam, um es zu sehen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Something needs your attention. Open Vault to see it."
+            "value" : "Something needs your attention. Open Clam to see it."
           }
         }
       }

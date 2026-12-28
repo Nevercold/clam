@@ -64,7 +64,7 @@ final class CredentialProviderTests: AccountTests {
     }
 
     private func unlock() async throws {
-        _ = try await screen.waitFor(String(localized: "Vault Is Locked"))
+        _ = try await screen.waitFor(String(localized: "Clam Is Locked"))
         try await unlock(model)
     }
 

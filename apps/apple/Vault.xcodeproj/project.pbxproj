@@ -56,7 +56,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		A10000000000000000000001 /* Vault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000001 /* Clam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Clam.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000002 /* Vault.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Vault.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000003 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000004 /* AutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -128,7 +128,7 @@
 		A40000000000000000000002 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000001 /* Vault.app */,
+				A10000000000000000000001 /* Clam.app */,
 				A10000000000000000000004 /* AutoFill.appex */,
 				A1000000000000000000000C /* UITests.xctest */,
 				A1000000000000000000000D /* AppTests.xctest */,
@@ -161,7 +161,7 @@
 			);
 			name = Vault;
 			productName = Vault;
-			productReference = A10000000000000000000001 /* Vault.app */;
+			productReference = A10000000000000000000001 /* Clam.app */;
 			productType = "com.apple.product-type.application";
 		};
 		A50000000000000000000002 /* AutoFill */ = {
@@ -459,16 +459,16 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Vault-iOS.entitlements";
 				INFOPLIST_FILE = "Vault-Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Vault reads QR codes for one-time codes and for setting up devices.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Vault unlocks your passwords with Face ID.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Vault connects to your server, which may be in your home network.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Clam reads QR codes for one-time codes and for setting up devices.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Clam unlocks your passwords with Face ID.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Clam connects to your server, which may be in your home network.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault;
 				PRODUCT_MODULE_NAME = VaultApp;
-				PRODUCT_NAME = Vault;
+				PRODUCT_NAME = Clam;
 			};
 			name = Debug;
 		};
@@ -481,16 +481,16 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Vault-iOS.entitlements";
 				INFOPLIST_FILE = "Vault-Info.plist";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Vault reads QR codes for one-time codes and for setting up devices.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Vault unlocks your passwords with Face ID.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Vault connects to your server, which may be in your home network.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Clam reads QR codes for one-time codes and for setting up devices.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Clam unlocks your passwords with Face ID.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Clam connects to your server, which may be in your home network.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphone*]" = YES;
 				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphone*]" = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault;
 				PRODUCT_MODULE_NAME = VaultApp;
-				PRODUCT_NAME = Vault;
+				PRODUCT_NAME = Clam;
 			};
 			name = Release;
 		};
@@ -501,8 +501,8 @@
 				CODE_SIGN_ENTITLEMENTS = "AutoFill$(ENTITLEMENTS_SUFFIX).entitlements";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "AutoFill-iOS.entitlements";
 				INFOPLIST_FILE = "AutoFill-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Vault;
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Vault unlocks your passwords with Face ID.";
+				INFOPLIST_KEY_CFBundleDisplayName = Clam;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Clam unlocks your passwords with Face ID.";
 				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.autofill;
 				PRODUCT_MODULE_NAME = VaultAutoFill;
 				PRODUCT_NAME = AutoFill;
@@ -517,8 +517,8 @@
 				CODE_SIGN_ENTITLEMENTS = "AutoFill$(ENTITLEMENTS_SUFFIX).entitlements";
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "AutoFill-iOS.entitlements";
 				INFOPLIST_FILE = "AutoFill-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Vault;
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Vault unlocks your passwords with Face ID.";
+				INFOPLIST_KEY_CFBundleDisplayName = Clam;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Clam unlocks your passwords with Face ID.";
 				PRODUCT_BUNDLE_IDENTIFIER = digital.wltr.vault.autofill;
 				PRODUCT_MODULE_NAME = VaultAutoFill;
 				PRODUCT_NAME = AutoFill;
@@ -559,7 +559,7 @@
 				PRODUCT_NAME = AppTests;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Clam.app/Clam";
 			};
 			name = Debug;
 		};
@@ -572,7 +572,7 @@
 				PRODUCT_NAME = AppTests;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Clam.app/Clam";
 			};
 			name = Release;
 		};
@@ -583,7 +583,7 @@
 				PRODUCT_NAME = AutoFillTests;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Clam.app/Clam";
 			};
 			name = Debug;
 		};
@@ -594,7 +594,7 @@
 				PRODUCT_NAME = AutoFillTests;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Vault.app/Vault";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Clam.app/Clam";
 			};
 			name = Release;
 		};
