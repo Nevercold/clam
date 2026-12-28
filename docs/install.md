@@ -108,7 +108,59 @@ The server creates an encrypted backup every day, but only in a volume on the sa
 docker compose cp vault:/backups ./backups
 ```
 
-The server can also copy them [to a bucket](../server/README.md#to-a-bucket). Check from time to time that you can [decrypt a backup](../server/README.md#backups).
+Check from time to time that you can [decrypt a backup](../server/README.md#backups).
+
+### To an S3 bucket
+
+Instead of copying them yourself, let a second container upload new backups once an hour, to any storage with an S3 interface. They are already encrypted with your age key. Choose another location than the one of the server, and a bucket that nothing else uses.
+
+Create the bucket on your own machine, with the AWS command line client and in a copy of this repository. The endpoint is an example, your provider has its own:
+
+```
+export AWS_ACCESS_KEY_ID=…
+export AWS_SECRET_ACCESS_KEY=…
+export AWS_DEFAULT_REGION=<location>
+export AWS_ENDPOINT_URL=https://<location>.your-objectstorage.com
+aws s3api create-bucket --bucket <bucket> --object-lock-enabled-for-bucket
+aws s3api put-object-lock-configuration --bucket <bucket> --object-lock-configuration file://server/s3/object-lock.json
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://server/s3/lifecycle.json
+```
+
+Nobody can delete a backup in its first 14 days, not even you. After 90 days, the bucket removes it. Wait a few minutes before you continue, because the settings may not apply right away. If your provider supports it, create another access key for the server that can only list, read and write objects.
+
+On the server, download two files into the directory with `compose.yaml`:
+
+```
+mkdir -p s3
+curl -fo compose.s3.yaml https://raw.githubusercontent.com/Nevercold/vault/main/server/compose.s3.yaml
+curl -fo s3/upload.sh https://raw.githubusercontent.com/Nevercold/vault/main/server/s3/upload.sh
+chmod 644 s3/upload.sh
+```
+
+Add this to `.env`. With `COMPOSE_FILE`, all commands in this guide use both files.
+
+```
+COMPOSE_FILE=compose.yaml:compose.s3.yaml
+S3_ENDPOINT=https://<location>.your-objectstorage.com
+S3_BUCKET=<bucket>
+S3_ACCESS_KEY_ID=…
+S3_SECRET_ACCESS_KEY=…
+```
+
+You can also set `PING_URL`. It is called after each upload, for services that warn you when the calls stop. Then start the container:
+
+```
+docker compose up -d
+docker compose logs upload
+```
+
+If there was no backup yet, it tries again after 5 minutes. Check on your own machine that the files arrive. Each backup has three, which end in `.db.age`, `.db.age.sha256` and `.db.age.sig`:
+
+```
+aws s3 ls s3://<bucket>/backups/ --recursive
+```
+
+The [README of the server](../server/README.md#to-a-bucket) explains how to get back a version that someone has deleted or overwritten.
 
 ## Updates
 
