@@ -31,7 +31,7 @@ struct UnlockView: View {
             Button(action: unlock) {
                 Text("Unlock").frame(width: 120)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.prominent)
             .controlSize(.large)
             .disabled(password.isEmpty || isWorking)
             if usesTouchID {

@@ -35,7 +35,7 @@ struct WelcomeView: View {
                     Button { path.append(.create) } label: {
                         Text("Create Account").frame(maxWidth: buttonWidth)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.prominent)
                     .keyboardShortcut(.defaultAction)
                     Button { path.append(.signIn) } label: {
                         Text("Sign In").frame(maxWidth: buttonWidth)

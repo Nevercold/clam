@@ -67,7 +67,7 @@ private struct FillUnlockView: View {
         } actions: {
             if isAvailable {
                 Button("Use \(QuickUnlock.name)", systemImage: QuickUnlock.symbol) { model.unlockWithTouchID() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.prominent)
                     .disabled(model.isWorking)
             }
         }
@@ -103,7 +103,7 @@ private struct FillUnlockView: View {
                     Button("Use \(QuickUnlock.name)", systemImage: QuickUnlock.symbol) { model.unlockWithTouchID() }
                 }
                 Button("Unlock", action: unlock)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.prominent)
                     .disabled(password.isEmpty)
             }
             .disabled(model.isWorking)
@@ -168,7 +168,7 @@ private struct NewPasskeyView: View {
             Button("Create Passkey") {
                 if let target { model.createPasskey(in: target) }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.prominent)
             .keyboardShortcut(.defaultAction)
             .disabled(model.isWorking || target == nil)
             if let message = model.message {
@@ -210,7 +210,7 @@ private struct NewPasswordView: View {
             Button(replacesPassword(in: logins) ? "Replace Password" : "Save Password") {
                 if let target { model.save(login, in: target) }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.prominent)
             .keyboardShortcut(.defaultAction)
             .disabled(model.isWorking || target == nil)
             if let message = model.message { ErrorLabel(message) }
