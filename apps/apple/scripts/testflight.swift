@@ -7,8 +7,9 @@
 //
 // The files have one section "## <locale>" for each language. The environment has
 // ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH, and optionally FEEDBACK_EMAIL,
-// SINCE (only builds uploaded after this time count) and EXTERNAL=1 (also submits
-// the build for the beta review and adds it to external groups).
+// PLATFORM (iOS or macOS), SINCE (only builds uploaded after this time count) and
+// EXTERNAL=1 (also submits the build for the beta review and adds it to external
+// groups).
 import CryptoKit
 import Foundation
 
@@ -116,16 +117,19 @@ func app() async throws -> Resource {
     return app
 }
 
-func builds(of app: Resource, limit: Int) async throws -> [Resource] {
-    try await list("builds?filter[app]=\(app.id)&sort=-uploadedDate&limit=\(limit)")
+func builds(of app: Resource, for platform: String, limit: Int) async throws -> [Resource] {
+    try await list(
+        "builds?filter[app]=\(app.id)&filter[preReleaseVersion.platform]=\(platform)&sort=-uploadedDate&limit=\(limit)")
 }
 
 func status() async throws {
     let app = try await app()
     print("\(app["name"]) (\(app["primaryLocale"]))")
-    for build in try await builds(of: app, limit: 5) {
-        let encryption = build["usesNonExemptEncryption"]
-        print("  build \(build["version"]): \(build["processingState"]), encryption \(encryption)")
+    for platform in ["IOS", "MAC_OS"] {
+        for build in try await builds(of: app, for: platform, limit: 5) {
+            let encryption = build["usesNonExemptEncryption"]
+            print("  \(platform) build \(build["version"]): \(build["processingState"]), encryption \(encryption)")
+        }
     }
     for group in try await list("betaGroups?filter[app]=\(app.id)&limit=50") {
         print("  group \(group["name"]): \(group.flag("isInternalGroup") ? "internal" : "external")")
@@ -148,8 +152,9 @@ func setInfo(_ path: String) async throws {
 func newestBuild(of app: Resource) async throws -> Resource {
     let format = ISO8601DateFormatter()
     let since = environment["SINCE"].flatMap { format.date(from: $0) } ?? .distantPast
+    let platform = environment["PLATFORM"] == "macOS" ? "MAC_OS" : "IOS"
     for _ in 0..<120 {
-        if let build = try await builds(of: app, limit: 1).first,
+        if let build = try await builds(of: app, for: platform, limit: 1).first,
             let uploaded = format.date(from: build["uploadedDate"]), uploaded >= since
         {
             switch build["processingState"] {
