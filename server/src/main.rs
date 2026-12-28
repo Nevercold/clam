@@ -54,6 +54,9 @@ enum Command {
     },
 }
 
+/// The relay of the published app.
+const PUSH_RELAY: &str = "https://vault-push.wltr.digital";
+
 #[derive(Args)]
 struct ServeArguments {
     #[arg(long, env = "VAULT_LISTEN", default_value = "127.0.0.1:8080")]
@@ -74,10 +77,10 @@ struct ServeArguments {
     /// separated by commas.
     #[arg(long, env = "VAULT_SSO_ISSUERS", value_delimiter = ',')]
     sso_issuers: Vec<String>,
-    /// Address of the relay for notifications on phones. Without it, there are
-    /// none.
-    #[arg(long, env = "VAULT_PUSH_RELAY")]
-    push_relay: Option<String>,
+    /// Address of the relay for notifications on phones. There are none if it
+    /// is empty.
+    #[arg(long, env = "VAULT_PUSH_RELAY", default_value = PUSH_RELAY)]
+    push_relay: String,
     #[command(flatten)]
     backup: BackupArguments,
 }
@@ -214,7 +217,7 @@ fn run_server(database: Database, arguments: ServeArguments) -> Result<(), Error
         proxies: Proxies::new(arguments.behind_proxy, arguments.trusted_proxies),
         storage_limit: arguments.storage_limit.saturating_mul(1024 * 1024),
         sso_issuers: arguments.sso_issuers,
-        push_relay: arguments.push_relay,
+        push_relay: Some(arguments.push_relay).filter(|relay| !relay.is_empty()),
     };
     let app = App::new(database, config)?;
     let runtime = tokio::runtime::Runtime::new()?;

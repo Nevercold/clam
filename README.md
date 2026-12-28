@@ -8,6 +8,7 @@ This is an early draft. There is a design, a specification of the formats, a ser
 - [Specification](spec/README.md)
 - [Installing a server on Linux](docs/install.md)
 - [Running a server](server/README.md)
+- [Running a push relay](docs/push-relay.md), only needed for your own build of the app
 - [Single sign-on for organizations](docs/organizations.md)
 - [Mac, iPhone and iPad app](apps/apple/README.md)
 - [Reporting a vulnerability](SECURITY.md)

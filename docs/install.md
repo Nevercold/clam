@@ -35,7 +35,7 @@ Save this as `compose.yaml` in the same directory:
 ```yaml
 services:
   vault:
-    image: ghcr.io/nevercold/vault-server:0.1.0
+    image: ghcr.io/nevercold/vault-server:0.1.1
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -99,6 +99,10 @@ docker compose exec vault vault-server invite
 ```
 
 The code works for one registration. In the app, enter `https://vault.example.org` as the server and the code as the invitation code. Run the command again for each further person.
+
+## Notifications
+
+There is nothing to set up. The server sends notifications for iPhones and iPads to the relay of the published app. The [guide for the relay](push-relay.md) explains what it learns, how to turn it off, and when you need your own.
 
 ## Backups
 
@@ -174,5 +178,5 @@ docker compose up -d
 To check that an image was built from this repository by its own workflow:
 
 ```
-gh attestation verify oci://ghcr.io/nevercold/vault-server:0.1.0 --repo Nevercold/vault
+gh attestation verify oci://ghcr.io/nevercold/vault-server:0.1.1 --repo Nevercold/vault
 ```

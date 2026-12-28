@@ -29,8 +29,6 @@ xcodebuild test -project Vault.xcodeproj -scheme Vault -destination 'platform=iO
 
 They remove the account that is in the simulator. The screenshots are in the result bundle. The faces, notifications and browser in the tests are simulated, and the camera is not used at all. All of them have to be tested on a device. Some simulators cannot read QR codes from pictures either, and that test is then skipped.
 
-Notifications need a [relay](../../relay/README.md). To use your own, your app ID needs the capability Push Notifications, and `Local.xcconfig` the address of your relay. The app only offers notifications if the server uses the same relay.
+Notifications need a [relay](../../docs/push-relay.md). To use your own, your app ID needs the capability Push Notifications, and `Local.xcconfig` the address of your relay. The app only offers notifications if the server uses the same relay.
 
 AutoFill suggests logins above the keyboard. The system decides for which websites, and may offer a login on other hosts of the same domain, even if it is set to This Host. The list in the extension only shows logins at the top that belong to the website.
-
-Not there yet: an icon.

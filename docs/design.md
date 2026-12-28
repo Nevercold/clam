@@ -41,7 +41,7 @@ The server stores blobs, manages accounts, sessions and shares, and distributes 
 
 Releases include Docker images for amd64 and arm64. They run as an unprivileged user, need no writable root filesystem, and are signed. Tags follow the server version.
 
-A push relay operated by the project forwards notifications to APNs, because the push credentials belong to the store apps. It is off by default and self-hosters can turn it on. The address of the relay is built into the app, so a server cannot name another one that would learn the real address of a device. A notification only says that something in the app needs attention, for example a request for emergency access. The relay stores nothing. Servers get an encrypted address for each device, so they do not learn the real one, and the relay does not learn whose device it is.
+A push relay operated by the project forwards notifications to APNs, because the push credentials belong to the store apps. Servers use it by default and self-hosters can turn it off. It learns nothing until someone turns on notifications in the app. The address of the relay is built into the app, so a server cannot name another one that would learn the real address of a device. A notification only says that something in the app needs attention, for example a request for emergency access. The relay stores nothing. Servers get an encrypted address for each device, so they do not learn the real one, and the relay does not learn whose device it is.
 
 ## Cryptography
 
@@ -261,6 +261,7 @@ In standalone mode, unlocked keys sit in `storage.session`, encrypted with a non
 Store apps update themselves, but self-hosted servers often lag behind by months.
 
 - `GET /api/info` returns the server version, the minimum client version and a list of capabilities. Clients enable features by capability. Security parameters never come from this response.
+- Every release of the server has a new version. Each client knows the newest one and the oldest one without known security problems at the time of its own release, and tells the user if the server is older. It asks nobody else for updates. A server can claim any version, so this only helps against forgotten updates.
 - Each API version is supported for at least 12 months after it is superseded.
 - CI tests new clients against older server releases.
 

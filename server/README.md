@@ -31,7 +31,7 @@ Without Docker, run `cargo run --release --package vault-server -- serve`.
 | `VAULT_TRUSTED_PROXIES` | none | Addresses or networks of the proxies, such as `10.0.0.0/8`, separated by commas. Needed if there are several in a row, or if they are not in a private network. |
 | `VAULT_STORAGE_LIMIT` | `2048` | MiB each account can store, `0` for no limit. Signed states and keys have a limit of their own, which is always 128 MiB. |
 | `VAULT_SSO_ISSUERS` | none | Addresses of identity providers that organizations may use, separated by commas |
-| `VAULT_PUSH_RELAY` | none | Address of the relay for notifications on iPhones and iPads. There are none without it. |
+| `VAULT_PUSH_RELAY` | `https://vault-push.wltr.digital` | Address of the relay for notifications on iPhones and iPads. The default is the one of the published app, which accepts no other. It sees the address of your server, and when it notifies which device, but only for people who have turned notifications on. Set it to nothing to turn them off for everyone. |
 | `VAULT_BACKUP_RECIPIENT` | none | Public age key. There are no backups without it. |
 | `VAULT_BACKUP_DIR` | `backups` | Directory for backups |
 
@@ -58,6 +58,22 @@ location / {
 Without the header, everyone counts as one client, and the server logs a warning once an hour. The proxy should limit the connections of each client, because the server only sees their requests. Without Docker, let the process open at least 20,000 files.
 
 Clients offer the hybrid key exchange `X25519MLKEM768` first. Use a proxy that supports it, such as Caddy 2.10 or nginx with OpenSSL 3.5. Vaults are end-to-end encrypted either way, but email addresses and other metadata are only protected by TLS.
+
+## Updating
+
+The apps tell their users when the server is out of date. Make sure that you have a current [backup](#backups), because an older server cannot open a database that a newer one has changed. With the published image, change its version in your compose file and run:
+
+```
+docker compose pull
+docker compose up -d
+```
+
+If you build the image from this repository:
+
+```
+git pull
+docker compose -f server/compose.yaml up -d --build
+```
 
 ## Backups
 
