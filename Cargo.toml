@@ -3,7 +3,7 @@ resolver = "3"
 members = ["cli", "core/client", "core/crypto", "core/exchange", "core/ffi","core/model", "core/protocol", "core/sso", "core/state", "key-server", "relay", "server", "server/http"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-only"

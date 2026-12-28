@@ -201,6 +201,40 @@ final class AccountViewTests: ViewTests {
         XCTAssertThrowsError(try other.sync())
     }
 
+    func testOldServersAreNoticed() async throws {
+        let model = try openModel()
+        await model.syncAndWait()
+        try await wait("the version") { model.serverVersion != nil }
+        let screen = try openSettings(.account, for: model)
+        try await screen.waitFor(text("Server Version"))
+        XCTAssertNil(screen.find(text("How to Update")))
+        model.serverVersion = ServerVersion(version: "0.0.9", update: .available)
+        try await screen.waitFor(text("There is a newer version of the server."))
+        try await screen.waitFor(text("How to Update"))
+        model.serverVersion = ServerVersion(version: "0.0.1", update: .urgent)
+        try await screen.waitFor(text("This version of the server has known security problems."))
+        screen.close()
+
+        let main = try show(RootView(), for: model)
+        try await main.tap(text("Your server needs a security update"))
+        XCTAssertEqual(model.sheet?.id, "settings")
+    }
+
+    func testAbout() async throws {
+        let model = newModel()
+        let screen = try openSettings(.about, for: model)
+        try await screen.waitFor(text("Source Code"))
+        try await screen.waitFor(text("Legal Notice"))
+        XCTAssertTrue(AppInfo.version.contains("("))
+        try await screen.tap(text("Acknowledgements"))
+        let all = Acknowledgements.load()
+        XCTAssertGreaterThan(all.packages.count, 50)
+        XCTAssertTrue(all.packages.allSatisfy { !all.text(of: $0).isEmpty && !$0.license.isEmpty })
+        let first = try XCTUnwrap(all.packages.first)
+        try await screen.tap(first.name)
+        try await screen.waitFor(try XCTUnwrap(first.url))
+    }
+
     func testSecuritySettings() async throws {
         let model = try openModel()
         let screen = try openSettings(.security, for: model)

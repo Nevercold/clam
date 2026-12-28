@@ -96,6 +96,7 @@ final class AppModel {
     var sheet: Sheet?
     var isImporting = false
     var transferResult: TransferResult?
+    var serverVersion: ServerVersion?
     var vaultToDelete: Vault?
     var vaultToForget: Vault?
     var errorMessage: String?
@@ -108,6 +109,7 @@ final class AppModel {
     @ObservationIgnored private(set) var transferToken: UUID?
     @ObservationIgnored var undoManager: UndoManager?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var serverChecked: ContinuousClock.Instant?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var autoLock: AutoLock?
 
@@ -184,6 +186,12 @@ final class AppModel {
         guard isUnlocked, let token = transferToken else { return }
         transferToken = nil
         Task {
+            #if os(iOS)
+                // Face ID may still be in front of the app.
+                for _ in 0..<100 where UIApplication.shared.applicationState != .active {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            #endif
             do {
                 let data = try await ASCredentialImportManager().importCredentials(token: token)
                 try await add(CredentialTransfer(data))
@@ -262,6 +270,8 @@ final class AppModel {
         vaultToDelete = nil
         vaultToForget = nil
         transferResult = nil
+        serverVersion = nil
+        serverChecked = nil
         errorMessage = nil
         #if os(iOS)
             Self.removePreviews()
@@ -384,7 +394,17 @@ final class AppModel {
             syncState = state
             refresh(session)
             watch(session)
+            if state == .idle { await checkServer(session) }
         }
+    }
+
+    /// Once an hour is enough. A server that does not answer is no reason to
+    /// worry the user. Part of the sync, because unlocking waits for that one.
+    private func checkServer(_ session: Session) async {
+        if let serverChecked, serverChecked.duration(to: .now) < .seconds(3600) { return }
+        serverChecked = .now
+        let version = try? await inBackground { try session.serverVersion() }
+        if self.session === session, let version { serverVersion = version }
     }
 
     private func watch(_ session: Session) {

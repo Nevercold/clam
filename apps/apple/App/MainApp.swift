@@ -20,6 +20,14 @@ struct MainApp: App {
         .defaultSize(width: 1040, height: 660)
         .commands { AppCommands(model: model) }
 
+        Window("About Clam", id: AboutWindow.id) { AboutWindow() }
+            .windowResizability(.contentSize)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+        Window("Acknowledgements", id: AboutWindow.acknowledgements) { AcknowledgementsView() }
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+
         Settings {
             SettingsView()
                 .environment(model)
@@ -63,10 +71,18 @@ struct RootView: View {
 /// Every action of the toolbar is also here.
 struct AppCommands: Commands {
     let model: AppModel
+    #if os(macOS)
+        @Environment(\.openWindow) private var openWindow
+    #endif
 
     private var item: VaultItem? { model.selectedItem }
 
     var body: some Commands {
+        #if os(macOS)
+            CommandGroup(replacing: .appInfo) {
+                Button("About Clam", systemImage: "info.circle") { openWindow(id: AboutWindow.id) }
+            }
+        #endif
         CommandGroup(after: .appSettings) {
             Button("Lock", systemImage: "lock") { model.lock(byUser: true) }
                 .keyboardShortcut("l", modifiers: [.command, .shift])

@@ -149,6 +149,7 @@ private struct Notices: View {
     var body: some View {
         VStack(spacing: 0) {
             EmergencyNotice()
+            ServerNotice()
             JoinNotice()
             LoginNotice()
             ChangedContactNotice()
@@ -319,6 +320,19 @@ private struct EmergencyNotice: View {
         if let contact = model.snapshot.emergencyContacts.first(where: { $0.availableAt != nil }) {
             SettingsNotice(
                 text: "\(contact.email) asks for emergency access", symbol: "staroflife", target: .emergency
+            )
+            .foregroundStyle(.red)
+        }
+    }
+}
+
+private struct ServerNotice: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.serverVersion?.update == .urgent {
+            SettingsNotice(
+                text: "Your server needs a security update", symbol: "exclamationmark.shield", target: .account
             )
             .foregroundStyle(.red)
         }

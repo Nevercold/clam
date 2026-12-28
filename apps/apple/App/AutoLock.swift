@@ -56,6 +56,7 @@ import SwiftUI
         private var leftAt: ContinuousClock.Instant?
         private var backgroundTask = UIBackgroundTaskIdentifier.invalid
         private var covers: [UIWindow] = []
+        private var coverTask: Task<Void, Never>?
 
         init(lock: @escaping @MainActor () -> Void) {
             self.lock = lock
@@ -109,26 +110,42 @@ import SwiftUI
 
         /// Windows of their own also cover sheets.
         @objc private func showCovers() {
+            removeCovers()
             covers = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.map { scene in
                 let window = UIWindow(windowScene: scene)
                 window.windowLevel = .alert + 1
-                window.rootViewController = UIHostingController(rootView: Cover())
+                window.rootViewController = UIHostingController(
+                    rootView: Cover { [weak self] in self?.removeCovers() })
                 window.isHidden = false
                 return window
+            }
+            // While the system shows something of its own, such as Face ID or items
+            // from another app, it does not always tell when the app is active again.
+            coverTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if !Task.isCancelled, UIApplication.shared.applicationState == .active { self?.removeCovers() }
+                }
             }
         }
 
         @objc private func removeCovers() {
+            coverTask?.cancel()
+            for window in covers { window.isHidden = true }
             covers = []
         }
 
         private struct Cover: View {
+            let remove: () -> Void
+
             var body: some View {
                 Image(systemName: "lock.fill")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.background)
+                    // Nobody can touch it in the app switcher.
+                    .onTapGesture(perform: remove)
                     .accessibilityHidden(true)
             }
         }

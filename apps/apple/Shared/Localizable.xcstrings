@@ -191,12 +191,42 @@
         }
       }
     },
+    "About" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über"
+          }
+        }
+      }
+    },
+    "About Clam" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über Clam"
+          }
+        }
+      }
+    },
     "Account" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account"
+          }
+        }
+      }
+    },
+    "Acknowledgements" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Danksagungen"
           }
         }
       }
@@ -661,6 +691,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vergleiche die Einträge, bevor du sie in der anderen App löschst. Anhänge werden nicht übertragen."
+          }
+        }
+      }
+    },
+    "Contact Support" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Support kontaktieren"
           }
         }
       }
@@ -1137,6 +1177,16 @@
         }
       }
     },
+    "Free software under the GNU General Public License 3.0." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freie Software unter der GNU General Public License 3.0."
+          }
+        }
+      }
+    },
     "From your emergency kit" : {
       "localizations" : {
         "de" : {
@@ -1217,6 +1267,16 @@
         }
       }
     },
+    "How to Update" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anleitung zum Aktualisieren"
+          }
+        }
+      }
+    },
     "I saved the kit in a safe place" : {
       "localizations" : {
         "de" : {
@@ -1253,6 +1313,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Identität"
+          }
+        }
+      }
+    },
+    "If someone else runs the server, let them know." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn jemand anderes den Server betreibt, sag dort Bescheid."
           }
         }
       }
@@ -1423,6 +1493,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nachname"
+          }
+        }
+      }
+    },
+    "Legal Notice" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impressum"
           }
         }
       }
@@ -2373,6 +2453,16 @@
         }
       }
     },
+    "Server Version" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serverversion"
+          }
+        }
+      }
+    },
     "Sex" : {
       "localizations" : {
         "de" : {
@@ -2389,6 +2479,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Quelle"
+          }
+        }
+      }
+    },
+    "Source Code" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quellcode"
           }
         }
       }
@@ -2855,6 +2955,16 @@
         }
       }
     },
+    "There is a newer version of the server." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es gibt eine neuere Version des Servers."
+          }
+        }
+      }
+    },
     "There is already an account with this email address." : {
       "localizations" : {
         "de" : {
@@ -3079,12 +3189,32 @@
         }
       }
     },
+    "This version of the server has known security problems." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Version des Servers hat bekannte Sicherheitslücken."
+          }
+        }
+      }
+    },
     "Title" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Titel"
+          }
+        }
+      }
+    },
+    "Transfer to Another App…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In eine andere App übertragen …"
           }
         }
       }
@@ -3341,6 +3471,26 @@
         }
       }
     },
+    "Version" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version"
+          }
+        }
+      }
+    },
+    "Version %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %@"
+          }
+        }
+      }
+    },
     "Website" : {
       "localizations" : {
         "de" : {
@@ -3431,6 +3581,16 @@
         }
       }
     },
+    "Your items go directly to the app that you choose, without a file." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Einträge gehen ohne Datei direkt an die App, die du auswählst."
+          }
+        }
+      }
+    },
     "Your Passwords, on Your Server" : {
       "localizations" : {
         "de" : {
@@ -3447,6 +3607,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deine Rolle erlaubt diese Änderung nicht."
+          }
+        }
+      }
+    },
+    "Your server needs a security update" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Server braucht ein Sicherheitsupdate"
           }
         }
       }

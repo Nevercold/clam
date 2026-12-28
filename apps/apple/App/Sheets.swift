@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 /// A small form with one action that can fail.
@@ -411,6 +412,7 @@ struct ReconnectView: View {
 struct ExportView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.credentialExportManager) private var exportManager
     @State private var isEncrypted = true
     @State private var password = ""
     @State private var repeated = ""
@@ -423,6 +425,13 @@ struct ExportView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button("Transfer to Another App…", action: transfer)
+                        .disabled(isWorking)
+                } footer: {
+                    Text("Your items go directly to the app that you choose, without a file.")
+                        .foregroundStyle(.secondary)
+                }
                 Section {
                     Toggle("Encrypt File", isOn: $isEncrypted)
                     if isEncrypted {
@@ -474,6 +483,28 @@ struct ExportView: View {
             case .success: dismiss()
             case .failure(let error): message = error.userMessage
             }
+        }
+    }
+
+    private func transfer() {
+        isWorking = true
+        message = nil
+        // Only used here, one call after the other.
+        nonisolated(unsafe) let manager = exportManager
+        Task {
+            do {
+                // There is only one version of the format so far.
+                _ = try await manager.requestExport(for: nil)
+                let contents = try await model.perform { try $0.exportItems(password: nil) }
+                let data = try CredentialExport(contents).data(email: model.session?.email() ?? "")
+                try await manager.exportCredentials(data)
+                dismiss()
+            } catch let error as ASAuthorizationError where error.code == .canceled {
+                // The user can try again.
+            } catch {
+                message = error.userMessage
+            }
+            isWorking = false
         }
     }
 

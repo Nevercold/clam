@@ -6,6 +6,7 @@
 mod account;
 mod attachments;
 mod client;
+mod compat;
 mod emergency;
 mod error;
 mod generate;
@@ -25,6 +26,7 @@ mod vault;
 
 pub use attachments::MAX_ATTACHMENT;
 pub use client::{Client, ItemWriter, VaultInfo};
+pub use compat::{ServerUpdate, server_version};
 pub use emergency::{EmergencyContact, EmergencyOffer, EmergencySettings};
 pub use error::Error;
 pub use generate::{Characters, generate_passphrase, generate_password};

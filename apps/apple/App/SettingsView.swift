@@ -7,6 +7,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case devices
     case emergency
     case organizations
+    // The Mac has a window for it.
+    #if os(iOS)
+        case about
+    #endif
 
     var id: Self { self }
 
@@ -17,6 +21,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: "Devices"
         case .emergency: "Emergency"
         case .organizations: "Organizations"
+        #if os(iOS)
+            case .about: "About"
+        #endif
         }
     }
 
@@ -27,6 +34,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: "laptopcomputer.and.iphone"
         case .emergency: "staroflife"
         case .organizations: "building.2"
+        #if os(iOS)
+            case .about: "info.circle"
+        #endif
         }
     }
 
@@ -38,6 +48,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .devices: DeviceSettings()
         case .emergency: EmergencySettings()
         case .organizations: OrganizationSettings()
+        #if os(iOS)
+            case .about: AboutSettings()
+        #endif
         }
     }
 }
@@ -270,6 +283,7 @@ private struct AccountSettings: View {
                 Section {
                     LabeledContent("Email", value: session.email())
                     LabeledContent("Server", value: session.server())
+                    if let version = model.serverVersion?.version { LabeledContent("Server Version", value: version) }
                     if kind == .master {
                         LabeledContent("Secret Key") {
                             if isKeyVisible {
@@ -282,6 +296,19 @@ private struct AccountSettings: View {
                                     .accessibilityLabel("Show Secret Key")
                             }
                         }
+                    }
+                }
+                if let update = model.serverVersion?.update, update != .current {
+                    Section {
+                        if update == .urgent {
+                            ErrorLabel(String(localized: "This version of the server has known security problems."))
+                        } else {
+                            Text("There is a newer version of the server.")
+                        }
+                        Link("How to Update", destination: AppInfo.serverUpdate)
+                    } footer: {
+                        Text("If someone else runs the server, let them know.")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Section("Fingerprint") {

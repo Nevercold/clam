@@ -55,6 +55,20 @@ fn fingerprint(hash: &Hash) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ServerUpdate {
+    Current,
+    Available,
+    /// The version has known security problems.
+    Urgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerVersion {
+    pub version: String,
+    pub update: ServerUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum Role {
     Read,
     Write,
@@ -1099,6 +1113,17 @@ impl Session {
     }
 
     // Account
+
+    /// Asks the server for its version.
+    pub fn server_version(&self) -> Result<ServerVersion> {
+        let (version, update) = vault_client::server_version(&self.server)?;
+        let update = match update {
+            vault_client::ServerUpdate::Current => ServerUpdate::Current,
+            vault_client::ServerUpdate::Available => ServerUpdate::Available,
+            vault_client::ServerUpdate::Urgent => ServerUpdate::Urgent,
+        };
+        Ok(ServerVersion { version, update })
+    }
 
     /// Whether the server sends notifications through `relay`. The app has to
     /// know this address itself.

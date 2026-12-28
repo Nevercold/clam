@@ -282,6 +282,29 @@ final class AppModelTests: ServerTests {
         XCTAssertEqual(model.selectedItem?.attachments, [])
     }
 
+    /// The system does not always tell when the app is active again.
+    func testTheCoverGoesOnItsOwn() async throws {
+        let model = try openModel()
+        XCTAssertTrue(model.isUnlocked)
+        func covers() -> [UIWindow] {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+                .filter { $0.windowLevel == .alert + 1 && !$0.isHidden }
+        }
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertFalse(covers().isEmpty)
+        try await wait("the cover to go") { covers().isEmpty }
+    }
+
+    func testTheServerTellsItsVersion() async throws {
+        let model = try openModel()
+        await model.syncAndWait()
+        try await wait("the version") { model.serverVersion != nil }
+        XCTAssertEqual(model.serverVersion?.update, .current)
+        XCTAssertEqual(model.serverVersion?.version.split(separator: ".").count, 3)
+        model.lock()
+        XCTAssertNil(model.serverVersion)
+    }
+
     func testAppLocksInTheBackground() async throws {
         let model = try openModel()
         let center = NotificationCenter.default

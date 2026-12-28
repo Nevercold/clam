@@ -20,7 +20,7 @@ OUTPUT := ../../target/testflight-$(PLATFORM)
 # Every upload needs a higher number than the one before.
 BUILD_NUMBER := $(shell date -u +%y%m%d%H%M)
 
-.PHONY: upload notes info status
+.PHONY: upload notes info status acknowledgements
 
 upload:
 	rm -rf $(OUTPUT)
@@ -40,6 +40,10 @@ notes:
 
 info:
 	@swift scripts/testflight.swift info TestFlight/description.md
+
+# After changes of the dependencies. Needs cargo.
+acknowledgements:
+	@swift scripts/acknowledgements.swift
 
 status:
 	@swift scripts/testflight.swift status

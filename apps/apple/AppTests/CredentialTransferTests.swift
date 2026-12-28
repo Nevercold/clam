@@ -185,6 +185,96 @@ final class CredentialTransferTests: ServerTests {
         XCTAssertEqual(try find("Generated").text("password"), "g")
     }
 
+    /// What goes to another app and comes back is the same.
+    func testItemsForAnotherApp() async throws {
+        let model = try openModel()
+        let key = P256.Signing.PrivateKey().derRepresentation
+        let login = ASImportableCredential.BasicAuthentication(
+            userName: field("ada"), password: field("secret", .concealedString))
+        let code = ASImportableCredential.TOTP(
+            secret: Data("1234567".utf8), period: 60, digits: 8, userName: "ada", algorithm: .sha256, issuer: "Shop")
+        let shop = item(
+            "Shop",
+            [
+                .basicAuthentication(login), .totp(code), passkey(key), .note(.init(content: field("one"))),
+                .customFields(.init(id: nil, label: nil, fields: [field("1234", .concealedString, label: "Door")])),
+            ],
+            urls: [try XCTUnwrap(URL(string: "https://example.org/login"))], tags: ["Work"])
+        let card = ASImportableCredential.CreditCard(
+            number: field("4111", .concealedString), fullName: field("Ada"), cardType: field("Visa"),
+            verificationNumber: field("123", .concealedString), pin: nil, expiryDate: field("2030-04", .yearMonth),
+            validFrom: nil)
+        let name = ASImportableCredential.PersonName(
+            title: field("Dr."), given: field("Ada"), givenInformal: nil, given2: field("B"), surnamePrefix: nil,
+            surname: field("Dijk"), surname2: nil, credentials: nil, generation: nil)
+        let address = ASImportableCredential.Address(
+            streetAddress: field("Main 1"), postalCode: field("53111"), city: field("Bonn"), territory: field("NRW"),
+            country: field("DE"), telephone: field("1"))
+        let sshKey = ASImportableCredential.SSHKey(
+            keyType: "", privateKey: Data([1, 2, 3]), keyComment: nil, creationDate: nil, expiryDate: nil,
+            keyGenerationSource: nil)
+        try await model.add(
+            transfer([
+                shop, item("Visa", [.creditCard(card)]), item("Me", [.personName(name), .address(address)]),
+                item("Laptop", [.sshKey(sshKey)]), item("Note", [.note(.init(content: field("text")))]),
+            ]))
+        var odd = ItemDraft(kind: .login, vaultId: model.vaultForNewItems)
+        odd.title = "Odd"
+        odd.texts = ["totp": "GEZDGNBVGY3TQOJQ"]
+        odd.urls = [.init(url: ".*", rule: .regex), .init(url: "https://example.com")]
+        try await model.save(odd)
+        var old = ItemDraft(kind: .sshKey, vaultId: model.vaultForNewItems)
+        old.title = "Old key"
+        old.texts = ["private-key": "-----BEGIN OPENSSH PRIVATE KEY-----", "public-key": "ssh-ed25519 AAAA"]
+        try await model.save(old)
+        var expired = ItemDraft(kind: .card, vaultId: model.vaultForNewItems)
+        expired.title = "Expired"
+        expired.texts = ["cc-number": "4222", "cc-exp-year": "30"]
+        try await model.save(expired)
+
+        let contents = try await model.perform { try $0.exportItems(password: nil) }
+        let data = try CredentialExport(contents).data(email: "ada@example.org")
+        let account = try XCTUnwrap(data.accounts.first)
+        XCTAssertEqual(account.items.count, 8)
+        XCTAssertEqual(account.collections.map(\.title), ["Work"])
+        XCTAssertEqual(account.collections.first?.items.count, 1)
+        let credentials = try XCTUnwrap(account.items.first { $0.title == "Shop" }).credentials
+        XCTAssertTrue(credentials.contains(.basicAuthentication(login)))
+        XCTAssertTrue(credentials.contains(.totp(code)))
+        XCTAssertTrue(credentials.contains(passkey(key)))
+        let visa = try XCTUnwrap(account.items.first { $0.title == "Visa" })
+        XCTAssertEqual(visa.credentials, [.creditCard(card)])
+        let laptop = try XCTUnwrap(account.items.first { $0.title == "Laptop" })
+        XCTAssertEqual(laptop.credentials, [.sshKey(sshKey)])
+
+        let first = model.snapshot.items
+        try await model.add(CredentialTransfer(data))
+        XCTAssertEqual(model.transferResult, TransferResult(items: 8, unusablePasskeys: 0))
+        for item in first where !["Old key", "Expired", "Odd"].contains(item.title) {
+            let copy = try XCTUnwrap(
+                model.snapshot.items.first { $0.title == item.title && $0.id != item.id }, item.title)
+            XCTAssertEqual(copy.kind, item.kind)
+            XCTAssertEqual(Set(copy.textNames), Set(item.textNames), item.title)
+            for name in item.textNames { XCTAssertEqual(copy.text(name), item.text(name), "\(item.title) \(name)") }
+            XCTAssertEqual(copy.text("notes"), item.text("notes"))
+            XCTAssertEqual(copy.urls, item.urls)
+            XCTAssertEqual(copy.tags, item.tags)
+            XCTAssertEqual(customs(copy), customs(item))
+        }
+        let others = model.snapshot.items.filter { item in !first.contains { $0.id == item.id } }
+        let oddCopy = try XCTUnwrap(others.first { $0.title == "Odd" })
+        XCTAssertEqual(oddCopy.urls, ["https://example.com"])
+        XCTAssertEqual(customs(oddCopy), [String(localized: "Address"): ".*"])
+        XCTAssertEqual(
+            try oneTimeCode(settings: oddCopy.text("totp") ?? "", unixSeconds: 59).code,
+            try oneTimeCode(settings: "GEZDGNBVGY3TQOJQ", unixSeconds: 59).code)
+        let oldCopy = try XCTUnwrap(others.first { $0.title == "Old key" })
+        XCTAssertEqual(customs(oldCopy)[String(localized: "Private Key")], "*-----BEGIN OPENSSH PRIVATE KEY-----")
+        XCTAssertEqual(customs(oldCopy)[String(localized: "Public Key")], "ssh-ed25519 AAAA")
+        let expiredCopy = try XCTUnwrap(others.first { $0.title == "Expired" })
+        XCTAssertEqual(customs(expiredCopy)[String(localized: "Expiration Year")], "30")
+    }
+
     func testTransfersWaitUntilTheVaultIsOpen() async throws {
         let model = newModel()
         let token = UUID()
