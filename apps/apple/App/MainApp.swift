@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 @main
@@ -45,6 +46,9 @@ struct RootView: View {
             case .locked: UnlockView()
             case .unlocked: MainView()
             }
+        }
+        .onContinueUserActivity(ASCredentialExchangeActivity) { activity in
+            if let token = activity.userInfo?[ASCredentialImportToken] as? UUID { model.receiveTransfer(token: token) }
         }
         .alert("Your account is deleted", isPresented: $model.hasKeysLeft) {
             Button("OK") {}

@@ -6,7 +6,7 @@ use time::format_description::well_known::Rfc3339;
 use vault_model::Passkey;
 use zeroize::Zeroizing;
 
-/// A passkey in the format of Bitwarden.
+/// A passkey in a JSON export.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Credential {

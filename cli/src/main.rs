@@ -134,7 +134,7 @@ enum Command {
         #[arg(long)]
         words: Option<usize>,
     },
-    /// Import a Bitwarden export, a CSV file or an export of this program.
+    /// Import a JSON or CSV file from another password manager, or an export of this program.
     Import {
         file: PathBuf,
         #[arg(long)]

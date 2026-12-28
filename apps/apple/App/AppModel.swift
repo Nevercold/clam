@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 enum Place: Hashable {
@@ -61,6 +62,12 @@ enum Sheet: Identifiable {
     }
 }
 
+/// What came from another password manager.
+struct TransferResult: Equatable {
+    let items: Int
+    let unusablePasskeys: Int
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -88,6 +95,7 @@ final class AppModel {
     var search = ""
     var sheet: Sheet?
     var isImporting = false
+    var transferResult: TransferResult?
     var vaultToDelete: Vault?
     var vaultToForget: Vault?
     var errorMessage: String?
@@ -96,6 +104,8 @@ final class AppModel {
 
     /// Waits until the account is unlocked and no other sheet is open.
     @ObservationIgnored var linkedSheet: Sheet?
+    /// Items that another app hands over. They also wait for the account.
+    @ObservationIgnored private(set) var transferToken: UUID?
     @ObservationIgnored var undoManager: UndoManager?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
@@ -146,6 +156,7 @@ final class AppModel {
         syncState = .idle
         updateSuggestions()
         showLinkedSheet()
+        receiveTransfer()
         #if os(iOS)
             Notifications.refresh(in: self)
         #endif
@@ -162,6 +173,35 @@ final class AppModel {
             return
         }
         showLinkedSheet()
+    }
+
+    func receiveTransfer(token: UUID) {
+        transferToken = token
+        receiveTransfer()
+    }
+
+    private func receiveTransfer() {
+        guard isUnlocked, let token = transferToken else { return }
+        transferToken = nil
+        Task {
+            do {
+                let data = try await ASCredentialImportManager().importCredentials(token: token)
+                try await add(CredentialTransfer(data))
+            } catch {
+                errorMessage = error.userMessage
+            }
+        }
+    }
+
+    /// Always into the private vault, because the one that is open could be shared.
+    func add(_ transfer: CredentialTransfer) async throws {
+        let vault = snapshot.vaults.first(where: \.isHome)?.id ?? vaultForNewItems
+        let contents = try transfer.encoded()
+        let count = try await perform {
+            try $0.importItems(vaultId: vault, contents: contents, password: nil)
+        }
+        transferResult = TransferResult(items: Int(count), unusablePasskeys: transfer.unusablePasskeys)
+        sync()
     }
 
     func showLinkedSheet() {
@@ -221,6 +261,7 @@ final class AppModel {
         linkedSheet = nil
         vaultToDelete = nil
         vaultToForget = nil
+        transferResult = nil
         errorMessage = nil
         #if os(iOS)
             Self.removePreviews()

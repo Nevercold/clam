@@ -1,10 +1,9 @@
 //! Import from other password managers, and export.
 //!
-//! Exports use the JSON format of Bitwarden, because most password managers
-//! can read it.
+//! Exports use a JSON format that most password managers can read.
 
-mod bitwarden;
 mod fido;
+mod json;
 mod table;
 
 use std::io::{Read, Write};
@@ -119,14 +118,14 @@ pub struct Import {
     pub skipped: usize,
 }
 
-/// Reads an unencrypted Bitwarden export or a CSV file with column names.
+/// Reads an unencrypted JSON export or a CSV file with column names.
 pub fn import(contents: &[u8]) -> Result<Import, Error> {
     let contents = contents.strip_prefix(b"\xef\xbb\xbf").unwrap_or(contents);
     if contents.starts_with(b"age-encryption.org/") {
         return Err(Error::Encrypted);
     }
     match contents.iter().find(|b| !b.is_ascii_whitespace()) {
-        Some(b'{') => bitwarden::read(contents),
+        Some(b'{') => json::read(contents),
         Some(_) => table::read(contents),
         None => Err(Error::UnknownFormat),
     }
@@ -136,7 +135,7 @@ pub fn import(contents: &[u8]) -> Result<Import, Error> {
 pub fn export_plain<'a>(
     items: impl Iterator<Item = &'a Item>,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
-    bitwarden::write(items)
+    json::write(items)
 }
 
 /// Like [`export_plain`], encrypted with a password. The result is a regular

@@ -1,6 +1,6 @@
 use crate::{Draft, Error, Import, UrlRule};
 
-/// Column names used by browsers, Bitwarden, 1Password, KeePass and LastPass.
+/// Column names used by browsers and other password managers.
 fn field(column: &str) -> Option<&'static str> {
     Some(match column.trim().to_lowercase().as_str() {
         "name" | "title" | "account" => "title",

@@ -107,7 +107,7 @@ extension Error {
         case .Tampered:
             String(localized: "The server shows a different history than this Mac knows. Contact the person who runs the server.")
         case .UnreadableFile:
-            String(localized: "This file can’t be read. Use a Bitwarden export without encryption or a CSV file.")
+            String(localized: "This file can’t be read. Use a JSON export without encryption or a CSV file.")
         case .EncryptedFile:
             String(localized: "This file is encrypted. Export it without encryption.")
         case .TooLarge:

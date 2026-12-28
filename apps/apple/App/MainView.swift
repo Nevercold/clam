@@ -65,6 +65,17 @@ struct MainView: View {
         } message: {
             Text("The file still contains your passwords. Delete it when you no longer need it.")
         }
+        .alert("Imported \(model.transferResult?.items ?? 0) items", isPresented: hasTransferResult) {
+            Button("OK") {}
+        } message: {
+            if let count = model.transferResult?.unusablePasskeys, count > 0 {
+                Text(
+                    "Clam can’t use some of the passkeys: \(count). Keep them in the other app. Attachments are not transferred either."
+                )
+            } else {
+                Text("Compare the items before you delete them in the other app. Attachments are not transferred.")
+            }
+        }
         .alert(model.errorMessage ?? "", isPresented: hasError) {
             Button("OK") {}
         }
@@ -76,6 +87,10 @@ struct MainView: View {
 
     private var hasImported: Binding<Bool> {
         Binding { importedCount != nil } set: { if !$0 { importedCount = nil } }
+    }
+
+    private var hasTransferResult: Binding<Bool> {
+        Binding { model.transferResult != nil } set: { if !$0 { model.transferResult = nil } }
     }
 
     private var hasError: Binding<Bool> {

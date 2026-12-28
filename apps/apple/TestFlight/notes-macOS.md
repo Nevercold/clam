@@ -3,7 +3,7 @@
 `make notes PLATFORM=macOS` sets these texts for the newest build. Each language has at most 4000 characters.
 
 ## en-US
-This is the first version for the Mac in TestFlight.
+New: Other password managers can hand over their items directly. Start the export there and choose Clam as the app.
 
 Please try:
 • Sign in with your account, or create one with the address of your server and your invitation code. Save the Emergency Kit.
@@ -15,7 +15,7 @@ Please try:
 Use test data, or passwords that you also keep somewhere else. If something goes wrong, send a screenshot through TestFlight. Make sure that it shows no passwords.
 
 ## de-DE
-Das ist die erste Version für den Mac in TestFlight.
+Neu: Andere Passwort-Apps können ihre Einträge direkt übergeben. Starte dort den Export und wähle Clam als App aus.
 
 Bitte probier aus:
 • Melde dich mit deinem Account an, oder erstelle einen mit der Adresse deines Servers und deinem Einladungscode. Sichere das Notfallblatt.

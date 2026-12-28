@@ -28,6 +28,12 @@
 	<!-- Answers the export question of App Store Connect. Check it again before the app is offered in France. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- The first is what the system sends, the second is what the documentation asks for. -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>ASCredentialExchangeActivity</string>
+		<string>ASCredentialExchangeActivityType</string>
+	</array>
 	<key>VaultPushRelay</key>
 	<string>$(VAULT_PUSH_RELAY)</string>
 	<key>VaultGroup</key>
