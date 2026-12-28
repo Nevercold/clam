@@ -88,6 +88,21 @@ final class FillModelTests: AccountTests {
         XCTAssertEqual(withoutUser.map { ($0 as? ASOneTimeCodeCredentialIdentity)?.label }, ["Shop"])
     }
 
+    func testEachLoginIsSuggestedOnce() {
+        let urls = [
+            "https://account.apple.com", "https://tv.apple.com/de", "idmsa.apple.com", "https://icloud.com",
+            "http://10.0.0.1", "http://10.0.0.2",
+        ]
+        let fields =
+            urls.enumerated().map { Field(name: "url.\($0)", value: .url(url: $1, rule: .exactHost)) }
+            + [Field(name: "password", value: .text(text: "x"))]
+        let item = VaultItem(id: "1", vaultId: "v", kind: "login", title: "Apple", fields: fields, deletedAt: nil)
+        let services = AutoFillIdentity.identities(of: item)
+            .compactMap { ($0 as? ASPasswordCredentialIdentity)?.serviceIdentifier.identifier }
+        XCTAssertEqual(
+            services, ["https://account.apple.com", "https://icloud.com", "http://10.0.0.1", "http://10.0.0.2"])
+    }
+
     func testWrongPasswordsAndCancelling() async throws {
         let model = FillModel()
         model.finish = { [weak self] in self?.results.append($0) }

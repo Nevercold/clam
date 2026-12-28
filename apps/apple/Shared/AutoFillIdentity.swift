@@ -55,8 +55,7 @@ enum AutoFillIdentity {
         let passkeys = item.passkeys.map { identity(of: $0, record: record) }
         guard item.itemKind == .login else { return passkeys }
         let user = item.text("username") ?? ""
-        return passkeys + item.fields.flatMap { field -> [any ASCredentialIdentity] in
-            guard case .url(let url, let rule) = field.value, let service = service(url, rule) else { return [] }
+        return passkeys + services(of: item).flatMap { service -> [any ASCredentialIdentity] in
             var identities: [any ASCredentialIdentity] = []
             if item.text("password") != nil {
                 identities.append(
@@ -70,6 +69,19 @@ enum AutoFillIdentity {
                 )
             }
             return identities
+        }
+    }
+
+    /// The system suggests a login on all hosts of a domain. With several of
+    /// them, the same login would be in the list several times.
+    private static func services(of item: VaultItem) -> [ASCredentialServiceIdentifier] {
+        var known: [String] = []
+        return item.fields.compactMap { field in
+            guard case .url(let url, let rule) = field.value, let service = service(url, rule),
+                !known.contains(where: { urlMatches(url: $0, rule: .domain, target: url) })
+            else { return nil }
+            known.append(url)
+            return service
         }
     }
 
