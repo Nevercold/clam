@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::key_server::ManagedBy;
 use crate::transport::{Http, Transport, call};
 use crate::vault::descends_from;
-use crate::{Client, Error, PasswordKind, check_password};
+use crate::{Client, Error, PasswordKind, ServerAddress, check_password};
 
 struct Package {
     email: String,
@@ -206,15 +206,19 @@ impl DeviceOffer {
 /// The new device's side of a [`DeviceOffer`].
 pub struct DeviceRequest {
     transport: Arc<dyn Transport>,
-    server: String,
+    server: ServerAddress,
     receiver: PairingReceiver,
     package: Option<Package>,
 }
 
 impl DeviceRequest {
     /// Answers an offer. Returns the number to compare as well.
-    pub fn new(server: &str, code: &str) -> Result<(DeviceRequest, String), Error> {
-        let transport: Arc<dyn Transport> = Arc::new(Http::new(server)?);
+    pub fn new(
+        server: impl Into<ServerAddress>,
+        code: &str,
+    ) -> Result<(DeviceRequest, String), Error> {
+        let server = server.into();
+        let transport: Arc<dyn Transport> = Arc::new(Http::new(server.clone())?);
         let mut receiver = PairingReceiver::new(&PairingCode::from_text(code)?)?;
         let id = *receiver.id();
         let first = receive(&*transport, &id, 0)?.ok_or(Error::NotFound)?;
@@ -227,7 +231,7 @@ impl DeviceRequest {
         let number = receiver.receive_opening(&opening)?;
         let request = DeviceRequest {
             transport,
-            server: server.to_owned(),
+            server,
             receiver,
             package: None,
         };
@@ -263,7 +267,7 @@ impl DeviceRequest {
         let credential = Credential::Password(PasswordInput::new(&package.secret_key, login)?);
         let mut client = Client::add_device(
             directory,
-            &self.server,
+            self.server.clone(),
             &package.email,
             credential,
             |client| package.check(client),

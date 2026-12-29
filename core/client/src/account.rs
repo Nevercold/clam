@@ -21,7 +21,7 @@ use crate::kit::{Kit, PasswordKind, Passwords};
 use crate::store::{NextLogin, Profile, State, Store};
 use crate::transport::{Http, Transport, call, server_info};
 use crate::vault::{Change, Keys, LocalVault, own_grant};
-use crate::{Client, Error, check_password};
+use crate::{Client, Error, ServerAddress, check_password};
 
 const HOME: &str = "Personal";
 
@@ -231,7 +231,7 @@ impl Client {
     /// Creates an account. The user must have saved the kit before.
     pub fn register(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         password: &str,
         kit: &Kit,
@@ -251,7 +251,7 @@ impl Client {
     /// Like [`Self::register`], where `password` may be only for this device.
     pub fn register_with(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         password: &str,
         kind: PasswordKind,
@@ -264,14 +264,15 @@ impl Client {
 
     pub(crate) fn create(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         passwords: &Passwords,
         kit: &Kit,
         invite: Option<&str>,
         invitation: Option<api::OrgInvitationId>,
     ) -> Result<Client, Error> {
-        let transport: Arc<dyn Transport> = Arc::new(Http::new(server)?);
+        let server = server.into();
+        let transport: Arc<dyn Transport> = Arc::new(Http::new(server.clone())?);
         let store = empty_store(directory)?;
         let (user_id, device_id): (Id, Id) = (vault_crypto::random()?, vault_crypto::random()?);
         let account_key = AccountKey::generate()?;
@@ -329,12 +330,7 @@ impl Client {
             },
         )?;
 
-        let mut profile = Profile::new(
-            server.to_owned(),
-            email.to_owned(),
-            user_id.into(),
-            device_id.into(),
-        );
+        let mut profile = Profile::new(server, email.to_owned(), user_id.into(), device_id.into());
         profile.password_kind = passwords.kind;
         profile.protect(passwords.local, &kit.secret_key, &account_key)?;
         let home_id = *home.id();
@@ -371,6 +367,7 @@ impl Client {
             leaving: Vec::new(),
             replacing: None,
             key_ticket: None,
+            saves_later: false,
             clock: ClockSource::new(device_id),
         };
         client.describe_vault(&home_id, HOME, true)?;
@@ -385,7 +382,7 @@ impl Client {
     /// Sets up an existing account on this device.
     pub fn sign_in(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         password: &str,
         secret_key: &SecretKey,
@@ -408,7 +405,7 @@ impl Client {
     /// and replaces all keys. The user must have saved the new kit before.
     pub fn recover(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         recovery_key: &RecoveryKey,
         new_password: &str,
@@ -430,7 +427,7 @@ impl Client {
     /// device.
     pub fn recover_with(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         recovery_key: &RecoveryKey,
         new_password: &str,
@@ -449,12 +446,13 @@ impl Client {
     /// `check` runs before the account changes.
     pub(crate) fn add_device(
         directory: &Path,
-        server: &str,
+        server: impl Into<ServerAddress>,
         email: &str,
         credential: Credential,
         check: impl FnOnce(&Client) -> Result<(), Error>,
     ) -> Result<Client, Error> {
-        let transport: Arc<dyn Transport> = Arc::new(Http::new(server)?);
+        let server = server.into();
+        let transport: Arc<dyn Transport> = Arc::new(Http::new(server.clone())?);
         let store = empty_store(directory)?;
         let device_id: Id = vault_crypto::random()?;
         let kind = credential.wrap_kind();
@@ -474,7 +472,7 @@ impl Client {
             store,
             transport,
             profile: Profile::new(
-                server.to_owned(),
+                server,
                 email.to_owned(),
                 login.user_id.into(),
                 device_id.into(),
@@ -503,6 +501,7 @@ impl Client {
             leaving: Vec::new(),
             replacing: None,
             key_ticket: None,
+            saves_later: false,
             clock: ClockSource::new(device_id),
         };
         check(&client)?;
@@ -1079,7 +1078,7 @@ impl Client {
     /// its operator has to do that before the person can get another account.
     pub fn delete_account(&mut self, password: &str) -> Result<bool, Error> {
         self.require_key_login()?;
-        let capabilities = server_info(self.server())?.capabilities;
+        let capabilities = server_info(self.server_address())?.capabilities;
         if !capabilities.iter().any(|c| c == api::ACCOUNT_DELETION) {
             return Err(Error::Response);
         }

@@ -4,9 +4,13 @@
 
 ## en-US
 New in this version:
-• Folders instead of tags, also inside of each other. Your tags are folders now. Drag items to them, or use the menu of an item.
-• Choose an icon and a color for each item.
-• Show the icons of websites. This is off, turn it on in the settings under Security.
+• Select several items, for example with Command-A, to delete them or to put them into folders.
+• Suggestions for one-time codes show the website.
+• Copy the one-time code when a password is filled in. This is off, turn it on in the settings under Security.
+• Generate a password without adding a login.
+• Check whether your passwords are in known data leaks. Clam only asks when you start it.
+• Is your server behind a proxy that asks for a header? Enter it when you sign in, or later in the settings under Account.
+• The app tells you when your server can’t be reached, or when you are offline.
 
 Please try:
 • Sign in with your account, or create one with the address of your server and your invitation code. Save the Emergency Kit.
@@ -19,9 +23,13 @@ Use test data, or passwords that you also keep somewhere else. If something goes
 
 ## de-DE
 Neu in dieser Version:
-• Ordner statt Tags, auch ineinander. Deine Tags sind jetzt Ordner. Zieh Einträge hinein oder nutze das Menü eines Eintrags.
-• Wähle für jeden Eintrag ein Icon und eine Farbe.
-• Zeig die Icons von Websites an. Das ist aus, du schaltest es in den Einstellungen unter „Sicherheit“ ein.
+• Wähle mehrere Einträge aus, zum Beispiel mit Befehl-A, um sie zu löschen oder in Ordner zu legen.
+• Vorschläge für Einmalcodes zeigen die Website.
+• Kopiere den Einmalcode, wenn ein Passwort ausgefüllt wird. Das ist aus, du schaltest es in den Einstellungen unter „Sicherheit“ ein.
+• Erzeuge ein Passwort, ohne einen Login anzulegen.
+• Prüfe, ob deine Passwörter in bekannten Datenlecks vorkommen. Clam fragt nur, wenn du es startest.
+• Steht dein Server hinter einem Proxy, der einen Header verlangt? Trag ihn beim Anmelden ein, oder später in den Einstellungen unter „Account“.
+• Die App sagt dir, ob dein Server nicht erreichbar ist oder du offline bist.
 
 Bitte probier aus:
 • Melde dich mit deinem Account an, oder erstelle einen mit der Adresse deines Servers und deinem Einladungscode. Sichere das Notfallblatt.

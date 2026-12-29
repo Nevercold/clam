@@ -1,4 +1,4 @@
-use crate::{Error, server_info};
+use crate::{Error, ServerAddress, server_info};
 
 type Version = [u32; 3];
 
@@ -34,7 +34,7 @@ fn compare(version: Version, newest: Version, secure: Version) -> ServerUpdate {
 
 /// The version of a server, and whether it should be updated. This only helps
 /// against forgotten updates, because a server can claim to be any version.
-pub fn server_version(server: &str) -> Result<(String, ServerUpdate), Error> {
+pub fn server_version(server: impl Into<ServerAddress>) -> Result<(String, ServerUpdate), Error> {
     let version = parse(&server_info(server)?.version).ok_or(Error::Response)?;
     let [major, minor, patch] = version;
     Ok((

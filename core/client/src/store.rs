@@ -8,7 +8,7 @@ use vault_crypto::blob_hash;
 use vault_protocol::{Account, Bytes, Emergency, Fixed, Hash, Id, OrgInvitation, User};
 
 use crate::key_server::ManagedBy;
-use crate::{Error, PasswordKind};
+use crate::{AccessHeader, Error, PasswordKind, ServerAddress};
 
 const ACCOUNT: &str = "account.json";
 const PENDING: &str = "pending";
@@ -19,6 +19,9 @@ const FORMAT: u32 = 1;
 pub(crate) struct Profile {
     format: u32,
     pub server: String,
+    /// Needed before the account is unlocked, so it is not encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<AccessHeader>,
     pub email: String,
     pub user_id: Id,
     pub device_id: Id,
@@ -37,10 +40,11 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
-    pub fn new(server: String, email: String, user_id: Id, device_id: Id) -> Self {
+    pub fn new(server: ServerAddress, email: String, user_id: Id, device_id: Id) -> Self {
         Profile {
             format: FORMAT,
-            server,
+            server: server.url,
+            header: server.header,
             email,
             user_id,
             device_id,
@@ -51,6 +55,13 @@ impl Profile {
             password_kind: PasswordKind::Master,
             quick_wrap: None,
             state: Bytes::default(),
+        }
+    }
+
+    pub fn address(&self) -> ServerAddress {
+        ServerAddress {
+            url: self.server.clone(),
+            header: self.header.clone(),
         }
     }
 }

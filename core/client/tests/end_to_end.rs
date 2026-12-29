@@ -287,6 +287,27 @@ fn items_reach_other_devices() {
     assert_eq!(titles(&b, &home), ["Mail"]);
 }
 
+#[test]
+fn changes_after_a_panic_are_saved() {
+    let server = Server::new(RegistrationMode::Open);
+    let (
+        Device {
+            directory,
+            mut client,
+        },
+        _,
+    ) = register(&server, "ada@example.org");
+    let home = client.home().unwrap();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        client.together(|_| -> Result<(), Error> { panic!("on purpose") })
+    }));
+    assert!(panic.is_err());
+    add_login(&mut client, &home, "Mail", "x");
+    drop(client);
+    let client = Client::unlock(directory.path(), PASSWORD).unwrap();
+    assert_eq!(titles(&client, &home), ["Mail"]);
+}
+
 /// Goes through the exchange until the new device can sign in.
 fn pair(server: &Server, client: &mut Client) -> DeviceRequest {
     let mut offer = client.offer_device().unwrap();
@@ -2890,7 +2911,7 @@ fn a_login_is_enough_with_a_key_server() {
     owner.set_sso(&id, Some(sso(&provider))).unwrap();
     let link = owner.invite(&id, "Bob").unwrap();
     assert!(matches!(
-        ManagedSetup::start(&link),
+        ManagedSetup::start(&link, None),
         Err(Error::NoKeyServer)
     ));
     let settings = OrgSso {
@@ -2902,7 +2923,7 @@ fn a_login_is_enough_with_a_key_server() {
     // The first device needs nothing but the link and a login.
     provider.set_user("bob", "bob@example.org");
     let set_up = || {
-        let mut setup = ManagedSetup::start(&link).unwrap();
+        let mut setup = ManagedSetup::start(&link, None).unwrap();
         assert_eq!(setup.organization(), "Example");
         let callback = provider.browse(setup.url());
         setup.finish(&callback).unwrap();
@@ -3041,7 +3062,7 @@ fn new_devices_of_managed_accounts_notice_an_old_state() {
     let link = owner.invite(&id, "Bob").unwrap();
     provider.set_user("bob", "bob@example.org");
     let set_up = |directory: &TempDir| {
-        let mut setup = ManagedSetup::start(&link).unwrap();
+        let mut setup = ManagedSetup::start(&link, None).unwrap();
         setup.finish(&provider.browse(setup.url())).unwrap();
         setup.open(directory.path(), "bob@example.org", PASSWORD, None)
     };
@@ -3084,7 +3105,7 @@ fn managed_accounts_are_not_created_twice() {
     let link = owner.invite(&id, "Bob").unwrap();
     provider.set_user("bob", "bob@example.org");
     let set_up = |directory: &TempDir| {
-        let mut setup = ManagedSetup::start(&link).unwrap();
+        let mut setup = ManagedSetup::start(&link, None).unwrap();
         setup.finish(&provider.browse(setup.url())).unwrap();
         setup.open(directory.path(), "bob@example.org", PASSWORD, None)
     };
@@ -3143,7 +3164,7 @@ fn interrupted_setups_keep_their_keys() {
         }
         forward(request)
     });
-    let mut setup = ManagedSetup::start(&link).unwrap();
+    let mut setup = ManagedSetup::start(&link, None).unwrap();
     setup.finish(&provider.browse(setup.url())).unwrap();
     let directory = TempDir::new().unwrap();
     // Someone else has this address, so the person corrects it.
@@ -3161,7 +3182,7 @@ fn interrupted_setups_keep_their_keys() {
     assert!(stored.iter().all(|key| *key == stored[0]));
 
     // Another device gets in with them.
-    let mut setup = ManagedSetup::start(&link).unwrap();
+    let mut setup = ManagedSetup::start(&link, None).unwrap();
     setup.finish(&provider.browse(setup.url())).unwrap();
     assert!(setup.has_account());
     let directory = TempDir::new().unwrap();
@@ -3191,7 +3212,7 @@ fn lost_answers_do_not_end_a_setup() {
         }
         answer
     });
-    let mut setup = ManagedSetup::start(&link).unwrap();
+    let mut setup = ManagedSetup::start(&link, None).unwrap();
     setup.finish(&provider.browse(setup.url())).unwrap();
     let directory = TempDir::new().unwrap();
     let mut open = || setup.open(directory.path(), "bob@example.org", PASSWORD, None);
@@ -3263,7 +3284,7 @@ fn managed_accounts_can_be_deleted_and_created_again() {
     let link = owner.invite(&id, "Bob").unwrap();
     provider.set_user("bob", "bob@example.org");
     let set_up = |directory: &TempDir| {
-        let mut setup = ManagedSetup::start(&link).unwrap();
+        let mut setup = ManagedSetup::start(&link, None).unwrap();
         setup.finish(&provider.browse(setup.url())).unwrap();
         assert!(!setup.has_account());
         setup
@@ -6746,7 +6767,7 @@ fn managed(server: &Server, provider: &IdentityProvider, key_server: String) -> 
 }
 
 fn set_up(provider: &IdentityProvider, link: &str) -> Result<Device, Error> {
-    let mut setup = ManagedSetup::start(link).unwrap();
+    let mut setup = ManagedSetup::start(link, None).unwrap();
     setup.finish(&provider.browse(setup.url())).unwrap();
     let directory = TempDir::new().unwrap();
     let client = setup.open(directory.path(), "bob@example.org", PASSWORD, None)?;

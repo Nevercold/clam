@@ -259,6 +259,26 @@ fn everyday_use() {
 }
 
 #[test]
+fn headers_for_a_proxy() {
+    let server = Server::start(Vec::new());
+    let vault = Vault {
+        directory: &server.path("ada"),
+    };
+    let register = server.account("register", "ada@example.org");
+    let with = |header| [&register[..], &["--access-header", header]].concat();
+    for header in ["X-Access", "X-Access:", "Host: x"] {
+        assert!(vault.fail(&with(header), &["y"]).contains("header"));
+    }
+    vault.run(&with("X-Access: first value"), &["y"]);
+    let stored = || std::fs::read_to_string(vault.directory.join("account.json")).unwrap();
+    assert!(stored().contains("first value"));
+    vault.run(&["access-header"], &["X-Access: second value"]);
+    assert!(stored().contains("second value") && !stored().contains("first value"));
+    vault.run(&["access-header"], &[""]);
+    assert!(!stored().contains("X-Access"));
+}
+
+#[test]
 fn passwords_can_be_generated() {
     let generate = |arguments: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_vault"))

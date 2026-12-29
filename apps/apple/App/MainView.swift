@@ -20,6 +20,8 @@ struct MainView: View {
         } detail: {
             if let item = model.selectedItem {
                 ItemDetail(item: item).id(item.id)
+            } else if model.selectedItems.count > 1 {
+                ContentUnavailableView("\(model.selectedItems.count) Selected", systemImage: "checkmark.circle")
             } else {
                 ContentUnavailableView("No Item Selected", systemImage: "key")
             }
@@ -37,6 +39,8 @@ struct MainView: View {
             case .export: ExportView()
             case .reconnect: ReconnectView()
             case .codeSetup(let setup): CodeSetupView(setup: setup)
+            case .generator: PasswordGeneratorView()
+            case .passwordCheck: PasswordCheckView()
             case .joinOrganization(let link): JoinOrganizationView(link: link)
             case .settings(let tab):
                 #if os(iOS)
@@ -135,6 +139,9 @@ private struct MoreMenu: View {
             Button("New Vault…", systemImage: "plus.rectangle") { model.sheet = .newVault }
             Button("New Contact…", systemImage: "person.badge.plus") { model.sheet = .addContact }
             Divider()
+            Button("Generate Password…", systemImage: "dice") { model.sheet = .generator }
+            Button("Check Passwords…", systemImage: "checkmark.shield") { model.sheet = .passwordCheck }
+            Divider()
             Button("Import…", systemImage: "square.and.arrow.down") { model.isImporting = true }
                 .disabled(!model.canCreate)
             Button("Export…", systemImage: "square.and.arrow.up") { model.sheet = .export }
@@ -191,7 +198,6 @@ struct SidebarView: View {
                 }
             }
         }
-        .onChange(of: model.place) { model.selection = nil }
         .safeAreaInset(edge: .top) { Notices() }
         #if os(iOS)
             .navigationTitle(Text(verbatim: "Clam"))
@@ -407,6 +413,14 @@ private struct SyncStatus: View {
         case .offline:
             row("Offline", symbol: "icloud.slash")
                 .help("Changes are kept on this Mac and synced later")
+        case .unreachable:
+            row("Server not reachable", symbol: "exclamationmark.icloud")
+                .help("Changes are kept on this Mac and synced later")
+        case .blocked:
+            SettingsNotice(
+                text: "A proxy refuses access to the server", symbol: "exclamationmark.icloud", target: .account
+            )
+            .foregroundStyle(.secondary)
         case .failed(let message):
             row("Can’t sync", symbol: "exclamationmark.icloud").help(message)
         case .signedOut:
@@ -430,13 +444,17 @@ private struct SyncStatus: View {
 
 struct ItemList: View {
     @Environment(AppModel.self) private var model
-    @State private var itemForNewFolder: VaultItem?
+    @State private var itemsForNewFolder: [VaultItem] = []
     #if os(iOS)
+        @State private var isSelecting = false
         @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
 
     private var title: String {
-        switch model.place ?? .all {
+        #if os(iOS)
+            if isSelecting { return String(localized: "\(model.selectedItems.count) Selected") }
+        #endif
+        return switch model.place ?? .all {
         case .all: String(localized: "All Items")
         case .kind(let kind): String(localized: kind.pluralTitle)
         case .vault(let id): model.vault(id)?.title ?? ""
@@ -446,23 +464,13 @@ struct ItemList: View {
     }
 
     var body: some View {
-        @Bindable var model = model
         let items = model.visibleItems
-        List(items, id: \.id, selection: $model.selection) { item in
-            ItemRow(item: item)
-                .draggable(ItemReference(item))
-                .contextMenu { menu(for: item) }
-                .swipeActions {
-                    if item.deletedAt != nil {
-                        Button("Restore", systemImage: "arrow.uturn.backward") { model.restore(item) }
-                    } else if model.canEdit(item) {
-                        Button("Delete", systemImage: "trash", role: .destructive) { model.delete(item) }
-                    }
-                }
-        }
+        list(of: items)
         #if os(macOS)
-            .onDeleteCommand { model.deleteSelectedItem() }
+            .onDeleteCommand { model.deleteSelectedItems() }
         #else
+            .onChange(of: model.place) { isSelecting = false }
+            .navigationBarBackButtonHidden(isSelecting)
             .refreshable { await model.syncAndWait() }
             // The sidebar with the notices is hidden behind the list.
             .safeAreaInset(edge: .top) {
@@ -473,23 +481,124 @@ struct ItemList: View {
             if items.isEmpty { emptyView }
         }
         .newFolderAlert(
-            isPresented: Binding { itemForNewFolder != nil } set: { if !$0 { itemForNewFolder = nil } }
+            isPresented: Binding { !itemsForNewFolder.isEmpty } set: { if !$0 { itemsForNewFolder = [] } }
         ) { folder in
-            if let itemForNewFolder { model.set(itemForNewFolder, in: folder, to: true) }
+            model.set(itemsForNewFolder, in: folder, to: true)
         }
         .navigationTitle(title)
         .toolbar {
-            ToolbarItem {
-                Menu("New Item", systemImage: "plus") {
-                    ForEach(ItemKind.creatable) { kind in
-                        Button(kind.title, systemImage: kind.symbol) { model.newItem(kind) }
+            #if os(iOS)
+                if isSelecting {
+                    selectionToolbar(for: items)
+                } else {
+                    ToolbarItem {
+                        Button("Select") {
+                            model.selectedIds = []
+                            isSelecting = true
+                        }
+                        .disabled(items.isEmpty)
                     }
-                } primaryAction: {
-                    model.newItem(.login)
+                    ToolbarSpacer(.fixed)
+                    ToolbarItem { newItemMenu }
                 }
-                .disabled(!model.canCreate)
-                .help("New login. Hold for other kinds of items")
+            #else
+                ToolbarItem { newItemMenu }
+            #endif
+        }
+    }
+
+    private var newItemMenu: some View {
+        Menu("New Item", systemImage: "plus") {
+            ForEach(ItemKind.creatable) { kind in
+                Button(kind.title, systemImage: kind.symbol) { model.newItem(kind) }
             }
+            Divider()
+            Button("Generate Password…", systemImage: "dice") { model.sheet = .generator }
+        } primaryAction: {
+            model.newItem(.login)
+        }
+        .disabled(!model.canCreate)
+        .help("New login. Hold for other kinds of items")
+    }
+
+    @ViewBuilder
+    private func list(of items: [VaultItem]) -> some View {
+        @Bindable var model = model
+        #if os(iOS)
+            // With several items, a tap would not open one.
+            if isSelecting {
+                List(items, id: \.id, selection: $model.selectedIds, rowContent: row)
+                    .environment(\.editMode, .constant(.active))
+            } else {
+                List(items, id: \.id, selection: $model.selection, rowContent: row)
+            }
+        #else
+            List(items, id: \.id, selection: $model.selectedIds, rowContent: row)
+        #endif
+    }
+
+    private func row(_ item: VaultItem) -> some View {
+        ItemRow(item: item)
+            .draggable(ItemReference(item))
+            .contextMenu { menu(for: item) }
+            .swipeActions {
+                if item.deletedAt != nil {
+                    Button("Restore", systemImage: "arrow.uturn.backward") { model.restore([item]) }
+                } else if model.canEdit(item) {
+                    Button("Delete", systemImage: "trash", role: .destructive) { model.delete([item]) }
+                }
+            }
+    }
+
+    #if os(iOS)
+        @ToolbarContentBuilder
+        private func selectionToolbar(for items: [VaultItem]) -> some ToolbarContent {
+            let selected = model.selectedItems
+            ToolbarItem(placement: .topBarLeading) {
+                if selected.count < items.count {
+                    Button("Select All") { model.selectedIds = Set(items.map(\.id)) }
+                } else {
+                    Button("Deselect All") { model.selectedIds = [] }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done", action: endSelecting).bold()
+            }
+            if model.place == .deleted {
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Restore", systemImage: "arrow.uturn.backward") {
+                        model.restoreSelectedItems()
+                        endSelecting()
+                    }
+                    .disabled(!model.canRestoreSelection)
+                }
+            } else {
+                ToolbarItem(placement: .bottomBar) {
+                    Menu("Folders", systemImage: "folder") { folderChoices(for: selected) }
+                        .disabled(!model.canEditSelection)
+                }
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Delete", systemImage: "trash") {
+                        model.deleteSelectedItems()
+                        endSelecting()
+                    }
+                    .disabled(!model.canEditSelection)
+                }
+            }
+        }
+
+        private func endSelecting() {
+            isSelecting = false
+            model.selectedIds = []
+        }
+    #endif
+
+    /// Folders are only marked if all of the items are in them.
+    private func folderChoices(for items: [VaultItem]) -> some View {
+        let folders = items.first?.folders.filter { folder in items.allSatisfy { $0.folders.contains(folder) } }
+        return FolderChoices(selection: folders ?? []) { model.set(items, in: $0, to: $1) } create: {
+            itemsForNewFolder = items
         }
     }
 
@@ -518,8 +627,18 @@ struct ItemList: View {
 
     @ViewBuilder
     private func menu(for item: VaultItem) -> some View {
-        if item.deletedAt != nil {
-            Button("Restore", systemImage: "arrow.uturn.backward") { model.restore(item) }
+        let selected = model.selectedItems
+        if selected.count > 1, selected.contains(where: { $0.id == item.id }) {
+            if item.deletedAt != nil {
+                Button("Restore", systemImage: "arrow.uturn.backward") { model.restoreSelectedItems() }
+            } else {
+                Menu("Folders", systemImage: "folder") { folderChoices(for: selected) }
+                    .disabled(!model.canEditSelection)
+                Button("Delete", systemImage: "trash") { model.deleteSelectedItems() }
+                    .disabled(!model.canEditSelection)
+            }
+        } else if item.deletedAt != nil {
+            Button("Restore", systemImage: "arrow.uturn.backward") { model.restore([item]) }
         } else {
             if let username = item.text("username") {
                 Button("Copy Username", systemImage: "person") { Clipboard.copy(username) }
@@ -530,13 +649,9 @@ struct ItemList: View {
             Divider()
             Button("Edit", systemImage: "pencil") { model.sheet = .editor(ItemDraft(item)) }
                 .disabled(!model.canEdit(item))
-            Menu("Folders", systemImage: "folder") {
-                FolderChoices(selection: item.folders) { model.set(item, in: $0, to: $1) } create: {
-                    itemForNewFolder = item
-                }
-            }
-            .disabled(!model.canEdit(item))
-            Button("Delete", systemImage: "trash") { model.delete(item) }
+            Menu("Folders", systemImage: "folder") { folderChoices(for: [item]) }
+                .disabled(!model.canEdit(item))
+            Button("Delete", systemImage: "trash") { model.delete([item]) }
                 .disabled(!model.canEdit(item))
         }
     }

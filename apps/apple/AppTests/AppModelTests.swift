@@ -52,18 +52,47 @@ final class AppModelTests: ServerTests {
 
         let undoManager = UndoManager()
         model.undoManager = undoManager
-        model.deleteSelectedItem()
+        model.deleteSelectedItems()
         try await wait("the item to go") { model.visibleItems.count == 1 }
         XCTAssertNil(model.selectedItem)
         undoManager.undo()
         try await wait("the item to come back") { model.visibleItems.count == 2 }
-        model.delete(bank)
+        model.delete([bank])
         try await wait("the item to go") { model.visibleItems.count == 1 }
         model.place = .deleted
         model.selection = bank.id
         XCTAssertFalse(model.canEditSelection)
-        model.restoreSelectedItem()
+        model.restoreSelectedItems()
         try await wait("the item to come back") { model.visibleItems.isEmpty }
+    }
+
+    func testManyItemsAtOnce() async throws {
+        let model = try openModel()
+        let router = try await addLogin("Router", to: model)
+        let count = 500
+        let file = "name,url,username,password\n" + (0..<count).map { "Login \($0),https://a\($0).example,ada,x\n" }.joined()
+        let vault = router.vaultId
+        _ = try await model.perform { try $0.importItems(vaultId: vault, contents: Data(file.utf8), password: nil) }
+        XCTAssertEqual(model.visibleItems.count, count + 1)
+
+        model.search = "Login"
+        model.selectedIds = Set(model.snapshot.items.map(\.id))
+        XCTAssertEqual(model.selectedItems.count, count, "only what is in the list")
+        XCTAssertNil(model.selectedItem)
+        XCTAssertNil(model.selection)
+        model.set(model.selectedItems, in: "Old", to: true)
+        try await wait("the folder") { model.selectedItems.allSatisfy { $0.folders == ["Old"] } }
+        let undoManager = UndoManager()
+        model.undoManager = undoManager
+        let start = ContinuousClock.now
+        model.deleteSelectedItems()
+        try await wait("the items to go") { model.visibleItems.isEmpty }
+        print("deleted \(count) items in \(start.duration(to: .now))")
+        model.search = ""
+        XCTAssertEqual(model.visibleItems.map(\.id), [router.id])
+        undoManager.undo()
+        try await wait("the items to come back") { model.visibleItems.count == count + 1 }
+        XCTAssertFalse(model.canRestoreSelection)
     }
 
     func testFolders() async throws {
@@ -82,7 +111,7 @@ final class AppModelTests: ServerTests {
         XCTAssertEqual(model.folders.map(\.name), ["Home", "Work"])
         XCTAssertEqual(model.folders[1].children.map(\.name), ["Network", "Old"])
 
-        model.set(router, in: "Home", to: false)
+        model.set([router], in: "Home", to: false)
         try await wait(for: ["Work/Network", "Work/Old"])
         XCTAssertTrue(item?.tags.contains(" Work / Old") == true, "it is not written again")
         model.place = .folder("Work/Network")
@@ -217,7 +246,7 @@ final class AppModelTests: ServerTests {
         model.place = .vault(vault)
         XCTAssertNotEqual(model.vaultForNewItems, vault)
         model.selection = item.id
-        model.deleteSelectedItem()
+        model.deleteSelectedItems()
         XCTAssertEqual(model.visibleItems.count, 1)
 
         try ben.deleteVault(id: vault)
@@ -277,8 +306,12 @@ final class AppModelTests: ServerTests {
         let account = try String(contentsOf: file, encoding: .utf8)
         try account.replacing(server, with: "http://127.0.0.1:1").write(to: file, atomically: true, encoding: .utf8)
         try await model.unlock(password: Self.password)
-        await model.syncAndWait()
-        XCTAssertEqual(model.syncState, .offline)
+        try await wait("the network") { model.isOnline() }
+        for (isOnline, state) in [(true, AppModel.SyncState.unreachable), (false, .offline)] {
+            model.isOnline = { isOnline }
+            await model.syncAndWait()
+            XCTAssertEqual(model.syncState, state)
+        }
         _ = try await addLogin("Router", to: model)
         XCTAssertEqual(model.visibleItems.count, 1)
     }

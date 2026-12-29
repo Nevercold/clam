@@ -107,6 +107,11 @@ struct AppCommands: Commands {
             Button("New Contact…", systemImage: "person.badge.plus") { model.sheet = .addContact }
                 .disabled(!model.isUnlocked)
             Divider()
+            Button("Generate Password…", systemImage: "dice") { model.sheet = .generator }
+                .disabled(!model.isUnlocked)
+            Button("Check Passwords…", systemImage: "checkmark.shield") { model.sheet = .passwordCheck }
+                .disabled(!model.isUnlocked)
+            Divider()
             Button("Import…", systemImage: "square.and.arrow.down") { model.isImporting = true }
                 .disabled(!model.canCreate)
             Button("Export…", systemImage: "square.and.arrow.up") { model.sheet = .export }
@@ -130,11 +135,11 @@ struct AppCommands: Commands {
             Divider()
             Button("Edit", systemImage: "pencil") { model.editSelectedItem() }
                 .keyboardShortcut("e")
-                .disabled(!model.canEditSelection)
-            Button("Restore", systemImage: "arrow.uturn.backward") { model.restoreSelectedItem() }
-                .disabled(item?.deletedAt == nil)
+                .disabled(item.map(model.canEdit) != true)
+            Button("Restore", systemImage: "arrow.uturn.backward") { model.restoreSelectedItems() }
+                .disabled(!model.canRestoreSelection)
             // No shortcut: Command-Delete also deletes text. The list handles the Delete key.
-            Button("Delete", systemImage: "trash") { model.deleteSelectedItem() }
+            Button("Delete", systemImage: "trash") { model.deleteSelectedItems() }
                 .disabled(!model.canEditSelection)
         }
     }

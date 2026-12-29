@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+use ureq::http::{HeaderName, HeaderValue};
 use ureq::tls::{RootCerts, TlsConfig};
 use url::{Host, Url};
 use vault_protocol::{Bytes, Call, ErrorCode, Failure, Hash, Info, MAX_BODY, RegisterPush};
@@ -18,16 +20,87 @@ pub trait Transport: Send + Sync {
     ) -> Result<(u16, Vec<u8>), Error>;
 }
 
+/// What a proxy in front of a server wants to see before it lets anyone through.
+/// It is sent with each request, but only to this server.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessHeader {
+    name: String,
+    value: String,
+}
+
+/// Set by the client itself, or by the library for each connection.
+const RESERVED: [&str; 11] = [
+    "accept-encoding",
+    "authorization",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "te",
+    "transfer-encoding",
+    "upgrade",
+];
+
+impl AccessHeader {
+    pub fn new(name: &str, value: &str) -> Result<AccessHeader, Error> {
+        let (name, value) = (name.trim(), value.trim());
+        let is_valid = HeaderName::from_bytes(name.as_bytes())
+            .is_ok_and(|name| !RESERVED.contains(&name.as_str()))
+            && HeaderValue::from_str(value).is_ok_and(|value| !value.is_empty());
+        if !is_valid || name.len() + value.len() > 4096 {
+            return Err(Error::InvalidHeader);
+        }
+        Ok(AccessHeader {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+/// Where a server is, and how to get past the proxy in front of it.
+#[derive(Clone)]
+pub struct ServerAddress {
+    pub url: String,
+    pub header: Option<AccessHeader>,
+}
+
+impl From<&str> for ServerAddress {
+    fn from(url: &str) -> Self {
+        ServerAddress {
+            url: url.to_owned(),
+            header: None,
+        }
+    }
+}
+
+impl From<&String> for ServerAddress {
+    fn from(url: &String) -> Self {
+        url.as_str().into()
+    }
+}
+
 /// Uses the certificate store of the operating system, so that servers can
 /// have certificates from a private authority.
 pub struct Http {
     server: String,
+    header: Option<AccessHeader>,
     agent: ureq::Agent,
 }
 
 impl Http {
-    pub fn new(server: &str) -> Result<Http, Error> {
-        let server = parse_address(server).ok_or(Error::InsecureServer)?;
+    pub fn new(server: impl Into<ServerAddress>) -> Result<Http, Error> {
+        let ServerAddress { url, header } = server.into();
+        let server = parse_address(&url).ok_or(Error::InsecureServer)?;
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
             .build();
@@ -41,6 +114,7 @@ impl Http {
             .new_agent();
         Ok(Http {
             server: server.as_str().trim_end_matches('/').to_owned(),
+            header,
             agent,
         })
     }
@@ -72,12 +146,21 @@ impl Transport for Http {
     ) -> Result<(u16, Vec<u8>), Error> {
         let url = format!("{}{path}", self.server);
         let result = match body {
-            None => self.agent.get(&url).call(),
+            None => {
+                let mut request = self.agent.get(&url);
+                if let Some(AccessHeader { name, value }) = &self.header {
+                    request = request.header(name, value);
+                }
+                request.call()
+            }
             Some(body) => {
                 let mut request = self
                     .agent
                     .post(&url)
                     .header("Content-Type", "application/json");
+                if let Some(AccessHeader { name, value }) = &self.header {
+                    request = request.header(name, value);
+                }
                 if let Some(token) = token {
                     request = request.header("Authorization", format!("Bearer {token}"));
                 }
@@ -171,7 +254,7 @@ pub fn push_handle(relay: &str, token: String, sandbox: bool) -> Result<String, 
 }
 
 /// Asks a server for its version and whether it accepts registrations.
-pub fn server_info(server: &str) -> Result<Info, Error> {
+pub fn server_info(server: impl Into<ServerAddress>) -> Result<Info, Error> {
     let (status, body) = Http::new(server)?.send("/api/info", None, None)?;
     parse(status, &body)
 }
@@ -184,6 +267,9 @@ fn parse<T: for<'de> serde::Deserialize<'de>>(status: u16, body: &[u8]) -> Resul
     match (status, failure) {
         (_, Ok(failure)) => Err(Error::Refused(failure.error)),
         (429, _) => Err(Error::Refused(ErrorCode::TooManyRequests)),
+        // Our servers always say why. This was someone in front of them, who
+        // refuses the request or wants to show a login.
+        (300..=399 | 401 | 403 | 407, _) => Err(Error::Blocked),
         (502..=504, _) => Err(Error::Network(format!("status {status}"))),
         _ => Err(Error::Response),
     }
@@ -233,6 +319,76 @@ mod tests {
         let result = with_approvals(fetch, |a| (&mut a.0, a.1), |a| &mut a.2);
         assert!(matches!(result, Err(Error::Response)));
         assert_eq!(calls.get(), 5);
+    }
+
+    #[test]
+    fn proxies_get_their_header() {
+        for (name, value) in [
+            ("", "x"),
+            ("X-Access", " "),
+            ("X Access", "x"),
+            ("X-Access:", "x"),
+            ("X-Access", "a\r\nb: c"),
+            ("X-Access", "ä"),
+            ("Authorization", "x"),
+            ("content-length", "1"),
+        ] {
+            let header = AccessHeader::new(name, value);
+            assert!(matches!(header, Err(Error::InvalidHeader)), "{name}");
+        }
+        assert!(AccessHeader::new("X-Access", &"x".repeat(5000)).is_err());
+
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = ServerAddress {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            header: Some(AccessHeader::new(" X-Access ", "secret 1 ").unwrap()),
+        };
+        let proxy = std::thread::spawn(move || {
+            let answer = |status: &str| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let mut part = [0; 1024];
+                    let length = stream.read(&mut part).unwrap();
+                    request.extend_from_slice(part.get(..length).unwrap());
+                }
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+                let rest = "Location: https://login.example.org\r\nContent-Length: 6\r\n\r\n<html>";
+                stream.write_all((head + rest).as_bytes()).unwrap();
+                // Closing it before the client has sent everything breaks the answer.
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                String::from_utf8(request).unwrap().to_lowercase()
+            };
+            ["302 Found", "401 Unauthorized", "403 Forbidden", "200 OK"].map(answer)
+        });
+        let token = Hash::from([7; 32]);
+        let results = [
+            server_info(address.clone()).err(),
+            server_info(address.clone()).err(),
+            call(
+                &Http::new(address.clone()).unwrap(),
+                Some(&token),
+                &vault_protocol::GetAccount {},
+            )
+            .err(),
+            server_info(address).err(),
+        ];
+        assert!(matches!(
+            results,
+            [
+                Some(Error::Blocked),
+                Some(Error::Blocked),
+                Some(Error::Blocked),
+                Some(Error::Response)
+            ]
+        ));
+        let requests = proxy.join().unwrap();
+        for request in &requests {
+            assert!(request.contains("\r\nx-access: secret 1\r\n"), "{request}");
+        }
+        assert!(requests[2].contains("\r\nauthorization: bearer "));
     }
 
     #[test]

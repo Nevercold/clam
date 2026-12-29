@@ -2,9 +2,10 @@
 
 use vault_client::RegistrationMode;
 use vault_ffi::{
-    Account, Field, FieldValue, PasswordKind, Reader, Session, UrlRule, VaultError, account_exists,
-    generate_passphrase, generate_password, is_strong_password, is_valid_secret_key,
-    new_emergency_kit, one_time_code, remove_account, suggest_passwords, url_matches,
+    AccessHeader, Account, Field, FieldValue, ItemChange, ItemId, PasswordKind, Reader, Session,
+    UrlRule, VaultError, account_exists, generate_passphrase, generate_password,
+    is_strong_password, is_valid_secret_key, new_emergency_kit, one_time_code, remove_account,
+    suggest_passwords, url_matches,
 };
 use vault_server::{App, Config, Database};
 
@@ -40,6 +41,7 @@ fn items_survive_the_way_through_the_bindings() {
         server,
         email: "ada@example.org".into(),
         password: "correct horse battery staple".into(),
+        access_header: None,
     };
     assert!(!account_exists(&first).unwrap());
     let kit = new_emergency_kit().unwrap();
@@ -80,9 +82,15 @@ fn items_survive_the_way_through_the_bindings() {
     assert_eq!(item.fields, [text("notes", "x"), url]);
     assert_eq!(other.snapshot().devices.len(), 2);
 
-    other.delete_item(&home, &id).unwrap();
+    let ids = || {
+        vec![ItemId {
+            vault_id: home.clone(),
+            id: id.clone(),
+        }]
+    };
+    other.delete_items(ids()).unwrap();
     assert!(other.snapshot().items[0].deleted_at.is_some());
-    other.restore_item(&home, &id).unwrap();
+    other.restore_items(ids()).unwrap();
     assert!(other.snapshot().items[0].deleted_at.is_none());
 
     drop(session);
@@ -130,7 +138,10 @@ fn items_survive_the_way_through_the_bindings() {
     assert_eq!(session.snapshot().items[0].fields.len(), fields.len() - 1);
 
     assert!(matches!(
-        session.delete_item("zz", &id),
+        session.delete_items(vec![ItemId {
+            vault_id: "zz".into(),
+            id: id.clone(),
+        }]),
         Err(VaultError::NotFound)
     ));
     session.remove_from_device().unwrap();
@@ -178,6 +189,7 @@ impl Server {
             server: self.url.clone(),
             email: "ada@example.org".into(),
             password: password.into(),
+            access_header: None,
         }
     }
 }
@@ -248,6 +260,135 @@ fn passwords_and_keys_can_be_changed() {
     let session = recover(&new_kit.recovery_key).unwrap();
     session.delete_account(NEW_PASSWORD).unwrap();
     assert!(!account_exists(&path).unwrap());
+}
+
+/// What was changed before an error stays, also on the disk.
+#[test]
+fn several_items_can_be_changed_at_once() {
+    let server = Server::start();
+    let path = server.path("first");
+    let kit = new_emergency_kit().unwrap();
+    let account = server.account(PASSWORD);
+    let session = Session::register(&path, account, PasswordKind::Master, kit, None).unwrap();
+    let home = session.snapshot().vaults[0].id.clone();
+    let add = |title: &str| {
+        let fields = vec![text("title", title), text("notes", "x")];
+        session.save_item(&home, None, fields, vec![]).unwrap()
+    };
+    let change = |id: String| ItemChange {
+        vault_id: home.clone(),
+        id,
+        fields: vec![text("username", "ada")],
+        removed: vec!["notes".into()],
+    };
+    let (one, two) = (add("One"), add("Two"));
+    session
+        .change_items(vec![change(one.clone()), change(two.clone())])
+        .unwrap();
+    let item = |id: &str| ItemId {
+        vault_id: home.clone(),
+        id: id.into(),
+    };
+    let missing = "11".repeat(16);
+    let result = session.delete_items(vec![item(&one), item(&missing), item(&two)]);
+    assert!(matches!(result, Err(VaultError::NotFound)));
+
+    drop(session);
+    let session = Session::unlock(&path, PASSWORD).unwrap();
+    let mut items = session.snapshot().items;
+    items.sort_by(|a, b| a.title.cmp(&b.title));
+    assert_eq!(items.len(), 2);
+    assert!(items[0].deleted_at.is_some() && items[1].deleted_at.is_none());
+    for item in items {
+        assert!(item.fields.contains(&text("username", "ada")));
+        assert!(!item.fields.contains(&text("notes", "x")));
+    }
+}
+
+/// A proxy that only lets requests with the right header through.
+fn proxy(server: &Server) -> String {
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    use vault_client::{Http, Transport};
+
+    let http = std::sync::Arc::new(Http::new(&server.url).unwrap());
+    let answer = move |uri: Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
+        if headers
+            .get("x-access")
+            .is_none_or(|value| value != "secret")
+        {
+            return (StatusCode::FORBIDDEN, b"Forbidden".to_vec());
+        }
+        let work = move || {
+            let token = headers.get("authorization").and_then(|h| h.to_str().ok());
+            let token = token.and_then(|h| h.strip_prefix("Bearer "));
+            let body = (!body.is_empty()).then_some(&body[..]);
+            http.send(uri.path(), token, body).unwrap()
+        };
+        let (status, body) = tokio::task::spawn_blocking(work).await.unwrap();
+        (StatusCode::from_u16(status).unwrap(), body)
+    };
+    let router = axum::Router::new().fallback(answer);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0");
+    let listener = server._runtime.block_on(listener).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    server
+        ._runtime
+        .spawn(async move { axum::serve(listener, router).await });
+    url
+}
+
+#[test]
+fn servers_can_be_behind_a_proxy() {
+    let server = Server::start();
+    let proxy = proxy(&server);
+    let header = |value: &str| {
+        Some(AccessHeader {
+            name: "X-Access".into(),
+            value: value.into(),
+        })
+    };
+    let account = |access_header| Account {
+        server: proxy.clone(),
+        access_header,
+        ..server.account(PASSWORD)
+    };
+    let kit = new_emergency_kit().unwrap();
+    let path = server.path("first");
+    let register = |access_header| {
+        let account = account(access_header);
+        Session::register(&path, account, PasswordKind::Master, kit.clone(), None)
+    };
+    assert!(matches!(register(None), Err(VaultError::Blocked)));
+    assert!(matches!(
+        register(header("wrong")),
+        Err(VaultError::Blocked)
+    ));
+    assert!(matches!(
+        register(header("")),
+        Err(VaultError::InvalidHeader)
+    ));
+    let session = register(header("secret")).unwrap();
+    session.sync().unwrap();
+    assert!(!session.server_version().unwrap().version.is_empty());
+
+    let second = server.path("second");
+    let other = Session::sign_in(&second, account(header("secret")), &kit.secret_key).unwrap();
+    assert!(other.access_header() == header("secret"));
+    // A header that does not work never replaces one that does.
+    assert!(matches!(
+        other.set_access_header(header("wrong")),
+        Err(VaultError::Blocked)
+    ));
+    assert!(matches!(
+        other.set_access_header(None),
+        Err(VaultError::Blocked)
+    ));
+    other.set_access_header(header("secret")).unwrap();
+    drop(other);
+
+    let session = Session::unlock(&second, PASSWORD).unwrap();
+    assert!(session.access_header() == header("secret"));
+    session.sync().unwrap();
 }
 
 #[test]

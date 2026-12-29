@@ -128,10 +128,18 @@ final class Screen {
 
     /// Waits until the element can be used.
     func tap(_ label: String, line: UInt = #line) async throws {
-        let element = try await wait(for: label, line: line) {
-            find(label).flatMap { $0.accessibilityTraits.contains(.notEnabled) ? nil : $0 }
+        try await wait(for: "\(label) to do something", line: line) { () -> Void? in
+            guard let element = find(label), !element.accessibilityTraits.contains(.notEnabled) else { return nil }
+            return activate(element) ? () : nil
         }
-        XCTAssertTrue(element.accessibilityActivate(), "\(label) does nothing", line: line)
+    }
+
+    private func activate(_ element: NSObject) -> Bool {
+        if element.accessibilityActivate() { return true }
+        // Buttons in the bar at the bottom don't say how they are used.
+        guard let button = element as? UIControl else { return false }
+        button.sendActions(for: [.primaryActionTriggered, .touchUpInside])
+        return true
     }
 
     func assertDisabled(_ label: String, line: UInt = #line) async throws {

@@ -8,6 +8,13 @@ extension Error {
             String(localized: "The server can’t be reached. Check the address and your connection.")
         case .UnexpectedResponse:
             String(localized: "The server doesn’t support this. It may need an update, or the address is wrong.")
+        case .Blocked:
+            String(
+                localized:
+                    "Something in front of the server refuses the connection, for example a proxy. Check the access header and the address."
+            )
+        case .InvalidHeader:
+            String(localized: "This access header can’t be used. Compare it with the settings of the proxy.")
         case .InsecureServer:
             String(localized: "Enter an address that starts with https://.")
         case .WrongPassword:

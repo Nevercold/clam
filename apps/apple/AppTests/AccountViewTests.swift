@@ -31,10 +31,18 @@ final class AccountViewTests: ViewTests {
         try await screen.type("something else", into: text("Repeat Password"))
         try await screen.waitFor(text("Repeat the same password."))
         try await screen.type(Self.password, into: text("Repeat Password"))
+        try await screen.tap(text("Access Header"))
+        try await screen.type("Host", into: text("Header Name"))
+        try await screen.type("secret", into: text("Header Value"))
+        try await screen.tap(text("Continue"))
+        try await saveKit(on: screen)
+        try await screen.waitFor(VaultError.InvalidHeader(message: "").userMessage)
+        try await screen.type("X-Access", into: text("Header Name"))
         try await screen.tap(text("Continue"))
         try await saveKit(on: screen)
         try await wait("the account") { model.isUnlocked }
         XCTAssertEqual(model.session?.email(), email)
+        XCTAssertEqual(model.session?.accessHeader(), AccessHeader(name: "X-Access", value: "secret"))
     }
 
     func testSigningInAndRecovering() async throws {
@@ -134,6 +142,23 @@ final class AccountViewTests: ViewTests {
         model.lock()
         await assertWrongPassword { try await model.unlock(password: Self.password) }
         try await model.unlock(password: Self.newPassword)
+    }
+
+    func testChangingTheHeader() async throws {
+        let model = try openModel()
+        let screen = try openSettings(.account, for: model)
+        try await screen.tap(text("Change Access Header"))
+        try await screen.type("Bad Name", into: text("Header Name"))
+        try await screen.type("secret", into: text("Header Value"))
+        try await screen.tap(text("Save"))
+        try await screen.waitFor(VaultError.InvalidHeader(message: "").userMessage)
+        try await screen.type("X-Access", into: text("Header Name"))
+        try await screen.tap(text("Save"))
+        try await screen.waitUntilClosed()
+        XCTAssertEqual(model.session?.accessHeader(), AccessHeader(name: "X-Access", value: "secret"))
+        try await screen.waitFor("X-Access")
+        await model.syncAndWait()
+        XCTAssertEqual(model.syncState, .idle)
     }
 
     func testReplacingAllKeys() async throws {

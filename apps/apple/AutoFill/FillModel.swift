@@ -81,6 +81,7 @@ final class FillModel {
     var isVisible = false
 
     @ObservationIgnored var finish: (Result) -> Void = { _ in }
+    @ObservationIgnored var copy: (String) -> Void = { Clipboard.copy($0) }
     /// The suggestion the user has picked outside of the extension.
     @ObservationIgnored private var record: String?
     @ObservationIgnored private var reader: Reader?
@@ -231,15 +232,25 @@ final class FillModel {
     func fill(_ item: VaultItem) {
         if case .oneTimeCode = kind {
             do {
-                let now = UInt64(Date.now.timeIntervalSince1970)
-                end(.oneTimeCode(try oneTimeCode(settings: item.text("totp") ?? "", unixSeconds: now).code))
+                end(.oneTimeCode(try code(of: item)))
             } catch {
                 isUnlocked = true
                 message = error.userMessage
             }
         } else {
+            // Only once, and before the extension ends.
+            if !isFinished, Storage.defaults.bool(forKey: Clipboard.codesKey), item.text("totp") != nil,
+                let code = try? code(of: item)
+            {
+                copy(code)
+            }
             end(.password(user: item.text("username") ?? "", password: item.text("password") ?? ""))
         }
+    }
+
+    private func code(of item: VaultItem) throws -> String {
+        let now = UInt64(Date.now.timeIntervalSince1970)
+        return try oneTimeCode(settings: item.text("totp") ?? "", unixSeconds: now).code
     }
 
     // MARK: Passkeys

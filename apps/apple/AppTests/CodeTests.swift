@@ -79,7 +79,7 @@ final class CodeTests: XCTestCase {
 
     func testEveryErrorIsExplained() {
         let errors: [(String) -> VaultError] = [
-            VaultError.Offline, VaultError.UnexpectedResponse, VaultError.InsecureServer, VaultError.WrongPassword, VaultError.WeakPassword,
+            VaultError.Offline, VaultError.UnexpectedResponse, VaultError.Blocked, VaultError.InvalidHeader, VaultError.InsecureServer, VaultError.WrongPassword, VaultError.WeakPassword,
             VaultError.InvalidKey, VaultError.SignedOut, VaultError.DeviceRemoved, VaultError.IdentityReplaced, VaultError.KeysReplaced, VaultError.KeyServerLogin, VaultError.NoKeyServer,
             VaultError.KeysChanging, VaultError.DeletionUnconfirmed, VaultError.MembersOutdated,
             VaultError.AccountBlocked,

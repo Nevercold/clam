@@ -11,6 +11,16 @@
         }
       }
     },
+    "%lld Selected" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ausgewählt"
+          }
+        }
+      }
+    },
     "%lld characters" : {
       "localizations" : {
         "de" : {
@@ -191,6 +201,16 @@
         }
       }
     },
+    "A proxy refuses access to the server" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Proxy verweigert den Zugriff auf den Server"
+          }
+        }
+      }
+    },
     "About" : {
       "localizations" : {
         "de" : {
@@ -207,6 +227,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Über Clam"
+          }
+        }
+      }
+    },
+    "Access Header" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugangs-Header"
           }
         }
       }
@@ -583,12 +613,42 @@
         }
       }
     },
+    "Change Access Header" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugangs-Header ändern"
+          }
+        }
+      }
+    },
     "Change Master Password…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Master-Passwort ändern …"
+          }
+        }
+      }
+    },
+    "Change these passwords on the websites, then here. This does not mean that someone has used your account." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändere diese Passwörter auf den Websites und dann hier. Es bedeutet nicht, dass jemand deinen Account benutzt hat."
+          }
+        }
+      }
+    },
+    "Change…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändern …"
           }
         }
       }
@@ -665,6 +725,46 @@
         }
       }
     },
+    "Check Again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut prüfen"
+          }
+        }
+      }
+    },
+    "Check Passwords" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwörter prüfen"
+          }
+        }
+      }
+    },
+    "Check Passwords…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwörter prüfen …"
+          }
+        }
+      }
+    },
+    "Checking…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geprüft …"
+          }
+        }
+      }
+    },
     "Choose Icon" : {
       "localizations" : {
         "de" : {
@@ -681,6 +781,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ort"
+          }
+        }
+      }
+    },
+    "Clam asks the service Have I Been Pwned whether your passwords are in known data leaks. Your passwords stay on this device. The service sees your IP address and the first 5 of the 40 characters of each hash, which many passwords have in common." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clam fragt den Dienst Have I Been Pwned, ob deine Passwörter in bekannten Datenlecks vorkommen. Deine Passwörter bleiben auf diesem Gerät. Der Dienst sieht deine IP-Adresse und von jedem Hash die ersten 5 der 40 Zeichen, die viele Passwörter gemeinsam haben."
           }
         }
       }
@@ -801,6 +911,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Einmalcode kopieren"
+          }
+        }
+      }
+    },
+    "Copy One-Time Codes" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einmalcodes kopieren"
           }
         }
       }
@@ -945,6 +1065,16 @@
         }
       }
     },
+    "Delete Items" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einträge löschen"
+          }
+        }
+      }
+    },
     "Delete the folder “%@”?" : {
       "localizations" : {
         "de" : {
@@ -971,6 +1101,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Löschen …"
+          }
+        }
+      }
+    },
+    "Deselect All" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auswahl aufheben"
           }
         }
       }
@@ -1297,6 +1437,16 @@
         }
       }
     },
+    "Generate Password…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Passwort erzeugen …"
+          }
+        }
+      }
+    },
     "Gray" : {
       "localizations" : {
         "de" : {
@@ -1313,6 +1463,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Grün"
+          }
+        }
+      }
+    },
+    "Header Name" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name des Headers"
+          }
+        }
+      }
+    },
+    "Header Value" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wert des Headers"
           }
         }
       }
@@ -1513,6 +1683,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Importieren …"
+          }
+        }
+      }
+    },
+    "In Known Leaks" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In bekannten Datenlecks"
           }
         }
       }
@@ -1987,6 +2167,16 @@
         }
       }
     },
+    "None of your passwords is in a known leak." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keins deiner Passwörter ist in einem bekannten Datenleck."
+          }
+        }
+      }
+    },
     "Not on the server" : {
       "localizations" : {
         "de" : {
@@ -2037,6 +2227,16 @@
         }
       }
     },
+    "Occurrences: %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorkommen: %lld"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "de" : {
@@ -2073,6 +2273,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nur wenn er ersetzt wurde"
+          }
+        }
+      }
+    },
+    "Only needed if a proxy in front of your server asks for it. Clam sends it with each request to this server." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur nötig, wenn ein Proxy vor deinem Server ihn verlangt. Clam schickt ihn bei jeder Anfrage an diesen Server mit."
           }
         }
       }
@@ -2643,6 +2853,36 @@
         }
       }
     },
+    "Select" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auswählen"
+          }
+        }
+      }
+    },
+    "Select All" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle auswählen"
+          }
+        }
+      }
+    },
+    "Server not reachable" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server nicht erreichbar"
+          }
+        }
+      }
+    },
     "Server Version" : {
       "localizations" : {
         "de" : {
@@ -2669,6 +2909,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Website-Icons anzeigen"
+          }
+        }
+      }
+    },
+    "Something in front of the server refuses the connection, for example a proxy. Check the access header and the address." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Etwas vor dem Server verweigert die Verbindung, zum Beispiel ein Proxy. Prüfe den Zugangs-Header und die Adresse."
           }
         }
       }
@@ -3073,6 +3323,16 @@
         }
       }
     },
+    "The passwords could not be checked. Check your connection." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Passwörter konnten nicht geprüft werden. Prüfe deine Verbindung."
+          }
+        }
+      }
+    },
     "The server can’t be reached. Check the address and your connection." : {
       "localizations" : {
         "de" : {
@@ -3211,6 +3471,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In der Zwischenablage ist kein Bild."
+          }
+        }
+      }
+    },
+    "This access header can’t be used. Compare it with the settings of the proxy." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Zugangs-Header geht nicht. Vergleiche ihn mit den Einstellungen des Proxys."
           }
         }
       }
@@ -3707,6 +3977,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Willkommen"
+          }
+        }
+      }
+    },
+    "When AutoFill fills in a password, the one-time code of the login is copied, so that you can paste it on the next page. It replaces what you copied before." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn beim automatischen Ausfüllen ein Passwort eingesetzt wird, wird der Einmalcode des Logins kopiert, damit du ihn auf der nächsten Seite einfügen kannst. Er ersetzt, was du vorher kopiert hast."
           }
         }
       }

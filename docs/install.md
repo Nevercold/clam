@@ -84,6 +84,16 @@ sudo systemctl reload caddy
 
 Caddy gets the certificate for TLS on its own. The [README of the server](../server/README.md#running-it) has the settings for nginx.
 
+### Behind another proxy
+
+Some proxies only let requests through that have a certain header, for example the header authentication of NetBird. Clam can send one:
+
+- Take a name of your own, like `X-Access`, and a long random value. `Authorization` does not work, because the server needs it itself. With NetBird, choose the preset for a custom header.
+- Enter both in the app under Access Header, when you sign in or in the settings under Account. For the command line client, set `VAULT_ACCESS_HEADER="X-Access: …"` when you sign in, or run `vault access-header` later.
+- Each device needs it. If you already use the server, enter it on all of them first, and only then turn on the check in the proxy.
+
+The header only keeps strangers away from the server. It does not protect the vaults, and the devices store it without encryption, because they need it before they are unlocked. Monitoring of `/healthz` through the proxy has to send it too.
+
 ## 4. Note the signer
 
 ```

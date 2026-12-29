@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{Result, Session};
+use crate::{AccessHeader, Result, Session};
 
 /// Sets up this device with a login at the identity provider of an
 /// organization that has a key server.
@@ -27,8 +27,9 @@ impl ManagedSetup {
     /// `link` is any invitation of the organization. Fails with
     /// [`crate::VaultError::NoKeyServer`] if people need an account first.
     #[uniffi::constructor]
-    pub fn new(link: &str) -> Result<Arc<ManagedSetup>> {
-        let setup = vault_client::ManagedSetup::start(link)?;
+    pub fn new(link: &str, access_header: Option<AccessHeader>) -> Result<Arc<ManagedSetup>> {
+        let header = access_header.map(AccessHeader::check).transpose()?;
+        let setup = vault_client::ManagedSetup::start(link, header)?;
         Ok(Arc::new(ManagedSetup(Mutex::new(setup))))
     }
 

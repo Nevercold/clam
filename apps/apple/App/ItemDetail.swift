@@ -65,7 +65,7 @@ struct ItemDetail: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if item.deletedAt != nil {
-                    Button("Restore") { model.restore(item) }
+                    Button("Restore") { model.restore([item]) }
                 } else {
                     Button("Edit") { model.editSelectedItem() }
                         .disabled(!model.canEdit(item))

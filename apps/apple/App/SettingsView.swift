@@ -97,6 +97,7 @@ private struct SecuritySettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AutoLock.minutesKey) private var minutes = AutoLock.defaultMinutes
     @AppStorage(SiteIcons.key) private var showsSiteIcons = false
+    @AppStorage(Clipboard.codesKey, store: Storage.defaults) private var copiesCodes = false
     @State private var usesTouchID = QuickUnlock.isEnabled
     @State private var days = QuickUnlock.days
     @State private var isSupported = QuickUnlock.isSupported
@@ -144,6 +145,14 @@ private struct SecuritySettings: View {
                     }
                 } footer: {
                     Text("Allow Clam there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Clam is locked.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if Storage.group != nil {
+                Section {
+                    Toggle("Copy One-Time Codes", isOn: $copiesCodes)
+                } footer: {
+                    Text("When AutoFill fills in a password, the one-time code of the login is copied, so that you can paste it on the next page. It replaces what you copied before.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -283,6 +292,7 @@ private struct AccountSettings: View {
     @State private var isKeyVisible = false
     @State private var isRemoving = false
     @State private var isChangingPassword = false
+    @State private var isChangingHeader = false
     @State private var isDeleting = false
 
     private var kind: PasswordKind { model.snapshot.passwordKind }
@@ -294,6 +304,11 @@ private struct AccountSettings: View {
                     LabeledContent("Email", value: session.email())
                     LabeledContent("Server", value: session.server())
                     if let version = model.serverVersion?.version { LabeledContent("Server Version", value: version) }
+                    LabeledContent("Access Header") {
+                        if let header = session.accessHeader() { Text(header.name) }
+                        Button("Change…") { isChangingHeader = true }
+                            .accessibilityLabel("Change Access Header")
+                    }
                     if kind == .master {
                         LabeledContent("Secret Key") {
                             if isKeyVisible {
@@ -368,6 +383,7 @@ private struct AccountSettings: View {
             }
             .sheet(item: $newKeys) { NewKeysForm(reason: $0) }
             .sheet(isPresented: $isChangingPassword) { DevicePasswordForm() }
+            .sheet(isPresented: $isChangingHeader) { AccessHeaderForm() }
             .sheet(isPresented: $isDeleting) { DeleteAccountForm() }
             .alert("Remove the account from this Mac?", isPresented: $isRemoving) {
                 Button("Cancel", role: .cancel) {}

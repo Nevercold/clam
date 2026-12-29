@@ -21,7 +21,9 @@ pub use organization::{
     OrganizationMember, OrganizationPreview, OrganizationRole, OrganizationVault,
     PendingOrganization,
 };
-use vault_client::{Client, Hash, Id, Kit, Person, QuickKey, RecoveryKey, SecretKey};
+use vault_client::{
+    Client, Hash, Id, Kit, Person, QuickKey, RecoveryKey, SecretKey, ServerAddress,
+};
 use vault_model::Totp;
 
 uniffi::setup_scaffolding!();
@@ -220,11 +222,78 @@ pub struct SyncReport {
     pub incomplete: Vec<String>,
 }
 
+/// What a proxy in front of the server wants to see with each request.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccessHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl AccessHeader {
+    fn check(self) -> Result<vault_client::AccessHeader> {
+        Ok(vault_client::AccessHeader::new(&self.name, &self.value)?)
+    }
+}
+
+fn server_address(url: &str, header: Option<AccessHeader>) -> Result<ServerAddress> {
+    Ok(ServerAddress {
+        url: url.to_owned(),
+        header: header.map(AccessHeader::check).transpose()?,
+    })
+}
+
 #[derive(Clone, uniffi::Record)]
 pub struct Account {
     pub server: String,
     pub email: String,
     pub password: String,
+    #[uniffi(default = None)]
+    pub access_header: Option<AccessHeader>,
+}
+
+impl Account {
+    fn address(&self) -> Result<ServerAddress> {
+        server_address(&self.server, self.access_header.clone())
+    }
+}
+
+/// Where an item is.
+#[derive(Clone, uniffi::Record)]
+pub struct ItemId {
+    pub vault_id: String,
+    pub id: String,
+}
+
+/// See [`Session::save_item`].
+#[derive(Clone, uniffi::Record)]
+pub struct ItemChange {
+    pub vault_id: String,
+    pub id: String,
+    pub fields: Vec<Field>,
+    pub removed: Vec<String>,
+}
+
+fn edit_item(
+    item: &mut vault_client::ItemWriter,
+    fields: &[Field],
+    removed: &[String],
+) -> Result<(), vault_client::Error> {
+    for field in fields {
+        if let Some(value) = field.value.encode() {
+            item.set(&field.name, value)?;
+        }
+    }
+    for name in removed {
+        if item.item().get(name).is_some() {
+            item.remove(name)?;
+        }
+    }
+    Ok(())
+}
+
+fn item_ids(items: &[ItemId]) -> Result<Vec<(Hash, Id)>> {
+    let parse = |item: &ItemId| Ok((from_hex(&item.vault_id)?, from_hex(&item.id)?));
+    items.iter().map(parse).collect()
 }
 
 /// What the password of the user opens.
@@ -578,7 +647,12 @@ impl DeviceRequest {
     /// Fails with [`VaultError::NotFound`] if the code is wrong, was used or
     /// has expired.
     #[uniffi::constructor]
-    pub fn new(server: &str, code: &str) -> Result<Arc<DeviceRequest>> {
+    pub fn new(
+        server: &str,
+        code: &str,
+        access_header: Option<AccessHeader>,
+    ) -> Result<Arc<DeviceRequest>> {
+        let server = server_address(server, access_header)?;
         let (request, number) = vault_client::DeviceRequest::new(server, code)?;
         Ok(Arc::new(DeviceRequest {
             number,
@@ -616,7 +690,7 @@ pub struct Session {
     client: Mutex<Client>,
     snapshot: RwLock<Snapshot>,
     email: String,
-    server: String,
+    server: RwLock<ServerAddress>,
 }
 
 impl Session {
@@ -624,13 +698,18 @@ impl Session {
         Arc::new(Session {
             snapshot: RwLock::new(snapshot(&client)),
             email: client.email().to_owned(),
-            server: client.server().to_owned(),
+            server: RwLock::new(client.server_address()),
             client: Mutex::new(client),
         })
     }
 
     fn client(&self) -> MutexGuard<'_, Client> {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn address(&self) -> ServerAddress {
+        let server = self.server.read();
+        server.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Runs `action` and publishes the new state, even after an error: a
@@ -758,7 +837,7 @@ impl Session {
     ) -> Result<Arc<Session>> {
         let client = Client::register_with(
             Path::new(directory),
-            &account.server,
+            account.address()?,
             &account.email,
             &account.password,
             kind.into(),
@@ -772,7 +851,7 @@ impl Session {
     pub fn sign_in(directory: &str, account: Account, secret_key: &str) -> Result<Arc<Session>> {
         let client = Client::sign_in(
             Path::new(directory),
-            &account.server,
+            account.address()?,
             &account.email,
             &account.password,
             &parse_secret_key(secret_key)?,
@@ -791,7 +870,7 @@ impl Session {
     ) -> Result<Arc<Session>> {
         let client = Client::recover_with(
             Path::new(directory),
-            &account.server,
+            account.address()?,
             &account.email,
             &parse_recovery_key(recovery_key)?,
             &account.password,
@@ -834,7 +913,24 @@ impl Session {
     }
 
     pub fn server(&self) -> String {
-        self.server.clone()
+        self.address().url
+    }
+
+    pub fn access_header(&self) -> Option<AccessHeader> {
+        self.address().header.map(|header| AccessHeader {
+            name: header.name().to_owned(),
+            value: header.value().to_owned(),
+        })
+    }
+
+    /// Only if the server answers with the new one. Watchers from before keep
+    /// the old one.
+    pub fn set_access_header(&self, header: Option<AccessHeader>) -> Result<()> {
+        let address = server_address(&self.server(), header)?;
+        vault_client::server_info(address.clone())?;
+        self.update(|client| client.set_access_header(address.header.clone()))?;
+        *self.server.write().unwrap_or_else(PoisonError::into_inner) = address;
+        Ok(())
     }
 
     pub fn secret_key(&self) -> String {
@@ -905,19 +1001,7 @@ impl Session {
         let vault: Hash = from_hex(vault_id)?;
         let id: Option<Id> = id.map(|id| from_hex(&id)).transpose()?;
         self.update(|client| {
-            let edit = |item: &mut vault_client::ItemWriter| {
-                for field in &fields {
-                    if let Some(value) = field.value.encode() {
-                        item.set(&field.name, value)?;
-                    }
-                }
-                for name in &removed {
-                    if item.item().get(name).is_some() {
-                        item.remove(name)?;
-                    }
-                }
-                Ok(())
-            };
+            let edit = |item: &mut vault_client::ItemWriter| edit_item(item, &fields, &removed);
             match id {
                 Some(id) => client.edit_item(&vault, &id, edit).map(|()| id),
                 None => client.create_item(&vault, edit),
@@ -926,14 +1010,45 @@ impl Session {
         .map(|id| to_hex(&id))
     }
 
-    pub fn delete_item(&self, vault_id: &str, id: &str) -> Result<()> {
-        let (vault, id) = (from_hex(vault_id)?, from_hex(id)?);
-        self.update(|client| client.delete_item(&vault, &id))
+    /// Changes several items. Much faster than one after the other.
+    pub fn change_items(&self, changes: Vec<ItemChange>) -> Result<()> {
+        let ids = changes
+            .iter()
+            .map(|change| Ok((from_hex(&change.vault_id)?, from_hex(&change.id)?)))
+            .collect::<Result<Vec<(Hash, Id)>>>()?;
+        self.update(|client| {
+            client.together(|client| {
+                ids.iter()
+                    .zip(&changes)
+                    .try_for_each(|((vault, id), change)| {
+                        client.edit_item(vault, id, |item| {
+                            edit_item(item, &change.fields, &change.removed)
+                        })
+                    })
+            })
+        })
     }
 
-    pub fn restore_item(&self, vault_id: &str, id: &str) -> Result<()> {
-        let (vault, id) = (from_hex(vault_id)?, from_hex(id)?);
-        self.update(|client| client.restore_item(&vault, &id))
+    pub fn delete_items(&self, items: Vec<ItemId>) -> Result<()> {
+        let items = item_ids(&items)?;
+        self.update(|client| {
+            client.together(|client| {
+                items
+                    .iter()
+                    .try_for_each(|(vault, id)| client.delete_item(vault, id))
+            })
+        })
+    }
+
+    pub fn restore_items(&self, items: Vec<ItemId>) -> Result<()> {
+        let items = item_ids(&items)?;
+        self.update(|client| {
+            client.together(|client| {
+                items
+                    .iter()
+                    .try_for_each(|(vault, id)| client.restore_item(vault, id))
+            })
+        })
     }
 
     /// Encrypts a file and adds it to an item. It is uploaded with the next
@@ -991,15 +1106,17 @@ impl Session {
             None => vault_exchange::import(&contents)?,
         };
         self.update(|client| {
-            for draft in &import.drafts {
-                client.create_item(&vault, |item| {
-                    draft
-                        .fields
-                        .iter()
-                        .try_for_each(|(name, value)| item.set(name, value.clone()))
-                })?;
-            }
-            Ok(import.drafts.len() as u32)
+            client.together(|client| {
+                for draft in &import.drafts {
+                    client.create_item(&vault, |item| {
+                        draft
+                            .fields
+                            .iter()
+                            .try_for_each(|(name, value)| item.set(name, value.clone()))
+                    })?;
+                }
+                Ok(import.drafts.len() as u32)
+            })
         })
     }
 
@@ -1116,7 +1233,7 @@ impl Session {
 
     /// Asks the server for its version.
     pub fn server_version(&self) -> Result<ServerVersion> {
-        let (version, update) = vault_client::server_version(&self.server)?;
+        let (version, update) = vault_client::server_version(self.address())?;
         let update = match update {
             vault_client::ServerUpdate::Current => ServerUpdate::Current,
             vault_client::ServerUpdate::Available => ServerUpdate::Available,
@@ -1128,7 +1245,7 @@ impl Session {
     /// Whether the server sends notifications through `relay`. The app has to
     /// know this address itself.
     pub fn offers_notifications(&self, relay: &str) -> Result<bool> {
-        let theirs = vault_client::server_info(&self.server)?.push_relay;
+        let theirs = vault_client::server_info(self.address())?.push_relay;
         let relay = relay.trim_end_matches('/');
         Ok(theirs.is_some_and(|theirs| theirs.trim_end_matches('/') == relay))
     }

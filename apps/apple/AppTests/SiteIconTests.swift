@@ -3,7 +3,7 @@ import XCTest
 @testable import VaultApp
 
 /// Answers instead of the websites.
-private final class Websites: URLProtocol, @unchecked Sendable {
+final class Websites: URLProtocol, @unchecked Sendable {
     enum Answer {
         case contents(Data)
         case redirect(String)

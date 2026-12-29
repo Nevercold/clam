@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum Clipboard {
+    /// Whether filling in a password also copies the one-time code.
+    static let codesKey = "copiesCodes"
     private static let lifetime = 90.0
     #if os(macOS)
         /// Change count of the pasteboard after the last copy.

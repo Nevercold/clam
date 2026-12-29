@@ -45,6 +45,42 @@ final class FillModelTests: AccountTests {
         XCTAssertTrue(results.isEmpty)
     }
 
+    func testCodesAreCopiedWithThePassword() async throws {
+        defer { Storage.defaults.removeObject(forKey: Clipboard.codesKey) }
+        for (isOn, title, count) in [(false, "Bank", 0), (true, "Bank", 1), (true, "Shop", 0)] {
+            Storage.defaults.set(isOn, forKey: Clipboard.codesKey)
+            var copied: [String] = []
+            let item = try item(title)
+            let fields = title == "Shop" ? item.fields.filter { $0.name != "totp" } : item.fields
+            let model = try await start(.password, for: "https://other.example")
+            model.copy = { copied.append($0) }
+            for _ in 0..<2 {
+                model.fill(
+                    VaultItem(
+                        id: item.id, vaultId: item.vaultId, kind: "login", title: title, fields: fields, deletedAt: nil))
+            }
+            XCTAssertEqual(copied.map(\.count), Array(repeating: 6, count: count), "\(title) \(isOn)")
+            guard case .password = results.first else { return XCTFail("\(results)") }
+        }
+    }
+
+    func testCodesOfOneDomainCanBeToldApart() {
+        func labels(_ urls: [String]) -> [String?] {
+            let fields =
+                urls.enumerated().map { Field(name: "url.\($0)", value: .url(url: $1, rule: .exactHost)) }
+                + [
+                    Field(name: "username", value: .text(text: "ada")),
+                    Field(name: "totp", value: .text(text: "GEZDGNBVGY3TQOJQ")),
+                ]
+            let item = VaultItem(id: "1", vaultId: "v", kind: "login", title: "Office", fields: fields, deletedAt: nil)
+            return AutoFillIdentity.identities(of: item).map { ($0 as? ASOneTimeCodeCredentialIdentity)?.label }
+        }
+        XCTAssertEqual(labels(["https://vpn.example.org/login"]), ["vpn.example.org (ada)"])
+        XCTAssertEqual(labels(["vpn.example.org", "https://vpn.example.org/a"]), ["vpn.example.org (ada)"])
+        XCTAssertEqual(labels(["vpn.example.org", "mail.example.org"]), ["Office (ada)"])
+        XCTAssertEqual(labels(["vpn.example.org", "example.com"]), ["vpn.example.org (ada)", "example.com (ada)"])
+    }
+
     func testOldSuggestionsAreNotFilled() async throws {
         let record = AutoFillIdentity.recordIdentifier(of: try item("Bank"))
         let model = try await start(.password, for: "https://shop.example", record: record)
@@ -77,7 +113,7 @@ final class FillModelTests: AccountTests {
         XCTAssertEqual(all.count, 3)
         XCTAssertEqual((all[0] as? ASPasskeyCredentialIdentity)?.credentialID, Data([1]))
         XCTAssertEqual((all[1] as? ASPasswordCredentialIdentity)?.user, "ada")
-        XCTAssertEqual((all[2] as? ASOneTimeCodeCredentialIdentity)?.label, "ada")
+        XCTAssertEqual((all[2] as? ASOneTimeCodeCredentialIdentity)?.label, "shop.example (ada)")
         for identity in all {
             XCTAssertEqual(identity.recordIdentifier, AutoFillIdentity.recordIdentifier(of: shop))
             XCTAssertFalse("\(identity)".contains("Shop password"))
@@ -85,7 +121,7 @@ final class FillModelTests: AccountTests {
         XCTAssertTrue(identities(shop.fields + [passkey], deletedAt: 1).isEmpty)
         XCTAssertEqual(identities(shop.fields + [passkey], kind: "note").count, 1)
         let withoutUser = identities(shop.fields.filter { $0.name != "username" && $0.name != "password" })
-        XCTAssertEqual(withoutUser.map { ($0 as? ASOneTimeCodeCredentialIdentity)?.label }, ["Shop"])
+        XCTAssertEqual(withoutUser.map { ($0 as? ASOneTimeCodeCredentialIdentity)?.label }, ["shop.example"])
     }
 
     func testEachLoginIsSuggestedOnce() {

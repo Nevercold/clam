@@ -7,6 +7,7 @@ struct ManagedSetupView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.webAuthenticationSession) private var browser
     @State private var link = ""
+    @State private var header = HeaderInput()
     @State private var setup: ManagedSetup?
     @State private var isLoggedIn = false
     @State private var isNew = false
@@ -37,6 +38,7 @@ struct ManagedSetupView: View {
                     Text("You get the link from your organization. The same one works on your other devices.")
                         .foregroundStyle(.secondary)
                 }
+                AccessHeaderSection(input: $header)
             }
             if let message { ErrorLabel(message) }
         }
@@ -118,8 +120,8 @@ struct ManagedSetupView: View {
                 if let setup {
                     if isLoggedIn { try await open(setup) } else { try await logIn(setup) }
                 } else {
-                    let link = link
-                    setup = try await inBackground { try ManagedSetup(link: link) }
+                    let (link, header) = (link, header.header)
+                    setup = try await inBackground { try ManagedSetup(link: link, accessHeader: header) }
                 }
             } catch {
                 message = error.userMessage

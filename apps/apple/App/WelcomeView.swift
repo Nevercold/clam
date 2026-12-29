@@ -81,6 +81,7 @@ struct AccountForm: View {
 
     @Environment(AppModel.self) private var model
     @State private var server = ""
+    @State private var header = HeaderInput()
     @State private var email = ""
     @State private var password = ""
     @State private var repeated = ""
@@ -137,7 +138,7 @@ struct AccountForm: View {
     private var kind: PasswordKind { isForDevice ? .device : .master }
 
     private var account: Account {
-        Account(server: serverAddress(server), email: email, password: password)
+        Account(server: serverAddress(server), email: email, password: password, accessHeader: header.header)
     }
 
     var body: some View {
@@ -151,6 +152,7 @@ struct AccountForm: View {
                     .literalInput(.email)
                     .fieldLabel("Email")
             }
+            AccessHeaderSection(input: $header)
             if step != .create {
                 Section {
                     if step == .signIn {

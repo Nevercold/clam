@@ -144,6 +144,7 @@ struct DeviceSetupView: View {
     @Environment(AppModel.self) private var model
     @State private var step = Step.code
     @State private var server = ""
+    @State private var header = HeaderInput()
     @State private var code = ""
     @State private var password = ""
     @State private var repeated = ""
@@ -187,6 +188,7 @@ struct DeviceSetupView: View {
                     Text("On a device that is signed in, open Settings, choose Devices and then Add Device.")
                         .foregroundStyle(.secondary)
                 }
+                AccessHeaderSection(input: $header)
             case .compare(let request, let email):
                 Section {
                     CheckNumber(number: request.number())
@@ -279,8 +281,8 @@ struct DeviceSetupView: View {
     }
 
     private func connect() async throws {
-        let (server, code) = (serverAddress(server), code)
-        let request = try await inBackground { try DeviceRequest(server: server, code: code) }
+        let (server, code, header) = (serverAddress(server), code, header.header)
+        let request = try await inBackground { try DeviceRequest(server: server, code: code, accessHeader: header) }
         step = .compare(request, email: nil)
         while !Task.isCancelled {
             if let email = try await inBackground({ try request.wait() }) {

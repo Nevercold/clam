@@ -334,7 +334,26 @@ private struct CodeSettingsEditor: View {
     }
 }
 
+/// For a password that does not belong to an item.
+struct PasswordGeneratorView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            GeneratorView(action: "Copy Password") { Clipboard.copy($0) }
+                .navigationTitle("Generate Password")
+                .inlineTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", role: .cancel) { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
 struct GeneratorView: View {
+    var action: LocalizedStringKey = "Use Password"
     let use: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("generatorWords") private var usesWords = false
@@ -407,7 +426,7 @@ struct GeneratorView: View {
     }
 
     private var useButton: some View {
-        Button("Use Password") {
+        Button(action) {
             use(password)
             dismiss()
         }

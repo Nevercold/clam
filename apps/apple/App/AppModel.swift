@@ -42,12 +42,16 @@ enum Sheet: Identifiable {
     case export
     case reconnect
     case codeSetup(CodeSetup)
+    case generator
+    case passwordCheck
     case joinOrganization(String)
     case settings(SettingsTab?)
 
     var id: String {
         switch self {
         case .codeSetup: "codeSetup"
+        case .generator: "generator"
+        case .passwordCheck: "passwordCheck"
         case .joinOrganization: "joinOrganization"
         case .settings: "settings"
         case .editor: "editor"
@@ -80,7 +84,12 @@ final class AppModel {
     enum SyncState: Equatable {
         case idle
         case syncing
+        /// The device has no network.
         case offline
+        /// The device is online, but the server does not answer.
+        case unreachable
+        /// A proxy in front of the server does not let this device through.
+        case blocked
         case signedOut
         case failed(String)
     }
@@ -90,8 +99,12 @@ final class AppModel {
     private(set) var syncState = SyncState.idle
     var report = SyncReport.empty
 
-    var place: Place? = .all
-    var selection: String?
+    var place: Place? = .all {
+        didSet {
+            if place != oldValue { selectedIds = [] }
+        }
+    }
+    var selectedIds: Set<String> = []
     var search = ""
     /// Not stored, because the names are secret.
     var openFolders: Set<String> = []
@@ -112,7 +125,9 @@ final class AppModel {
     /// Items that another app hands over. They also wait for the account.
     @ObservationIgnored private(set) var transferToken: UUID?
     @ObservationIgnored var undoManager: UndoManager?
+    @ObservationIgnored var isOnline: () -> Bool = { Connection.shared.isOnline }
     let siteIcons = SiteIcons()
+    let passwordCheck: PasswordCheck
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var serverChecked: ContinuousClock.Instant?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
@@ -125,10 +140,13 @@ final class AppModel {
 
     let directory = Storage.directory
 
-    init() {
+    init(passwordCheck: PasswordCheck = PasswordCheck()) {
+        self.passwordCheck = passwordCheck
         Storage.prepare()
         let exists = (try? accountExists(directory: directory)) ?? false
         phase = exists ? .locked : .welcome
+        // It needs a moment before it knows the network.
+        _ = Connection.shared
         autoLock = AutoLock { [weak self] in self?.lock() }
         PasskeyNotification.observe { [weak self] in self?.sync() }
         #if os(macOS)
@@ -268,10 +286,11 @@ final class AppModel {
         phase = .locked
         snapshot = .empty
         report = .empty
-        selection = nil
+        selectedIds = []
         search = ""
         openFolders = []
         siteIcons.clear()
+        passwordCheck.clear()
         sheet = nil
         linkedSheet = nil
         vaultToDelete = nil
@@ -390,7 +409,9 @@ final class AppModel {
                 }
                 state = .idle
             } catch VaultError.Offline {
-                state = .offline
+                state = isOnline() ? .unreachable : .offline
+            } catch VaultError.Blocked {
+                state = .blocked
             } catch VaultError.SignedOut, VaultError.WrongPassword, VaultError.NotReleased, VaultError.AccountBlocked {
                 // The form for the password shows the reason.
                 state = .signedOut
@@ -440,9 +461,20 @@ final class AppModel {
 
     // MARK: Items
 
+    /// For a single item. Nil if there are several.
+    var selection: String? {
+        get { selectedIds.count == 1 ? selectedIds.first : nil }
+        set { selectedIds = newValue.map { [$0] } ?? [] }
+    }
+
     /// Nothing is selected when the item is not in the list, for example after deleting it.
     var selectedItem: VaultItem? {
-        visibleItems.first { $0.id == selection }
+        let items = selectedItems
+        return items.count == 1 ? items[0] : nil
+    }
+
+    var selectedItems: [VaultItem] {
+        selectedIds.isEmpty ? [] : visibleItems.filter { selectedIds.contains($0.id) }
     }
 
     var visibleItems: [VaultItem] {
@@ -481,7 +513,8 @@ final class AppModel {
         item.deletedAt == nil && vault(item.vaultId).map { $0.role != .read } == true
     }
 
-    var canEditSelection: Bool { selectedItem.map(canEdit) ?? false }
+    var canEditSelection: Bool { selectedItems.contains(where: canEdit) }
+    var canRestoreSelection: Bool { selectedItems.contains { $0.deletedAt != nil } }
 
     /// New items go into the vault that is open, otherwise into the private one.
     var vaultForNewItems: String {
@@ -517,24 +550,27 @@ final class AppModel {
     }
 
     /// Deleting is not confirmed, because it can be undone.
-    func delete(_ item: VaultItem) {
-        performAndSync { try $0.deleteItem(vaultId: item.vaultId, id: item.id) }
+    func delete(_ items: [VaultItem]) {
+        let items = items.filter(canEdit)
+        guard !items.isEmpty else { return }
+        performAndSync { try $0.deleteItems(items: items.map { ItemId(vaultId: $0.vaultId, id: $0.id) }) }
         undoManager?.registerUndo(withTarget: self) { model in
-            MainActor.assumeIsolated { model.restore(item) }
+            MainActor.assumeIsolated { model.restore(items) }
         }
-        undoManager?.setActionName(String(localized: "Delete Item"))
+        undoManager?.setActionName(
+            items.count == 1 ? String(localized: "Delete Item") : String(localized: "Delete Items"))
     }
 
-    func restore(_ item: VaultItem) {
-        performAndSync { try $0.restoreItem(vaultId: item.vaultId, id: item.id) }
+    func restore(_ items: [VaultItem]) {
+        performAndSync { try $0.restoreItems(items: items.map { ItemId(vaultId: $0.vaultId, id: $0.id) }) }
     }
 
-    func deleteSelectedItem() {
-        if let item = selectedItem, canEdit(item) { delete(item) }
+    func deleteSelectedItems() {
+        delete(selectedItems)
     }
 
-    func restoreSelectedItem() {
-        if let item = selectedItem, item.deletedAt != nil { restore(item) }
+    func restoreSelectedItems() {
+        restore(selectedItems.filter { $0.deletedAt != nil })
     }
 
     func copy(_ field: String) {

@@ -55,7 +55,7 @@ enum AutoFillIdentity {
         let passkeys = item.passkeys.map { identity(of: $0, record: record) }
         guard item.itemKind == .login else { return passkeys }
         let user = item.text("username") ?? ""
-        return passkeys + services(of: item).flatMap { service -> [any ASCredentialIdentity] in
+        return passkeys + services(of: item).flatMap { service, host -> [any ASCredentialIdentity] in
             var identities: [any ASCredentialIdentity] = []
             if item.text("password") != nil {
                 identities.append(
@@ -63,7 +63,10 @@ enum AutoFillIdentity {
                 )
             }
             if item.text("totp") != nil {
-                let label = user.isEmpty ? item.title : user
+                // The system also suggests codes of other hosts of the domain,
+                // and shows nothing but this.
+                let name = host ?? item.title
+                let label = user.isEmpty ? name : "\(name) (\(user))"
                 identities.append(
                     ASOneTimeCodeCredentialIdentity(serviceIdentifier: service, label: label, recordIdentifier: record)
                 )
@@ -73,16 +76,20 @@ enum AutoFillIdentity {
     }
 
     /// The system suggests a login on all hosts of a domain. With several of
-    /// them, the same login would be in the list several times.
-    private static func services(of item: VaultItem) -> [ASCredentialServiceIdentifier] {
-        var known: [String] = []
-        return item.fields.compactMap { field in
-            guard case .url(let url, let rule) = field.value, let service = service(url, rule),
-                !known.contains(where: { urlMatches(url: $0, rule: .domain, target: url) })
-            else { return nil }
-            known.append(url)
-            return service
+    /// them, the same login would be in the list several times. The host is nil
+    /// if there are several.
+    private static func services(of item: VaultItem) -> [(service: ASCredentialServiceIdentifier, host: String?)] {
+        var known: [(url: String, service: ASCredentialServiceIdentifier, host: String?)] = []
+        for field in item.fields {
+            guard case .url(let url, let rule) = field.value, let service = service(url, rule) else { continue }
+            let host = URL(string: service.identifier)?.host() ?? service.identifier
+            if let index = known.firstIndex(where: { urlMatches(url: $0.url, rule: .domain, target: url) }) {
+                if known[index].host != host { known[index].host = nil }
+            } else {
+                known.append((url, service, host))
+            }
         }
+        return known.map { ($0.service, $0.host) }
     }
 
     /// The system stores this without encryption, and the rest of an address can

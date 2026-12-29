@@ -9,6 +9,11 @@ pub enum Error {
     InsecureServer,
     #[error("the server sent an unexpected response")]
     Response,
+    /// See [`crate::AccessHeader`].
+    #[error("something in front of the server refuses the connection")]
+    Blocked,
+    #[error("this header cannot be used")]
+    InvalidHeader,
     #[error("the server refused the request: {0:?}")]
     Refused(ErrorCode),
     #[error("storage: {0}")]

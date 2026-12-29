@@ -38,8 +38,8 @@ extension AppModel {
         Folder.tree(of: snapshot.items.filter { $0.deletedAt == nil }.flatMap(\.folders))
     }
 
-    func set(_ item: VaultItem, in folder: String, to isInside: Bool) {
-        change([item]) { folders in
+    func set(_ items: [VaultItem], in folder: String, to isInside: Bool) {
+        change(items) { folders in
             folders.removeAll { $0 == folder }
             if isInside { folders.append(folder) }
         }
@@ -77,22 +77,17 @@ extension AppModel {
     }
 
     private func change(_ items: [VaultItem], _ edit: (inout [String]) -> Void) {
-        let changes = items.filter(canEdit).map { item in
+        let changes = items.filter(canEdit).map { item -> ItemChange in
             var folders = item.folders
             edit(&folders)
             let new = FolderPath.fields(for: folders, replacing: item.tags)
             let old = FolderPath.fields(for: item.folders, replacing: item.tags)
-            return (
-                item: item, fields: new.filter { !old.contains($0) },
-                removed: old.filter { !new.contains($0) }.map(\.name)
-            )
+            return ItemChange(
+                vaultId: item.vaultId, id: item.id, fields: new.filter { !old.contains($0) },
+                removed: old.filter { !new.contains($0) }.map(\.name))
         }.filter { !$0.fields.isEmpty || !$0.removed.isEmpty }
         guard !changes.isEmpty else { return }
-        performAndSync { session in
-            for (item, fields, removed) in changes {
-                _ = try session.saveItem(vaultId: item.vaultId, id: item.id, fields: fields, removed: removed)
-            }
-        }
+        performAndSync { try $0.changeItems(changes: changes) }
     }
 }
 

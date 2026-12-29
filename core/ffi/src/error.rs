@@ -10,6 +10,12 @@ pub enum VaultError {
     /// Something else than the API, or an older version of it.
     #[error("the server sent an unexpected response")]
     UnexpectedResponse,
+    /// A proxy in front of the server wants something else, like an
+    /// [`crate::AccessHeader`].
+    #[error("something in front of the server refuses the connection")]
+    Blocked,
+    #[error("this header cannot be used")]
+    InvalidHeader,
     #[error("the server address has to start with https://")]
     InsecureServer,
     #[error("wrong password")]
@@ -114,6 +120,8 @@ impl From<Error> for VaultError {
         match error {
             Error::Network(message) => VaultError::Offline(message),
             Error::Response => VaultError::UnexpectedResponse,
+            Error::Blocked => VaultError::Blocked,
+            Error::InvalidHeader => VaultError::InvalidHeader,
             Error::InsecureServer => VaultError::InsecureServer,
             Error::WrongPassword => VaultError::WrongPassword,
             Error::WeakPassword => VaultError::WeakPassword,
@@ -191,6 +199,8 @@ mod tests {
         check! {
             Error::Network("x".into()) => VaultError::Offline(_),
             Error::Response => VaultError::UnexpectedResponse,
+            Error::Blocked => VaultError::Blocked,
+            Error::InvalidHeader => VaultError::InvalidHeader,
             Error::InsecureServer => VaultError::InsecureServer,
             Error::WrongPassword => VaultError::WrongPassword,
             Error::WeakPassword => VaultError::WeakPassword,

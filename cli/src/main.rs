@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use prompt::Prompt;
 use vault_client::{
-    Characters, Client, Error, ErrorCode, Hash, Id, Item, Kit, OrgRole, RecoveryKey, Report, Role,
-    SecretKey, Value, VaultInfo,
+    AccessHeader, Characters, Client, Error, ErrorCode, Hash, Id, Item, Kit, OrgRole, RecoveryKey,
+    Report, Role, SecretKey, ServerAddress, Value, VaultInfo,
 };
 use vault_exchange::{Draft, UrlRule};
 use vault_model::Totp;
@@ -63,6 +63,24 @@ struct Account {
     server: String,
     #[arg(long)]
     email: String,
+    /// "Name: value" for a proxy in front of the server. Other users of the
+    /// computer can see arguments, but not variables.
+    #[arg(long, env = "VAULT_ACCESS_HEADER", hide_env_values = true)]
+    access_header: Option<String>,
+}
+
+impl Account {
+    fn address(&self) -> Result<ServerAddress> {
+        Ok(ServerAddress {
+            url: self.server.clone(),
+            header: self.access_header.as_deref().map(header).transpose()?,
+        })
+    }
+}
+
+fn header(text: &str) -> Result<AccessHeader, Error> {
+    let (name, value) = text.split_once(':').ok_or(Error::InvalidHeader)?;
+    AccessHeader::new(name, value)
 }
 
 #[derive(Subcommand)]
@@ -157,6 +175,9 @@ enum Command {
     /// provider.
     #[command(subcommand)]
     Confirm(ConfirmCommand),
+    /// Change what a proxy in front of the server wants to see. Asks for
+    /// "Name: value". Nothing removes it.
+    AccessHeader,
     /// Change the master password.
     Password,
     /// Remove a lost device and replace all keys.
@@ -340,7 +361,7 @@ fn run(arguments: Arguments) -> Result<()> {
             save_kit(&prompt, &kit, &account, true)?;
             Client::register(
                 &directory,
-                &account.server,
+                account.address()?,
                 &account.email,
                 &password,
                 &kit,
@@ -354,7 +375,7 @@ fn run(arguments: Arguments) -> Result<()> {
             let password = prompt.secret("Master password")?;
             Client::sign_in(
                 &directory,
-                &account.server,
+                account.address()?,
                 &account.email,
                 &password,
                 &secret_key,
@@ -370,7 +391,7 @@ fn run(arguments: Arguments) -> Result<()> {
             save_kit(&prompt, &kit, &account, true)?;
             Client::recover(
                 &directory,
-                &account.server,
+                account.address()?,
                 &account.email,
                 &recovery_key,
                 &password,
@@ -490,6 +511,11 @@ impl Session {
                 out!("An owner of the organization has to accept this account now.");
             }
             Command::Confirm(ConfirmCommand::Run) => return self.confirm(),
+            Command::AccessHeader => {
+                let text = self.prompt.secret("Header")?;
+                let new = (!text.is_empty()).then(|| header(&text)).transpose()?;
+                self.client.set_access_header(new)?;
+            }
             Command::Password => {
                 let new = self.prompt.new_secret("New master password")?;
                 vault_client::check_password(&new, self.client.email())?;
@@ -542,6 +568,7 @@ impl Session {
         Account {
             server: self.client.server().to_owned(),
             email: self.client.email().to_owned(),
+            access_header: None,
         }
     }
 
@@ -567,8 +594,8 @@ impl Session {
                 self.print_report(&report);
                 Ok(())
             }
-            Err(Error::Network(error)) if !required => {
-                note!("The server cannot be reached, changes stay on this device ({error})");
+            Err(error @ (Error::Network(_) | Error::Blocked)) if !required => {
+                note!("Changes stay on this device: {error}");
                 Ok(())
             }
             Err(error) => Err(error.into()),

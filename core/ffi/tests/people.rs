@@ -64,6 +64,7 @@ impl Server {
 
     fn register(&self, name: &str) -> Arc<Session> {
         let account = Account {
+            access_header: None,
             server: self.url.clone(),
             email: format!("{name}@example.org"),
             password: PASSWORD.into(),
@@ -229,7 +230,7 @@ fn devices_are_set_up_with_a_code() {
     let first = server.register("ada");
     let offer = first.offer_device().unwrap();
     let (url, code) = (server.url.clone(), offer.code());
-    let request = std::thread::spawn(move || DeviceRequest::new(&url, &code).unwrap());
+    let request = std::thread::spawn(move || DeviceRequest::new(&url, &code, None).unwrap());
     let number = offer.wait().unwrap().unwrap();
     let request = request.join().unwrap();
     assert_eq!(request.number(), number);
@@ -243,7 +244,7 @@ fn devices_are_set_up_with_a_code() {
     ));
     let second = request.sign_in(&directory, PASSWORD).unwrap();
     assert!(matches!(
-        DeviceRequest::new(&server.url, &offer.code()),
+        DeviceRequest::new(&server.url, &offer.code(), None),
         Err(VaultError::NotFound)
     ));
 
@@ -508,7 +509,7 @@ fn a_login_is_enough_with_a_key_server() {
     let id = ada.create_organization("Example").unwrap();
     let link = ada.invite(&id, "Ben").unwrap();
     assert!(matches!(
-        ManagedSetup::new(&link),
+        ManagedSetup::new(&link, None),
         Err(VaultError::NoKeyServer)
     ));
     let settings = provider_settings(&provider, Some(key_server.clone()));
@@ -516,7 +517,7 @@ fn a_login_is_enough_with_a_key_server() {
 
     provider.set_user("ben", "ben@example.org");
     let set_up = || {
-        let setup = ManagedSetup::new(&link).unwrap();
+        let setup = ManagedSetup::new(&link, None).unwrap();
         setup.finish(&provider.browse(&setup.url())).unwrap();
         setup
     };

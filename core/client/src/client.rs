@@ -15,7 +15,7 @@ use crate::organizations::{Org, is_record};
 use crate::store::{Profile, State, Store};
 use crate::transport::{Http, Transport, call};
 use crate::vault::{ABOUT, Keys, LocalVault};
-use crate::{Error, account};
+use crate::{AccessHeader, Error, ServerAddress, account};
 
 /// An unlocked account on this device.
 ///
@@ -41,6 +41,8 @@ pub struct Client {
     pub(crate) replacing: Option<Hash>,
     pub(crate) clock: ClockSource,
     pub(crate) key_ticket: Option<KeyTicket>,
+    /// During [`Client::together`].
+    pub(crate) saves_later: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -142,7 +144,7 @@ impl Client {
         // Before the state: another process may be moving them there.
         let pending = store.pending()?;
         let profile = store.load()?;
-        let transport = Arc::new(Http::new(&profile.server)?);
+        let transport = Arc::new(Http::new(profile.address())?);
         let user_id = profile.user_id.0;
         let account_key = unwrap(&profile)?;
         let state = account_key
@@ -159,6 +161,7 @@ impl Client {
             leaving: Vec::new(),
             replacing: None,
             key_ticket: None,
+            saves_later: false,
             store,
             transport,
             profile,
@@ -192,6 +195,21 @@ impl Client {
 
     pub fn server(&self) -> &str {
         &self.profile.server
+    }
+
+    /// With the header for a proxy.
+    pub fn server_address(&self) -> ServerAddress {
+        self.profile.address()
+    }
+
+    pub fn set_access_header(&mut self, header: Option<AccessHeader>) -> Result<(), Error> {
+        let address = ServerAddress {
+            header: header.clone(),
+            ..self.profile.address()
+        };
+        self.transport = Arc::new(Http::new(address)?);
+        self.profile.header = header;
+        self.save()
     }
 
     /// Fingerprint that contacts compare.
@@ -258,9 +276,30 @@ impl Client {
         }
     }
 
+    /// Saves several changes at once, which is much faster. What was changed
+    /// before an error is kept.
+    pub fn together<T>(
+        &mut self,
+        change: impl FnOnce(&mut Client) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        /// Also ends it after a panic. Later changes would get lost otherwise.
+        struct Together<'a>(&'a mut Client);
+        impl Drop for Together<'_> {
+            fn drop(&mut self) {
+                self.0.saves_later = false;
+            }
+        }
+        self.saves_later = true;
+        let result = change(Together(self).0);
+        let saved = self.save();
+        let result = result?;
+        saved?;
+        Ok(result)
+    }
+
     /// Has no effect until the `account_key` is protected by a password.
     pub(crate) fn save(&mut self) -> Result<(), Error> {
-        if self.profile.local_wrap.0.is_empty() {
+        if self.saves_later || self.profile.local_wrap.0.is_empty() {
             return Ok(());
         }
         self.state.vaults = self

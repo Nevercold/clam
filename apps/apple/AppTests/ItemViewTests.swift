@@ -1,3 +1,4 @@
+import Network
 import PDFKit
 import SwiftUI
 import XCTest
@@ -286,7 +287,7 @@ final class ItemViewTests: ViewTests {
         let screen = try show(SidebarView(), for: model)
         try await screen.waitFor(text("Recently Deleted"))
         XCTAssertNil(screen.find(text("Folders")))
-        model.set(router, in: "Home/Network", to: true)
+        model.set([router], in: "Home/Network", to: true)
         try await screen.waitFor("Home")
         XCTAssertNil(screen.find("Network"), "it is closed")
         try await screen.tap(text("Folders in “\("Home")”"))
@@ -349,6 +350,36 @@ final class ItemViewTests: ViewTests {
         XCTAssertEqual(Set(IconColor.allCases.map(\.color)).count, IconColor.allCases.count)
     }
 
+    func testSelectingSeveralItems() async throws {
+        let model = try openModel()
+        for title in ["Router", "Bank"] { _ = try await addLogin(title, to: model) }
+        let screen = try show(NavigationStack { ItemList() }, for: model)
+        try await screen.tap(text("Select"))
+        try await screen.waitFor(text("\(0) Selected"))
+        try await screen.assertDisabled(text("Delete"))
+        try await screen.tap(text("Select All"))
+        try await screen.waitFor(text("\(2) Selected"))
+        try await screen.tap(text("Deselect All"))
+        try await screen.waitFor(text("\(0) Selected"))
+        try await screen.tap(text("Select All"))
+        try await screen.tap(text("Delete"))
+        try await wait("the items to go") { model.visibleItems.isEmpty }
+        try await screen.waitFor(text("Select"))
+        XCTAssertTrue(model.selectedIds.isEmpty)
+
+        model.place = .deleted
+        try await screen.waitFor("Bank")
+        try await screen.tap(text("Select"))
+        try await screen.tap(text("Select All"))
+        try await screen.tap(text("Restore"))
+        try await wait("the items to come back") { model.visibleItems.isEmpty }
+        model.place = .all
+        try await screen.waitFor("Bank")
+        try await screen.tap(text("Select"))
+        try await screen.tap(text("Done"))
+        try await screen.waitFor(text("Select"))
+    }
+
     func testProblemsInTheSidebar() async throws {
         let model = try openModel()
         let id = try await model.perform { try $0.createVault(name: "Family") }
@@ -391,9 +422,65 @@ final class ItemViewTests: ViewTests {
         try account.replacing(server, with: "http://127.0.0.1:1").write(to: file, atomically: true, encoding: .utf8)
         try await model.unlock(password: Self.password)
         let screen = try show(SidebarView(), for: model)
+        model.isOnline = { true }
+        await model.syncAndWait()
+        try await screen.waitFor(text("Server not reachable"))
+        model.isOnline = { false }
         await model.syncAndWait()
         try await screen.waitFor(text("Offline"))
     }
+
+    func testAProxyWithoutTheHeader() async throws {
+        let model = try openModel()
+        let server = try XCTUnwrap(model.session?.server())
+        model.lock()
+        let proxy = try await RefusingProxy()
+        let file = URL(filePath: model.directory).appending(path: "account.json")
+        let account = try String(contentsOf: file, encoding: .utf8)
+        try account.replacing(server, with: proxy.address).write(to: file, atomically: true, encoding: .utf8)
+        try await model.unlock(password: Self.password)
+        await model.syncAndWait()
+        XCTAssertEqual(model.syncState, .blocked)
+        let screen = try show(SidebarView(), for: model)
+        try await screen.tap(text("A proxy refuses access to the server"))
+        guard case .settings(.account) = model.sheet else { return XCTFail("\(String(describing: model.sheet))") }
+    }
+
+    func testPasswordsWithoutAnItem() async throws {
+        let model = try openModel()
+        model.sheet = .generator
+        let screen = try show(RootView(), for: model)
+        UIPasteboard.general.string = ""
+        try await screen.tap(text("Copy Password"))
+        XCTAssertGreaterThan(UIPasteboard.general.string?.count ?? 0, 11)
+        try await wait("the sheet to close") { model.sheet == nil }
+        XCTAssertTrue(model.snapshot.items.isEmpty)
+    }
+}
+
+/// Refuses everything, like a proxy that misses a header.
+private final class RefusingProxy: @unchecked Sendable {
+    private let listener: NWListener
+    let address: String
+
+    init() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { _, _, _, _ in
+                let answer = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden"
+                connection.send(content: Data(answer.utf8), isComplete: true, completion: .idempotent)
+            }
+        }
+        await withCheckedContinuation { done in
+            listener.stateUpdateHandler = { if case .ready = $0 { done.resume() } }
+            listener.start(queue: .global())
+        }
+        self.listener = listener
+        address = "http://127.0.0.1:\(listener.port?.rawValue ?? 0)"
+    }
+
+    deinit { listener.cancel() }
 }
 
 extension Character {

@@ -24,7 +24,7 @@ use crate::kit::{Kit, PasswordKind, Passwords};
 use crate::organizations::{LOGIN_REDIRECT, Link};
 use crate::transport::{Http, Transport, call, with_approvals};
 use crate::vault::decode_all;
-use crate::{Client, Error, check_password};
+use crate::{AccessHeader, Client, Error, ServerAddress, check_password};
 
 /// Logins are used right away.
 const MAX_LOGIN_AGE: u64 = 10 * 60;
@@ -253,6 +253,7 @@ pub(crate) fn check_address(address: &str) -> Result<(), Error> {
 /// the first device and for later ones.
 pub struct ManagedSetup {
     link: Link,
+    header: Option<AccessHeader>,
     organization: String,
     login: KeyLogin,
     access: Option<KeyAccess>,
@@ -261,9 +262,13 @@ pub struct ManagedSetup {
 impl ManagedSetup {
     /// `link` is any invitation of the organization. It can be a used one if
     /// the account already exists.
-    pub fn start(link: &str) -> Result<ManagedSetup, Error> {
+    /// `header` is for a proxy in front of the server of the account.
+    pub fn start(link: &str, header: Option<AccessHeader>) -> Result<ManagedSetup, Error> {
         let link = Link::parse(link)?;
-        let server = Http::new(&link.server)?;
+        let server = Http::new(ServerAddress {
+            url: link.server.clone(),
+            header: header.clone(),
+        })?;
         let fetch = |known| {
             let org_id = link.org_id.into();
             call(&server, None, &api::PreviewOrganization { org_id, known })
@@ -290,6 +295,7 @@ impl ManagedSetup {
             organization: state.name.clone(),
             login: KeyLogin::start(server)?,
             link,
+            header,
             access: None,
         })
     }
@@ -349,6 +355,11 @@ impl ManagedSetup {
         password: &str,
         invite: Option<&str>,
     ) -> Result<Client, Error> {
+        // Accounts on other servers were refused before.
+        let server = ServerAddress {
+            url: self.link.server.clone(),
+            header: self.header.clone(),
+        };
         let access = self.access.as_mut().ok_or(Error::KeyServerLogin)?;
         if let Some(account) = access.unconfirmed.take() {
             access.store(account)?;
@@ -383,7 +394,7 @@ impl ManagedSetup {
                     access.store(with_state(&account, login, Some(state.into())))
                 }
             };
-            match sign_in(directory, &account, login, password, check) {
+            match sign_in(directory, server.clone(), &account, login, password, check) {
                 Err(Error::WrongPassword) => {}
                 Ok(mut client) => {
                     client.remember_key_server(&access.ticket.server, &access.subject)?;
@@ -426,7 +437,7 @@ impl ManagedSetup {
         };
         let mut client = Client::create(
             directory,
-            &account.server,
+            server,
             &account.email,
             &passwords,
             &kit,
@@ -472,6 +483,7 @@ fn new_login(kit: &Kit) -> Result<api::ManagedLogin, Error> {
 
 fn sign_in(
     directory: &Path,
+    server: ServerAddress,
     account: &api::ManagedAccount,
     login: &api::ManagedLogin,
     password: &str,
@@ -481,7 +493,7 @@ fn sign_in(
     let input = PasswordInput::new(&secret_key, &login.password)?;
     let mut client = Client::add_device(
         directory,
-        &account.server,
+        server,
         &account.email,
         Credential::Password(input),
         check,
