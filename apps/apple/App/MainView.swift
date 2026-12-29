@@ -555,8 +555,7 @@ private struct ItemRow: View {
             }
             .lineLimit(1)
         } icon: {
-            // Without a style the list tints the symbol and keeps it legible in a selected row.
-            Image(systemName: item.itemKind.symbol)
+            ItemIcon(item: item)
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)

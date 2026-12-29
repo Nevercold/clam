@@ -453,6 +453,26 @@
         }
       }
     },
+    "Automatic" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch"
+          }
+        }
+      }
+    },
+    "Blue" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Blau"
+          }
+        }
+      }
+    },
     "Both fingerprints match" : {
       "localizations" : {
         "de" : {
@@ -469,6 +489,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kartentyp"
+          }
+        }
+      }
+    },
+    "Brown" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Braun"
           }
         }
       }
@@ -635,6 +665,16 @@
         }
       }
     },
+    "Choose Icon" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Icon auswählen"
+          }
+        }
+      }
+    },
     "City" : {
       "localizations" : {
         "de" : {
@@ -651,6 +691,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Einige Passkeys kann Clam nicht verwenden: %lld. Behalte sie in der anderen App. Anhänge werden auch nicht übertragen."
+          }
+        }
+      }
+    },
+    "Clam loads them directly from the websites of your logins, including shared ones. The websites and your network can then see that you may have an account there. The icons stay on this device, even while Clam is locked." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clam lädt sie direkt von den Websites deiner Logins, auch von geteilten. Die Websites und dein Netzwerk können dann sehen, dass du dort vielleicht einen Account hast. Die Icons bleiben auf diesem Gerät, auch während Clam gesperrt ist."
           }
         }
       }
@@ -1247,6 +1297,26 @@
         }
       }
     },
+    "Gray" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grau"
+          }
+        }
+      }
+    },
+    "Green" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grün"
+          }
+        }
+      }
+    },
     "Hidden" : {
       "localizations" : {
         "de" : {
@@ -1313,6 +1383,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ich habe das Notfallblatt sicher aufbewahrt"
+          }
+        }
+      }
+    },
+    "Icon" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Icon"
           }
         }
       }
@@ -2049,6 +2129,16 @@
         }
       }
     },
+    "Orange" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Orange"
+          }
+        }
+      }
+    },
     "Other" : {
       "localizations" : {
         "de" : {
@@ -2149,6 +2239,16 @@
         }
       }
     },
+    "Pink" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pink"
+          }
+        }
+      }
+    },
     "Place of Birth" : {
       "localizations" : {
         "de" : {
@@ -2199,6 +2299,16 @@
         }
       }
     },
+    "Purple" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lila"
+          }
+        }
+      }
+    },
     "Recently Deleted" : {
       "localizations" : {
         "de" : {
@@ -2225,6 +2335,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wiederherstellungsschlüssel"
+          }
+        }
+      }
+    },
+    "Red" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rot"
           }
         }
       }
@@ -2539,6 +2659,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Geschlecht"
+          }
+        }
+      }
+    },
+    "Show Website Icons" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Website-Icons anzeigen"
           }
         }
       }
@@ -2899,6 +3029,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Jetzt synchronisieren"
+          }
+        }
+      }
+    },
+    "Teal" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Türkis"
           }
         }
       }
@@ -3597,6 +3737,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wörter"
+          }
+        }
+      }
+    },
+    "Yellow" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gelb"
           }
         }
       }

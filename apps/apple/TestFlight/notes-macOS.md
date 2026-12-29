@@ -4,11 +4,9 @@
 
 ## en-US
 New in this version:
-• Export your items directly to another app: Export, then “Transfer to Another App”.
-• After an import from another app, Clam no longer stays behind the lock screen.
-• AutoFill suggests a login with several addresses of the same domain only once.
-• Clam tells you when your server needs an update.
-• “About Clam” is in the app menu, with the version and the licenses.
+• Folders instead of tags, also inside of each other. Your tags are folders now. Drag items to them, or use the menu of an item.
+• Choose an icon and a color for each item.
+• Show the icons of websites. This is off, turn it on in the settings under Security.
 
 Please try:
 • Sign in with your account, or create one with the address of your server and your invitation code. Save the Emergency Kit.
@@ -21,11 +19,9 @@ Use test data, or passwords that you also keep somewhere else. If something goes
 
 ## de-DE
 Neu in dieser Version:
-• Exportiere deine Einträge direkt in eine andere App: Exportieren, dann „In eine andere App übertragen“.
-• Nach einem Import aus einer anderen App bleibt Clam nicht mehr hinter dem Sperrbildschirm hängen.
-• Das automatische Ausfüllen schlägt einen Login mit mehreren Adressen derselben Domain nur noch einmal vor.
-• Clam sagt dir, wenn dein Server ein Update braucht.
-• „Über Clam“ steht im App-Menü, mit Version und Lizenzen.
+• Ordner statt Tags, auch ineinander. Deine Tags sind jetzt Ordner. Zieh Einträge hinein oder nutze das Menü eines Eintrags.
+• Wähle für jeden Eintrag ein Icon und eine Farbe.
+• Zeig die Icons von Websites an. Das ist aus, du schaltest es in den Einstellungen unter „Sicherheit“ ein.
 
 Bitte probier aus:
 • Melde dich mit deinem Account an, oder erstelle einen mit der Adresse deines Servers und deinem Einladungscode. Sichere das Notfallblatt.

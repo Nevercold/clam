@@ -85,6 +85,7 @@ enum ItemKind: String, CaseIterable, Identifiable {
 }
 
 enum FieldName {
+    static let icon = "icon"
     static let secret: Set<String> = ["password", "totp", "cc-number", "cc-csc", "private-key"]
     static let multiline: Set<String> = ["notes", "private-key", "public-key"]
 
@@ -174,7 +175,9 @@ extension VaultItem {
     var textNames: [String] {
         let known = itemKind.fieldNames.filter { text($0) != nil }
         let others = fields.compactMap { field -> String? in
-            guard case .text = field.value, field.name != "notes", !known.contains(field.name) else {
+            guard case .text = field.value, !["notes", FieldName.icon].contains(field.name),
+                !known.contains(field.name)
+            else {
                 return nil
             }
             return field.name

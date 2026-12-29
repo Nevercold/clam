@@ -96,6 +96,7 @@ struct SettingsView: View {
 private struct SecuritySettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AutoLock.minutesKey) private var minutes = AutoLock.defaultMinutes
+    @AppStorage(SiteIcons.key) private var showsSiteIcons = false
     @State private var usesTouchID = QuickUnlock.isEnabled
     @State private var days = QuickUnlock.days
     @State private var isSupported = QuickUnlock.isSupported
@@ -145,6 +146,15 @@ private struct SecuritySettings: View {
                     Text("Allow Clam there to fill in passwords and codes. macOS then stores the websites and user names of your logins to suggest them, even while Clam is locked.")
                         .foregroundStyle(.secondary)
                 }
+            }
+            Section {
+                Toggle("Show Website Icons", isOn: $showsSiteIcons)
+            } footer: {
+                Text("Clam loads them directly from the websites of your logins, including shared ones. The websites and your network can then see that you may have an account there. The icons stay on this device, even while Clam is locked.")
+                    .foregroundStyle(.secondary)
+            }
+            .onChange(of: showsSiteIcons) {
+                if !showsSiteIcons { model.siteIcons.removeAll() }
             }
             #if os(iOS)
                 if offersNotifications { NotificationSettings() }

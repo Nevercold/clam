@@ -112,6 +112,7 @@ final class AppModel {
     /// Items that another app hands over. They also wait for the account.
     @ObservationIgnored private(set) var transferToken: UUID?
     @ObservationIgnored var undoManager: UndoManager?
+    let siteIcons = SiteIcons()
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var serverChecked: ContinuousClock.Instant?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
@@ -270,6 +271,7 @@ final class AppModel {
         selection = nil
         search = ""
         openFolders = []
+        siteIcons.clear()
         sheet = nil
         linkedSheet = nil
         vaultToDelete = nil
@@ -327,6 +329,7 @@ final class AppModel {
     private func forgetAccount() {
         QuickUnlock.disable()
         AutoFillIdentity.removeAll()
+        siteIcons.removeAll()
         #if os(iOS)
             Notifications.forget()
         #endif

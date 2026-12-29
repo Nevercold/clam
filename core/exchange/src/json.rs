@@ -227,7 +227,8 @@ pub(crate) fn write<'a>(
             notes: item.text("notes").map(str::to_owned),
             ..Entry::default()
         };
-        let mut used = vec!["type", "title", "notes"];
+        // The icon only means something to our own clients.
+        let mut used = vec!["type", "title", "notes", "icon"];
         let mut pick = |names: &[(&str, &'static str)]| -> Fields {
             names
                 .iter()
@@ -488,6 +489,15 @@ mod tests {
             [kept("Tag", "Old"), kept("URL", "https://example.org")]
         );
         assert!(fields.iter().any(|(name, _)| name == "tag.Home"));
+    }
+
+    #[test]
+    fn exports_have_no_icons() {
+        let mut draft = Draft::new("login", "Shop");
+        let icon = Value::Text("cart blue".to_owned());
+        draft.fields.push(("icon".to_owned(), icon));
+        let export = export_plain(items(&[draft]).iter()).unwrap();
+        assert!(!String::from_utf8_lossy(&export).contains("cart blue"));
     }
 
     #[test]

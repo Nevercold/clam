@@ -47,12 +47,15 @@ Names with `<id>` can occur several times. The id is 32 hex digits and random un
 | `totp` | `otpauth` URI |
 | `url.<id>` | map with 1: URL or pattern, 2: rule (0 exact host, 1 whole domain, 2 regular expression) |
 | `tag.<name>` | empty text |
+| `icon` | text, the name of a symbol, optionally followed by a space and a color, such as `cart blue` |
 | `passkey.<credential id in hex>` | map, see below |
 | `attachment.<id>` | map, see below |
 | `custom.<id>` | map with 1: label, 2: value, 3: hidden (0 or 1) |
 | `cc-name`, `cc-number`, `given-name`, ... | text, named after the HTML `autocomplete` token |
 
 Clients show tags as folders. A slash in the name separates a folder from one inside of it, as in `tag.Private/Shops`.
+
+The names of icons are those of SF Symbols, and the colors are `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink`, `purple`, `brown` and `gray`. Clients show their usual icon for names they do not know, and never load anything because of this field.
 
 ### Passkeys
 

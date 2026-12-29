@@ -13,6 +13,7 @@ struct ItemEditor: View {
     @State private var initial: ItemDraft?
     @State private var isDiscarding = false
     @State private var isAddingFolder = false
+    @State private var isChoosingIcon = false
     @FocusState private var isTitleFocused: Bool
 
     var body: some View {
@@ -22,6 +23,22 @@ struct ItemEditor: View {
                     TextField("Title", text: $draft.title, prompt: Text(verbatim: ""))
                         .focused($isTitleFocused)
                         .fieldLabel("Title")
+                    Button {
+                        isChoosingIcon = true
+                    } label: {
+                        LabeledContent("Icon") {
+                            let icon = CustomIcon(draft.texts[FieldName.icon])
+                            Image(systemName: icon?.symbol ?? draft.kind.symbol)
+                                .foregroundStyle(icon?.color?.color ?? .accentColor)
+                                .popover(isPresented: $isChoosingIcon) {
+                                    IconPicker(kind: draft.kind, text: text(FieldName.icon))
+                                        .presentationDetents([.medium, .large])
+                                }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose Icon")
                     if draft.id == nil, model.writableVaults.count > 1 {
                         Picker("Vault", selection: $draft.vaultId) {
                             ForEach(model.writableVaults, id: \.id) { Text($0.title).tag($0.id) }

@@ -320,6 +320,35 @@ final class ItemViewTests: ViewTests {
         XCTAssertEqual(changes, ["Office": false, "new": true])
     }
 
+    func testChoosingAnIcon() async throws {
+        let model = try openModel()
+        _ = try await addLogin("Router", to: model)
+        model.editSelectedItem()
+        let screen = try show(RootView(), for: model)
+        try await screen.tap(text("Choose Icon"))
+        try await screen.tap("cart")
+        try await screen.tap(text("Blue"))
+        try await screen.tap(text("Done"))
+        try await screen.tap(text("Save"))
+        try await wait("the icon") { model.selectedItem?.text("icon") == "cart blue" }
+        let item = try XCTUnwrap(model.selectedItem)
+        XCTAssertFalse(item.textNames.contains("icon"), "it is not shown as text")
+
+        var icon = "cart blue"
+        let binding = Binding { icon } set: { icon = $0 }
+        let picker = try show(IconPicker(kind: .login, text: binding), for: model)
+        try await picker.tap("wifi")
+        XCTAssertEqual(icon, "wifi blue")
+        try await picker.tap(text("Automatic"))
+        XCTAssertEqual(icon, "")
+        for icon in ["", "unknown", "unknown blue"] { XCTAssertNil(CustomIcon(icon)) }
+        XCTAssertEqual(CustomIcon("star plaid"), CustomIcon(symbol: "star", color: nil))
+        for symbol in CustomIcon.symbols { XCTAssertNotNil(UIImage(systemName: symbol), symbol) }
+        for kind in ItemKind.allCases { XCTAssertTrue(CustomIcon.symbols.contains(kind.symbol)) }
+        XCTAssertEqual(Set(IconColor.allCases.map { String(localized: $0.title) }).count, IconColor.allCases.count)
+        XCTAssertEqual(Set(IconColor.allCases.map(\.color)).count, IconColor.allCases.count)
+    }
+
     func testProblemsInTheSidebar() async throws {
         let model = try openModel()
         let id = try await model.perform { try $0.createVault(name: "Family") }

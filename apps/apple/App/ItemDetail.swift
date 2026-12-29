@@ -7,12 +7,15 @@ struct ItemDetail: View {
     var body: some View {
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
-                        .font(.title.bold())
-                        .textSelection(.enabled)
-                    Text(details)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    ItemIcon(item: item, size: 36)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.title)
+                            .font(.title.bold())
+                            .textSelection(.enabled)
+                        Text(details)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.vertical, 4)
             }
