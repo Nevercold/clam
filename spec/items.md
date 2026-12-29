@@ -52,6 +52,8 @@ Names with `<id>` can occur several times. The id is 32 hex digits and random un
 | `custom.<id>` | map with 1: label, 2: value, 3: hidden (0 or 1) |
 | `cc-name`, `cc-number`, `given-name`, ... | text, named after the HTML `autocomplete` token |
 
+Clients show tags as folders. A slash in the name separates a folder from one inside of it, as in `tag.Private/Shops`.
+
 ### Passkeys
 
 ```cddl

@@ -12,6 +12,7 @@ struct ItemEditor: View {
     @State private var isSaving = false
     @State private var initial: ItemDraft?
     @State private var isDiscarding = false
+    @State private var isAddingFolder = false
     @FocusState private var isTitleFocused: Bool
 
     var body: some View {
@@ -43,8 +44,20 @@ struct ItemEditor: View {
                 if draft.kind == .login { websites }
                 customFields
                 Section {
-                    TextField("Tags", text: $draft.tags, prompt: Text("Separated by commas"))
-                        .fieldLabel("Tags")
+                    LabeledContent("Folders") {
+                        Menu(draft.folders.isEmpty ? String(localized: "None") : draft.folders.formatted()) {
+                            FolderChoices(selection: draft.folders) { folder, isInside in
+                                draft.folders.removeAll { $0 == folder }
+                                if isInside { draft.folders.append(folder) }
+                            } create: {
+                                isAddingFolder = true
+                            }
+                        }
+                        .fixedSize()
+                        .newFolderAlert(isPresented: $isAddingFolder) { folder in
+                            if !draft.folders.contains(folder) { draft.folders.append(folder) }
+                        }
+                    }
                     TextField("Notes", text: text("notes"), axis: .vertical)
                         .lineLimit(3...10)
                 }

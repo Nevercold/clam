@@ -5,7 +5,7 @@ enum Place: Hashable {
     case all
     case kind(ItemKind)
     case vault(String)
-    case tag(String)
+    case folder(String)
     case deleted
 }
 
@@ -26,7 +26,7 @@ extension VaultItem {
         case .all: true
         case .kind(let kind): itemKind == kind
         case .vault(let id): vaultId == id
-        case .tag(let tag): tags.contains(tag)
+        case .folder(let folder): folders.contains { FolderPath.contains(folder, $0) }
         case .deleted: false
         }
     }
@@ -93,12 +93,16 @@ final class AppModel {
     var place: Place? = .all
     var selection: String?
     var search = ""
+    /// Not stored, because the names are secret.
+    var openFolders: Set<String> = []
     var sheet: Sheet?
     var isImporting = false
     var transferResult: TransferResult?
     var serverVersion: ServerVersion?
     var vaultToDelete: Vault?
     var vaultToForget: Vault?
+    var folderToRename: String?
+    var folderToDelete: String?
     var errorMessage: String?
     /// The account is gone, but not its keys at the organization.
     var hasKeysLeft = false
@@ -265,10 +269,13 @@ final class AppModel {
         report = .empty
         selection = nil
         search = ""
+        openFolders = []
         sheet = nil
         linkedSheet = nil
         vaultToDelete = nil
         vaultToForget = nil
+        folderToRename = nil
+        folderToDelete = nil
         transferResult = nil
         serverVersion = nil
         serverChecked = nil
@@ -340,7 +347,7 @@ final class AppModel {
     }
 
     /// Like `perform`, for actions without a form that could show the error.
-    private func performAndSync(_ work: @escaping @Sendable (Session) throws -> Void) {
+    func performAndSync(_ work: @escaping @Sendable (Session) throws -> Void) {
         Task {
             do {
                 try await perform(work)
@@ -442,11 +449,6 @@ final class AppModel {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    var tags: [String] {
-        let tags = snapshot.items.filter { $0.deletedAt == nil }.flatMap(\.tags)
-        return Set(tags).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
     func vault(_ id: String) -> Vault? {
         snapshot.vaults.first { $0.id == id }
     }
@@ -487,7 +489,9 @@ final class AppModel {
     }
 
     func newItem(_ kind: ItemKind) {
-        sheet = .editor(ItemDraft(kind: kind, vaultId: vaultForNewItems))
+        var draft = ItemDraft(kind: kind, vaultId: vaultForNewItems)
+        if case .folder(let folder) = place { draft.folders = [folder] }
+        sheet = .editor(draft)
     }
 
     func editSelectedItem() {

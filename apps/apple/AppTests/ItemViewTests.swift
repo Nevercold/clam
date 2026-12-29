@@ -35,14 +35,18 @@ final class ItemViewTests: ViewTests {
         try await screen.type("PIN", into: text("Label"))
         try await screen.tap(text("Hide Value"))
         try await screen.type("0042", into: text("Value"))
-        try await screen.type("Home, Work", into: text("Tags"))
+        for folder in ["Home", "Work/Network"] {
+            try await screen.choose(text("New Folder…"), from: text("Folders"))
+            try await screen.type(folder, into: text("Name"))
+            try await screen.answer(text("Create"))
+        }
         try await screen.tap(text("Save"))
         try await wait("the login") { model.sheet == nil && model.selectedItem != nil }
         let item = try XCTUnwrap(model.selectedItem)
         let password = try XCTUnwrap(item.text("password"))
         XCTAssertTrue(isStrongPassword(password: password, email: ""))
         XCTAssertEqual(item.urls, ["router.example"])
-        XCTAssertEqual(Set(item.tags), ["Home", "Work"])
+        XCTAssertEqual(item.folders, ["Home", "Work/Network"])
 
         XCTAssertNil(screen.find(password))
         try await screen.tap(text("Show \("PIN")"))
@@ -53,7 +57,7 @@ final class ItemViewTests: ViewTests {
         XCTAssertEqual(UIPasteboard.general.string, password)
         try await screen.tap(text("Copy \(text("One-Time Code"))"))
         XCTAssertEqual(UIPasteboard.general.string?.count, 6)
-        try await screen.waitFor("Home · Work")
+        try await screen.waitFor("Home · Work/Network")
 
         try await screen.tap(text("Edit"))
         try await screen.tap(text("Remove Website"))
@@ -274,6 +278,46 @@ final class ItemViewTests: ViewTests {
         model.vaultToDelete = model.vault(id)
         try await screen.answer(text("Delete"))
         try await screen.waitUntilGone("Family")
+    }
+
+    func testFoldersInTheSidebar() async throws {
+        let model = try openModel()
+        let router = try await addLogin("Router", to: model)
+        let screen = try show(SidebarView(), for: model)
+        try await screen.waitFor(text("Recently Deleted"))
+        XCTAssertNil(screen.find(text("Folders")))
+        model.set(router, in: "Home/Network", to: true)
+        try await screen.waitFor("Home")
+        XCTAssertNil(screen.find("Network"), "it is closed")
+        try await screen.tap(text("Folders in “\("Home")”"))
+        try await screen.waitFor("Network")
+        model.folderToRename = "Home/Network"
+        try await screen.type("Office", into: text("Name"))
+        try await screen.answer(text("Rename"))
+        try await screen.waitFor("Office")
+        try await screen.waitUntilGone("Home")
+        model.folderToDelete = "Office"
+        try await screen.answer(text("Cancel"))
+        model.folderToDelete = "Office"
+        try await screen.answer(text("Delete"))
+        try await screen.waitUntilGone("Office")
+        screen.close()
+
+        let actions = try show(VStack { FolderActions(folder: "Office", model: model) }, for: model)
+        try await actions.tap(text("Rename…"))
+        XCTAssertEqual(model.folderToRename, "Office")
+        try await actions.tap(text("Delete…"))
+        XCTAssertEqual(model.folderToDelete, "Office")
+        actions.close()
+
+        var changes: [String: Bool] = [:]
+        let choices = FolderChoices(selection: ["Office"]) { changes[$0] = $1 } create: {
+            changes["new"] = true
+        }
+        let menu = try show(Menu("Menu") { choices }, for: model)
+        try await menu.choose("Office", from: "Menu")
+        try await menu.choose(text("New Folder…"), from: "Menu")
+        XCTAssertEqual(changes, ["Office": false, "new": true])
     }
 
     func testProblemsInTheSidebar() async throws {

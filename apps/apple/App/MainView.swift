@@ -132,7 +132,7 @@ private struct MoreMenu: View {
 
     var body: some View {
         Menu("More", systemImage: "ellipsis") {
-            Button("New Vault…", systemImage: "folder.badge.plus") { model.sheet = .newVault }
+            Button("New Vault…", systemImage: "plus.rectangle") { model.sheet = .newVault }
             Button("New Contact…", systemImage: "person.badge.plus") { model.sheet = .addContact }
             Divider()
             Button("Import…", systemImage: "square.and.arrow.down") { model.isImporting = true }
@@ -180,13 +180,7 @@ struct SidebarView: View {
                     Section(organization.name) { rows(for: vaults) }
                 }
             }
-            if !model.tags.isEmpty {
-                Section("Tags") {
-                    ForEach(model.tags, id: \.self) { tag in
-                        Label(tag, systemImage: "tag").tag(Place.tag(tag))
-                    }
-                }
-            }
+            FolderSection()
             if !model.report.invitations.isEmpty {
                 Section("Invitations") {
                     ForEach(model.report.invitations, id: \.vaultId) { _ in
@@ -276,7 +270,7 @@ private struct VaultRow: View {
                 }
             }
         } icon: {
-            Image(systemName: vault.members.count > 1 ? "person.2" : "folder")
+            Image(systemName: vault.members.count > 1 ? "person.2" : "lock.rectangle")
         }
     }
 }
@@ -436,6 +430,7 @@ private struct SyncStatus: View {
 
 struct ItemList: View {
     @Environment(AppModel.self) private var model
+    @State private var itemForNewFolder: VaultItem?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -445,7 +440,7 @@ struct ItemList: View {
         case .all: String(localized: "All Items")
         case .kind(let kind): String(localized: kind.pluralTitle)
         case .vault(let id): model.vault(id)?.title ?? ""
-        case .tag(let tag): tag
+        case .folder(let folder): folder
         case .deleted: String(localized: "Recently Deleted")
         }
     }
@@ -455,6 +450,7 @@ struct ItemList: View {
         let items = model.visibleItems
         List(items, id: \.id, selection: $model.selection) { item in
             ItemRow(item: item)
+                .draggable(ItemReference(item))
                 .contextMenu { menu(for: item) }
                 .swipeActions {
                     if item.deletedAt != nil {
@@ -475,6 +471,11 @@ struct ItemList: View {
         #endif
         .overlay {
             if items.isEmpty { emptyView }
+        }
+        .newFolderAlert(
+            isPresented: Binding { itemForNewFolder != nil } set: { if !$0 { itemForNewFolder = nil } }
+        ) { folder in
+            if let itemForNewFolder { model.set(itemForNewFolder, in: folder, to: true) }
         }
         .navigationTitle(title)
         .toolbar {
@@ -529,6 +530,12 @@ struct ItemList: View {
             Divider()
             Button("Edit", systemImage: "pencil") { model.sheet = .editor(ItemDraft(item)) }
                 .disabled(!model.canEdit(item))
+            Menu("Folders", systemImage: "folder") {
+                FolderChoices(selection: item.folders) { model.set(item, in: $0, to: $1) } create: {
+                    itemForNewFolder = item
+                }
+            }
+            .disabled(!model.canEdit(item))
             Button("Delete", systemImage: "trash") { model.delete(item) }
                 .disabled(!model.canEdit(item))
         }

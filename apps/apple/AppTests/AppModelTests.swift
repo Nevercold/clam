@@ -8,7 +8,7 @@ final class AppModelTests: ServerTests {
         guard case .editor(var draft) = model.sheet else { throw XCTSkip("no editor") }
         draft.title = title
         draft.texts = ["username": "ada", "password": "hunter2", "totp": "GEZDGNBVGY3TQOJQ"]
-        draft.tags = "Work, Home, "
+        draft.folders = ["Work/Network", "Home"]
         draft.urls[0].url = " example.org "
         try await model.save(draft)
         model.sheet = nil
@@ -19,15 +19,15 @@ final class AppModelTests: ServerTests {
         let model = try openModel()
         let router = try await addLogin("Router", to: model)
         XCTAssertEqual(router.urls, ["example.org"])
-        XCTAssertEqual(model.tags, ["Home", "Work"])
+        XCTAssertEqual(model.folders.flatMap(\.paths), ["Home", "Work", "Work/Network"])
         let bank = try await addLogin("bank", to: model)
         XCTAssertEqual(model.visibleItems.map(\.title), ["bank", "Router"])
 
-        for place in [Place.kind(.login), .tag("Work"), .vault(router.vaultId)] {
+        for place in [Place.kind(.login), .folder("Work"), .vault(router.vaultId)] {
             model.place = place
             XCTAssertEqual(model.visibleItems.count, 2)
         }
-        for place in [Place.kind(.card), .tag("work"), .vault("x"), .deleted] {
+        for place in [Place.kind(.card), .folder("Wor"), .vault("x"), .deleted] {
             model.place = place
             XCTAssertEqual(model.visibleItems.count, 0)
         }
@@ -64,6 +64,55 @@ final class AppModelTests: ServerTests {
         XCTAssertFalse(model.canEditSelection)
         model.restoreSelectedItem()
         try await wait("the item to come back") { model.visibleItems.isEmpty }
+    }
+
+    func testFolders() async throws {
+        let model = try openModel()
+        let router = try await addLogin("Router", to: model)
+        let other = Field(name: "tag. Work / Old", value: .tag(name: " Work / Old"))
+        let empty = Field(name: "custom.1", value: .custom(label: "Empty", text: "", hidden: false))
+        try await model.perform {
+            _ = try $0.saveItem(vaultId: router.vaultId, id: router.id, fields: [other, empty], removed: [])
+        }
+        var item: VaultItem? { model.snapshot.items.first { $0.id == router.id } }
+        func wait(for folders: [String]) async throws {
+            try await self.wait("\(folders)") { item?.folders == folders }
+        }
+        try await wait(for: ["Home", "Work/Network", "Work/Old"])
+        XCTAssertEqual(model.folders.map(\.name), ["Home", "Work"])
+        XCTAssertEqual(model.folders[1].children.map(\.name), ["Network", "Old"])
+
+        model.set(router, in: "Home", to: false)
+        try await wait(for: ["Work/Network", "Work/Old"])
+        XCTAssertTrue(item?.tags.contains(" Work / Old") == true, "it is not written again")
+        model.place = .folder("Work/Network")
+        model.openFolders = ["Work"]
+        model.renameFolder("Work", to: " Office / Berlin/")
+        try await wait(for: ["Office/Berlin/Network", "Office/Berlin/Old"])
+        XCTAssertEqual(model.place, .folder("Office/Berlin/Network"))
+        XCTAssertEqual(model.openFolders, ["Office/Berlin"])
+        model.renameFolder("Office", to: " / ")
+
+        model.move([ItemReference(router)], to: "Office")
+        try await wait(for: ["Office", "Office/Berlin/Old"])
+        // Into itself.
+        model.renameFolder("Office", to: "Office/Berlin")
+        try await wait(for: ["Office/Berlin", "Office/Berlin/Berlin/Old"])
+        model.place = .all
+        model.move([ItemReference(router)], to: "Private")
+        try await wait(for: ["Office/Berlin", "Office/Berlin/Berlin/Old", "Private"])
+
+        model.place = .folder("Office/Berlin")
+        model.newItem(.login)
+        guard case .editor(let draft) = model.sheet else { return XCTFail("no editor") }
+        XCTAssertEqual(draft.folders, ["Office/Berlin"])
+        model.sheet = nil
+        model.deleteFolder("Office")
+        XCTAssertEqual(model.place, .all)
+        try await wait(for: ["Private"])
+        XCTAssertTrue(item?.fields.contains(empty) == true, "nothing else has changed")
+        model.lock()
+        XCTAssertTrue(model.openFolders.isEmpty)
     }
 
     func testCopying() async throws {

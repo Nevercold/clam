@@ -128,6 +128,26 @@ enum FieldName {
     }
 }
 
+/// Folders are stored as tags. A slash puts one into another.
+enum FolderPath {
+    static func normalized(_ name: String) -> String {
+        name.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            .joined(separator: "/")
+    }
+
+    /// Whether `path` is this folder or inside of it.
+    static func contains(_ folder: String, _ path: String) -> Bool {
+        path == folder || path.hasPrefix("\(folder)/")
+    }
+
+    /// Other apps may write the same folder in another way. Those stay as they are.
+    static func fields(for folders: [String], replacing tags: [String]) -> [Field] {
+        let kept = tags.filter { folders.contains(normalized($0)) }
+        let new = Set(folders).subtracting(kept.map(normalized))
+        return (kept + new.sorted()).map { Field(name: "tag.\($0)", value: .tag(name: $0)) }
+    }
+}
+
 extension VaultItem {
     var itemKind: ItemKind { ItemKind(rawValue: kind) ?? .other }
 
@@ -144,6 +164,10 @@ extension VaultItem {
 
     var tags: [String] {
         fields.compactMap { if case .tag(let name) = $0.value { name } else { nil } }
+    }
+
+    var folders: [String] {
+        Set(tags.map(FolderPath.normalized)).filter { !$0.isEmpty }.sorted()
     }
 
     /// Names of the text fields: first those of the kind, then all others.
@@ -201,7 +225,7 @@ struct ItemDraft: Equatable {
     var passkeys: [Field] = []
     /// Not edited here, but they have to stay.
     private var attachments: [Field] = []
-    var tags = ""
+    var folders: [String] = []
 
     var id: String? { original?.id }
 
@@ -219,7 +243,7 @@ struct ItemDraft: Equatable {
         vaultId = item.vaultId
         title = item.title
         names = kind.fieldNames + item.textNames.filter { !item.itemKind.fieldNames.contains($0) }
-        tags = item.tags.joined(separator: ", ")
+        folders = item.folders
         for field in item.fields {
             switch field.value {
             case .text(let text):
@@ -259,11 +283,7 @@ struct ItemDraft: Equatable {
             let value = FieldValue.custom(label: custom.label, text: custom.text, hidden: custom.hidden)
             fields.append(Field(name: custom.id, value: value))
         }
-        let names = Set(tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
-        for name in names where !name.isEmpty {
-            fields.append(Field(name: "tag.\(name)", value: .tag(name: name)))
-        }
-        return fields + passkeys + attachments
+        return fields + FolderPath.fields(for: folders, replacing: original?.tags ?? []) + passkeys + attachments
     }
 
     /// Only what has changed, so that edits on other devices are kept.

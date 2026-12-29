@@ -895,6 +895,16 @@
         }
       }
     },
+    "Delete the folder “%@”?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner „%@“ löschen?"
+          }
+        }
+      }
+    },
     "Deleted items stay here for 30 days." : {
       "localizations" : {
         "de" : {
@@ -1153,6 +1163,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vorname"
+          }
+        }
+      }
+    },
+    "Folders" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner"
+          }
+        }
+      }
+    },
+    "Folders in “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner in „%@“"
           }
         }
       }
@@ -1477,6 +1507,16 @@
         }
       }
     },
+    "Its items are kept. In shared vaults, the folder is also gone for the other members." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Einträge darin bleiben erhalten. In geteilten Tresoren verschwindet der Ordner auch für die anderen Mitglieder."
+          }
+        }
+      }
+    },
     "Label" : {
       "localizations" : {
         "de" : {
@@ -1653,6 +1693,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Neue Karte"
+          }
+        }
+      }
+    },
+    "New Folder" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neuer Ordner"
+          }
+        }
+      }
+    },
+    "New Folder…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neuer Ordner …"
           }
         }
       }
@@ -2383,6 +2443,16 @@
         }
       }
     },
+    "Rename Folder" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner umbenennen"
+          }
+        }
+      }
+    },
     "Rename Vault" : {
       "localizations" : {
         "de" : {
@@ -2599,16 +2669,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Prüfnummer"
-          }
-        }
-      }
-    },
-    "Separated by commas" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Durch Kommas getrennt"
           }
         }
       }
@@ -2839,16 +2899,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Jetzt synchronisieren"
-          }
-        }
-      }
-    },
-    "Tags" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tags"
           }
         }
       }
@@ -3527,6 +3577,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ganze Domain"
+          }
+        }
+      }
+    },
+    "With a slash, the folder is inside of another one, for example Private/Shops." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit einem Schrägstrich liegt der Ordner in einem anderen, zum Beispiel Privat/Shops."
           }
         }
       }

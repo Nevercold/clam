@@ -34,6 +34,20 @@
 		<string>ASCredentialExchangeActivity</string>
 		<string>ASCredentialExchangeActivityType</string>
 	</array>
+	<!-- For dragging items to folders, inside of the app only. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Clam Item</string>
+			<key>UTTypeIdentifier</key>
+			<string>digital.wltr.vault.item</string>
+		</dict>
+	</array>
 	<key>VaultPushRelay</key>
 	<string>$(VAULT_PUSH_RELAY)</string>
 	<key>VaultGroup</key>

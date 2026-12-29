@@ -74,7 +74,7 @@ struct ItemDetail: View {
     private var customs: [ItemDraft.Custom] { ItemDraft(item).customs }
 
     private var details: String {
-        ([model.vault(item.vaultId)?.title ?? ""] + item.tags).joined(separator: " · ")
+        ([model.vault(item.vaultId)?.title ?? ""] + item.folders).joined(separator: " · ")
     }
 }
 

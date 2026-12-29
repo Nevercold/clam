@@ -65,7 +65,7 @@ final class ItemTests: XCTestCase {
         draft.customs[0].text = "2"
         draft.urls.append(.init(url: " "))
         draft.passkeys = []
-        draft.tags = "Work"
+        draft.folders = ["Work"]
         let changes = draft.changes
         XCTAssertEqual(Set(changes.fields.map(\.name)), ["title", "custom.1", "tag.Work"])
         XCTAssertEqual(Set(changes.removed), ["password", "passkey.1", "tag.Home"])
